@@ -336,7 +336,7 @@ class SCCCopilot:
             score = len(query_terms & content_terms)
             if score:
                 ranked.append((score, item))
-        ranked.sort(key=lambda pair: (-pair[0], pair[1].created_at, pair[1].memory_id))
+        ranked.sort(key=lambda pair: (pair[0], pair[1].created_at, pair[1].memory_id), reverse=True)
         selected = []
         used_chars = 0
         for score, item in ranked[:_MAX_PROJECT_MEMORY_ITEMS]:
