@@ -31,7 +31,8 @@ La primera base ejecutable vive en `src/scc_core`:
 - `api.py`: API WSGI autenticada para proyectos, tareas y operaciones; los clientes hablan con SCC, nunca directamente con Cayu.
 - `copilot.py`: capa conversacional conectada al Core y Project Director mediante herramientas SCC de solo lectura; consulta proyectos, tareas, objetivos, revisiones y dependencias; no ejecuta ni modifica estado.
 - `model_gateway.py`: adaptador HTTP OpenAI-compatible para modelos locales/hosted; SCC conserva la ejecución de herramientas.
-- [Fundación SCC Copilot](docs/SCC_COPILOT.md): contrato de modelo, gateway compatible, herramientas permitidas y límites de seguridad.
+- `copilot_memory.py`: sesiones persistentes aisladas por principal, memoria conversacional acotada y mensajes append-only.
+- [Fundación SCC Copilot](docs/SCC_COPILOT.md): contrato de modelo, gateway compatible, Project Intelligence, memoria persistente y límites de seguridad.
 - Consultas paginadas y acotadas: proyectos, tareas, operaciones, objetivos y revisiones de planes; recuperación de tareas ordenadas por dependencias.
 - [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): tipos declarados, autenticación y límites.
 - [API HTTP SCC](docs/SCC_HTTP_API.md): rutas, identidad de servicio y límites de seguridad.
