@@ -293,6 +293,67 @@ class BudgetLedger:
             conn.commit()
             return self._record(conn, updated)
 
+    def reconcile_unknown(
+        self, intent_id: str, *, terminal_status: str,
+        actual_tokens: int | None = None,
+        actual_cost_microunits: int | None = None,
+        usage_digest: str, evidence_digest: str,
+    ) -> BudgetReservation:
+        """Settle UNKNOWN only from externally verified terminal evidence.
+
+        The caller is responsible for verifying the runtime/provider receipt.
+        This method stores its immutable digest; it does not authenticate a
+        remote provider or infer usage from a terminal status.
+        """
+        self._actual_or_none(actual_tokens, "actual_tokens")
+        self._actual_or_none(actual_cost_microunits, "actual_cost_microunits")
+        terminal = terminal_status.strip().upper() if isinstance(terminal_status, str) else ""
+        if terminal not in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            raise ValidationError("A confirmed terminal runtime status is required")
+        if not usage_digest or not usage_digest.strip():
+            raise ValidationError("usage_digest is required")
+        if not evidence_digest or not evidence_digest.strip():
+            raise ValidationError("evidence_digest is required")
+        import json
+
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM budget_reservations WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Budget reservation not found for intent: {intent_id}")
+            if row["state"] != "UNKNOWN":
+                raise ConflictError("Only UNKNOWN reservations can be reconciled")
+            if row["reserved_tokens"] is not None and actual_tokens is None:
+                raise ValidationError("Token usage is required to reconcile this reservation")
+            if row["reserved_cost_microunits"] is not None and actual_cost_microunits is None:
+                raise ValidationError("Cost usage is required to reconcile this reservation")
+            if actual_tokens is not None and row["reserved_tokens"] is None:
+                raise ValidationError("Token usage was not reserved")
+            if actual_cost_microunits is not None and row["reserved_cost_microunits"] is None:
+                raise ValidationError("Cost usage was not reserved")
+            receipt_digest = usage_digest.strip()
+            now = utc_now()
+            conn.execute(
+                """UPDATE budget_reservations SET state='SETTLED',actual_tokens=?,
+                   actual_cost_microunits=?,settlement_digest=?,updated_at=?
+                   WHERE intent_id=?""",
+                (actual_tokens, actual_cost_microunits, receipt_digest, now, intent_id),
+            )
+            self._event(conn, row["reservation_id"], "budget.unknown_reconciled", json.dumps({
+                "terminal_status": terminal,
+                "actual_tokens": actual_tokens,
+                "actual_cost_microunits": actual_cost_microunits,
+                "usage_digest": receipt_digest,
+                "evidence_digest": evidence_digest.strip(),
+            }, sort_keys=True, separators=(",", ":")))
+            updated = conn.execute(
+                "SELECT * FROM budget_reservations WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+            return self._record(conn, updated)
+
     def get(self, intent_id: str) -> BudgetReservation:
         with closing(self._connect()) as conn:
             row = conn.execute(
