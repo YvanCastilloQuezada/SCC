@@ -7,7 +7,7 @@ never writes project state, and never treats model text as authorization.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, fields, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from enum import Enum
 from typing import Any, Protocol
 
@@ -198,6 +198,29 @@ class SCCCopilot:
         allowed = set(tool.parameters["properties"])
         if set(call.arguments) - allowed:
             return {"call_id": call.call_id, "name": call.name, "error": "unknown_arguments"}
+        for key, value in call.arguments.items():
+            schema = tool.parameters["properties"][key]
+            expected = schema["type"]
+            expected_types = expected if isinstance(expected, list) else [expected]
+            valid = (
+                ("string" in expected_types and isinstance(value, str))
+                or ("null" in expected_types and value is None)
+                or ("integer" in expected_types and isinstance(value, int)
+                    and not isinstance(value, bool))
+            )
+            if not valid:
+                return {"call_id": call.call_id, "name": call.name,
+                        "error": f"invalid_argument_type:{key}"}
+            if isinstance(value, int) and not isinstance(value, bool):
+                if "minimum" in schema and value < schema["minimum"]:
+                    return {"call_id": call.call_id, "name": call.name,
+                            "error": f"argument_below_minimum:{key}"}
+                if "maximum" in schema and value > schema["maximum"]:
+                    return {"call_id": call.call_id, "name": call.name,
+                            "error": f"argument_above_maximum:{key}"}
+            if isinstance(value, str) and len(value) > 512:
+                return {"call_id": call.call_id, "name": call.name,
+                        "error": f"argument_too_long:{key}"}
         try:
             result = _json_value(tool.handler(call.arguments))
             encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
