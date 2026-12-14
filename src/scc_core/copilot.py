@@ -12,7 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
 
-from .errors import ValidationError
+from .errors import SCCError, ValidationError
 from .models import OperationStatus, TaskStatus
 from .service import SCCService
 from .project_director import ProjectDirectorStore
@@ -277,6 +277,9 @@ class SCCCopilot:
             if len(encoded) > _MAX_TOOL_RESULT_CHARS:
                 return {"call_id": call.call_id, "name": call.name, "error": "result_too_large"}
             return {"call_id": call.call_id, "name": call.name, "result": result}
+        except SCCError as exc:
+            return {"call_id": call.call_id, "name": call.name,
+                    "error": f"scc_domain_error:{type(exc).__name__}"}
         except (TypeError, ValueError) as exc:
             return {"call_id": call.call_id, "name": call.name,
                     "error": f"invalid_tool_arguments:{type(exc).__name__}"}
