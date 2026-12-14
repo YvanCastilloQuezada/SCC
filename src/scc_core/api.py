@@ -192,6 +192,23 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
 
+    if method == "GET" and path.startswith("/v1/projects/"):
+        parts = path.strip("/").split("/")
+        if (
+            len(parts) == 6
+            and parts[0] == "v1"
+            and parts[1] == "projects"
+            and parts[3] == "contradictions"
+            and parts[5] == "dossier"
+        ):
+            from .project_memory_contradiction_dossier import (
+                ProjectMemoryContradictionDossier,
+            )
+            dossier = ProjectMemoryContradictionDossier(
+                service.store.database
+            ).get_dossier(project_id=parts[2], case_id=parts[4])
+            return dossier, "200 OK"
+
     if method == "POST" and path == "/v1/projects":
         project = service.create_project(
             str(body.get("name", "")), str(body.get("description", ""))
