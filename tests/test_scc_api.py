@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from scc_core.api import create_app
+from scc_core.service import SCCService
+from scc_core.store import SQLiteStore
+
+
+class DenyAuthorizer:
+    def authorize(self, **_kwargs):
+        return False
+
+
+class AllowAuthorizer:
+    def authorize(self, **_kwargs):
+        return True
+
+
+class NoopRuntime:
+    runtime_name = "noop"
+
+    def submit(self, request):
+        from scc_core.runtime import RuntimeSubmission
+        return RuntimeSubmission("noop", "exec-1", "QUEUED")
+
+    def inspect(self, execution_id):
+        return {"runtime_execution_id": execution_id, "status": "pending"}
+
+
+class SCCAPITests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        store = SQLiteStore(Path(self.temp.name) / "scc.sqlite3")
+        self.service = SCCService(store, NoopRuntime(), AllowAuthorizer())
+        self.app = create_app(self.service, "unit-test-token")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def request(self, method="GET", path="/health", body=None, token="unit-test-token"):
+        raw = b"" if body is None else json.dumps(body).encode("utf-8")
+        environ = {
+            "REQUEST_METHOD": method,
+            "PATH_INFO": path,
+            "QUERY_STRING": "",
+            "CONTENT_LENGTH": str(len(raw)),
+            "wsgi.input": io.BytesIO(raw),
+            "HTTP_AUTHORIZATION": f"Bearer {token}" if token else "",
+        }
+        captured = {}
+
+        def start_response(status, headers):
+            captured["status"] = status
+            captured["headers"] = dict(headers)
+
+        response = b"".join(self.app(environ, start_response))
+        return captured, json.loads(response)
+
+    def test_authentication_required(self):
+        result, body = self.request(token="")
+        self.assertEqual(result["status"], "401 Unauthorized")
+        self.assertEqual(body["error"], "unauthorized")
+
+    def test_health_and_project_creation(self):
+        result, body = self.request()
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(body["service"], "scc")
+
+        result, project = self.request(
+            "POST", "/v1/projects", {"name": "API project"}
+        )
+        self.assertEqual(result["status"], "201 Created")
+        self.assertEqual(project["name"], "API project")
+
+    def test_task_creation_and_operation_dispatch(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "API project"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Run test suite"
+        })
+        result, operation = self.request("POST", "/v1/operations/dispatch", {
+            "project_id": project["project_id"],
+            "task_id": task["task_id"],
+            "actor_id": "api-user",
+            "action": "run_tests",
+            "payload": {"command": "pytest"},
+            "idempotency_key": "api-op-001",
+        })
+        self.assertEqual(result["status"], "202 Accepted")
+        self.assertEqual(operation["status"], "QUEUED")
+
+    def test_dispatch_denied_when_authorizer_denies(self):
+        self.service.authorizer = DenyAuthorizer()
+        _, project = self.request("POST", "/v1/projects", {"name": "Denied"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Must not run"
+        })
+        result, body = self.request("POST", "/v1/operations/dispatch", {
+            "project_id": project["project_id"], "task_id": task["task_id"],
+            "actor_id": "api-user", "action": "execute",
+            "payload": {}, "idempotency_key": "denied-1",
+        })
+        self.assertEqual(result["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
+    def test_oversized_body_is_rejected(self):
+        raw = b"x" * (1_048_577)
+        environ = {
+            "REQUEST_METHOD": "POST", "PATH_INFO": "/v1/projects",
+            "QUERY_STRING": "", "CONTENT_LENGTH": str(len(raw)),
+            "wsgi.input": io.BytesIO(raw),
+            "HTTP_AUTHORIZATION": "Bearer unit-test-token",
+        }
+        captured = {}
+
+        def start_response(status, headers):
+            captured["status"] = status
+
+        self.app(environ, start_response)
+        self.assertEqual(captured["status"], "400 Bad Request")
+
+
+if __name__ == "__main__":
+    unittest.main()
