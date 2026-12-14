@@ -55,9 +55,12 @@ class SCCCoreTests(unittest.TestCase):
 
     def test_project_and_task_persist_after_new_store_instance(self):
         reopened = SQLiteStore(self.db)
-        self.assertEqual(reopened.get_events("project", self.project.project_id)[0]["event_type"],
-                         "project.created")
-        self.assertEqual(reopened.create_task if True else None, reopened.create_task)
+        self.assertEqual(reopened.get_project(self.project.project_id), self.project)
+        self.assertEqual(reopened.get_task(self.task.task_id), self.task)
+        self.assertEqual(
+            reopened.get_events("project", self.project.project_id)[0]["event_type"],
+            "project.created",
+        )
 
     def test_idempotent_operation_reuses_existing_record(self):
         request = self.request()
@@ -74,6 +77,7 @@ class SCCCoreTests(unittest.TestCase):
 
     def test_illegal_terminal_transition_is_rejected(self):
         operation, _ = self.store.create_operation(self.request())
+        self.store.transition_operation(operation.operation_id, OperationStatus.RUNNING)
         self.store.transition_operation(operation.operation_id, OperationStatus.SUCCEEDED)
         with self.assertRaises(InvalidTransitionError):
             self.store.transition_operation(operation.operation_id, OperationStatus.RUNNING)
