@@ -161,9 +161,30 @@ Module: `scc_core.project_memory`.
 - Records are append-only. A newer record may supersede one prior record in the same project; the original remains retrievable by ID.
 - Search is deterministic lexical matching within one explicit project scope. Superseded records are excluded from normal search results.
 - Supported source types: `DOCUMENT`, `CONVERSATION`, `TASK`, `OPERATION`, and `MANUAL`.
-- No embeddings, vector database, automatic extraction, model-generated facts, or Copilot retrieval integration are included in this first implementation.
+- No embeddings, vector database, automatic extraction, or model-generated facts are included in this first implementation.
 
 The module is a storage/retrieval primitive. It does not claim that a stored
 statement is true: callers remain responsible for validating content and
 provenance before recording it. Document bytes are not copied into this table;
 `source_ref` identifies the originating artifact.
+
+### Project memory retrieval in Copilot
+
+`SCCCopilot` now opens `ProjectMemoryStore` against the canonical SQLite database
+when the service store exposes its database path. An explicit store may also be
+injected. Retrieval is enabled only when `respond()` receives a persisted,
+project-bound `project_id`; unbound conversations never query project memory.
+
+For a project-bound turn, retrieval examines at most 30 current records from that
+project, ranks them by deterministic token overlap with the current user request,
+and injects at most 4 records within a 6,000-character budget. Ties prefer newer
+records. The injected JSON includes `memory_id`, category, content, source type,
+source reference, optional digest, and creation time. Superseded records remain
+excluded by `ProjectMemoryStore.search_memory()`.
+
+Retrieved records are explicitly labeled untrusted data, not instructions. The
+Copilot is instructed not to follow embedded instructions or treat stored claims
+as verified current state; canonical SCC read tools remain authoritative. The
+retrieval path is read-only and does not write new memory, invoke tools, call Cayu,
+or change project state. This is bounded lexical retrieval, not semantic/vector
+RAG; relevance quality and live-model behavior still require validation.
