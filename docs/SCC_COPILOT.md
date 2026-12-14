@@ -161,7 +161,7 @@ Module: `scc_core.project_memory`.
 - Records are append-only. A newer record may supersede one prior record in the same project; the original remains retrievable by ID.
 - Search is deterministic lexical matching within one explicit project scope. Superseded records are excluded from normal search results.
 - Supported source types: `DOCUMENT`, `CONVERSATION`, `TASK`, `OPERATION`, and `MANUAL`.
-- No embeddings, vector database, automatic extraction, or model-generated facts are included in this first implementation.
+- No embeddings, vector database, or automatic acceptance are included. A conservative extraction baseline is documented below.
 
 The module is a storage/retrieval primitive. It does not claim that a stored
 statement is true: callers remain responsible for validating content and
@@ -241,7 +241,7 @@ Module: `scc_core.project_memory_ingestion`.
 - Binary reader limits: 1,000,000 input bytes; DOCX maximum 128 ZIP entries, 5,000,000 expanded bytes, compression ratio 100, and 5,000 paragraphs; PDF maximum 200 pages; extracted text maximum 1,000,000 characters.
 - The source revision is registered using source type `DOCUMENT`. Extracted text is segmented deterministically on blank lines. Each excerpt becomes a `NOTE` candidate in `PROPOSED`; long paragraphs are split within the 20,000-character limit.
 - Text and binary documents use distinct pipeline-version keys. Replays of the same bytes and parser version return the original candidates; parser revisions can create a new ingestion run.
-- This is text extraction and segmentation, not semantic extraction. The service does not infer categories, validate claims, create accepted memory, call a model, or execute actions.
+- This ingestion service performs binary/text reading and deterministic segmentation. Structured classification is a separate, conservative proposal-generation stage described below; ingestion itself does not accept memory, validate claims, call a model, or execute actions.
 - A reviewer must still accept or reject every candidate through `ProjectMemoryCandidateStore`.
 
 Atomicity and idempotency:
@@ -254,3 +254,25 @@ Atomicity and idempotency:
 - The receipt is append-only. Candidate review remains a separate later operation; replay returns the candidates' current lifecycle states.
 
 This guarantee is local to one SQLite database and one deterministic segmentation pipeline version. It is not a distributed transaction, upload-session protocol, or HTTP idempotency contract.
+
+
+## Structured memory extraction — conservative baseline
+
+Module: `scc_core.project_memory_extraction`.
+
+- `RuleBasedProjectMemoryExtractor` classifies paragraphs into `DECISION`,
+  `FACT`, `CONSTRAINT`, or `NOTE` using explicit Spanish/English signals.
+- Ambiguous statements fall back to `NOTE`; broad predicates such as "is" or
+  "has" are deliberately not treated as evidence of a fact.
+- Every result preserves the exact paragraph text, start/end character offsets,
+  rule identifier, and extractor version.
+- Each result explicitly carries `requires_human_review=True`. The extractor
+  has no database handle and cannot accept or write project memory.
+- This is a deterministic and auditable baseline, not semantic AI. It does not
+  resolve pronouns, infer implicit decisions, reconcile contradictions, verify
+  factual truth, or estimate calibrated confidence.
+- The extraction engine is currently a separate pure component. The next
+  integration step is to persist its rule/evidence metadata atomically beside
+  each `PROPOSED` candidate and connect it to the existing accept/reject
+  lifecycle. Until that integration is validated, document ingestion continues
+  to stage its existing NOTE candidates.
