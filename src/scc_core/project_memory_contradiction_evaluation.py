@@ -6,8 +6,7 @@ from typing import Iterable
 
 from .project_memory_contradictions import ProjectMemoryContradictionDetector
 
-_EXPECTED_LABELS = ("CONFLICT", "NO_CONFLICT")
-_ACTUAL_LABELS = ("CONFLICT", "NO_CONFLICT", "ABSTAIN")
+_LABELS = ("CONFLICT", "NO_CONFLICT", "ABSTAIN")
 _REQUIRED = {
     "case_id", "left_content", "right_content",
     "left_category", "right_category", "expected",
@@ -70,7 +69,7 @@ class ProjectMemoryContradictionEvaluator:
 
         results: list[ContradictionEvaluationCaseResult] = []
         seen_ids: set[str] = set()
-        matrix = {expected: {actual: 0 for actual in _ACTUAL_LABELS} for expected in _EXPECTED_LABELS}
+        matrix = {expected: {actual: 0 for actual in _LABELS} for expected in _LABELS}
 
         for index, case in enumerate(cases):
             if not isinstance(case, dict) or not _REQUIRED.issubset(case):
@@ -83,7 +82,7 @@ class ProjectMemoryContradictionEvaluator:
             seen_ids.add(case_id)
 
             expected = case["expected"]
-            if expected not in _EXPECTED_LABELS:
+            if expected not in _LABELS:
                 raise ValueError(f"case {case_id} has an unsupported expected label")
             text_fields = (
                 "left_content", "right_content", "left_category", "right_category"
@@ -111,6 +110,7 @@ class ProjectMemoryContradictionEvaluator:
         fn = matrix["CONFLICT"]["NO_CONFLICT"]
         tn = matrix["NO_CONFLICT"]["NO_CONFLICT"]
         decided = tp + fp + fn + tn
+        evaluable_gold_cases = sum(matrix[label][actual] for label in ("CONFLICT", "NO_CONFLICT") for actual in _LABELS)
         precision = tp / (tp + fp) if tp + fp else None
         recall = tp / (tp + fn) if tp + fn else None
         specificity = tn / (tn + fp) if tn + fp else None
@@ -130,9 +130,10 @@ class ProjectMemoryContradictionEvaluator:
             precision=precision, recall=recall,
             specificity=specificity, f1=f1,
             decided_cases=decided,
-            coverage=decided / total if total else 0.0,
+            coverage=decided / evaluable_gold_cases if evaluable_gold_cases else 0.0,
             abstentions=abstentions,
             conflict_abstentions=matrix["CONFLICT"]["ABSTAIN"],
             no_conflict_abstentions=matrix["NO_CONFLICT"]["ABSTAIN"],
+            gold_abstain_cases=sum(matrix["ABSTAIN"].values()),
             cases=tuple(results),
         )
