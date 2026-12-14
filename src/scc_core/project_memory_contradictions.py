@@ -22,7 +22,7 @@ _NEGATION_MARKERS = (
     re.compile(r"^(?P<prefix>.*?)\bdoes\s+not\s+(?P<claim>.+)$", re.IGNORECASE),
     re.compile(r"^(?P<prefix>.*?)\bdo\s+not\s+(?P<claim>.+)$", re.IGNORECASE),
     re.compile(r"^(?P<prefix>.*?)\bis\s+not\s+(?P<claim>.+)$", re.IGNORECASE),
-    re.compile(r"^(?P<prefix>.*?)\bnot\s+(?P<claim>.+)$", re.IGNORECASE),
+    re.compile(r"^(?P<prefix>.*?)(?<!does )(?<!do )(?<!is )\bnot\s+(?P<claim>.+)$", re.IGNORECASE),
     re.compile(r"^(?P<prefix>.*?)\bnever\s+(?P<claim>.+)$", re.IGNORECASE),
 )
 # These terms can make two statements contextually different. The first
