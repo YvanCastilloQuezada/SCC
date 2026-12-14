@@ -27,7 +27,7 @@ _MAX_CANDIDATES = 1_000
 _MAX_CANDIDATE_CHARS = 20_000
 _MAX_REF = 2048
 _MAX_TITLE = 512
-_PIPELINE_VERSION = "paragraph-structured-v1-rule-extractor-v1"
+_PIPELINE_VERSION = "paragraph-structured-v2-document-offsets-rule-extractor-v1"
 _ALLOWED_MEDIA_TYPES = frozenset({
     "text/plain", "text/markdown", "text/csv",
 })
@@ -155,21 +155,27 @@ class ProjectMemoryIngestionService:
         return raw
 
     @staticmethod
-    def _extract_paragraphs(text: str) -> list[str]:
-        paragraphs = [
-            part.strip()
-            for part in text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n")
-        ]
-        chunks: list[str] = []
-        for paragraph in (part for part in paragraphs if part):
+    def _extract_paragraphs(text: str) -> list[tuple[str, int, int]]:
+        """Return bounded excerpts with offsets in the exact supplied text."""
+        import re
+
+        chunks: list[tuple[str, int, int]] = []
+        for match in re.finditer(r"\\S(?:.*?\\S)?(?=\\n\\s*\\n|\\Z)", text, re.DOTALL):
+            start = match.start()
+            paragraph = text[match.start():match.end()]
             while len(paragraph) > _MAX_CANDIDATE_CHARS:
                 boundary = paragraph.rfind(" ", 0, _MAX_CANDIDATE_CHARS + 1)
                 if boundary < 1:
                     boundary = _MAX_CANDIDATE_CHARS
-                chunks.append(paragraph[:boundary].strip())
-                paragraph = paragraph[boundary:].strip()
+                chunk = paragraph[:boundary].rstrip()
+                if chunk:
+                    chunks.append((chunk, start, start + len(chunk)))
+                remainder = paragraph[boundary:]
+                leading = len(remainder) - len(remainder.lstrip())
+                start += boundary + leading
+                paragraph = remainder.lstrip()
             if paragraph:
-                chunks.append(paragraph)
+                chunks.append((paragraph, start, start + len(paragraph)))
         if len(chunks) > _MAX_CANDIDATES:
             raise ValidationError("document produces more than 1,000 candidate excerpts")
         return chunks
@@ -257,7 +263,7 @@ class ProjectMemoryIngestionService:
             project=project, ref=ref, clean_title=clean_title,
             normalized_type=normalized_type, raw=raw, digest=digest,
             excerpts=excerpts,
-            pipeline_version=f"paragraph-structured-v2-{extracted.parser_version}-rule-extractor-v1",
+            pipeline_version=f"paragraph-structured-v3-document-offsets-{extracted.parser_version}-rule-extractor-v1",
         )
 
     @staticmethod
@@ -360,7 +366,7 @@ class ProjectMemoryIngestionService:
 
             staged: list[ProjectMemoryCandidate] = []
             extractor = RuleBasedProjectMemoryExtractor()
-            for excerpt in excerpts:
+            for excerpt, document_start, document_end in excerpts:
                 proposal = extractor.extract(excerpt)[0]
                 candidate = ProjectMemoryCandidate(
                     candidate_id=new_id("cand"), project_id=project,
@@ -382,8 +388,8 @@ class ProjectMemoryIngestionService:
                        VALUES(?,?,?,?,?,?,?,?,?,?)""",
                     (new_id("evi"), project, candidate.candidate_id,
                      proposal.rule_id, proposal.extractor_version,
-                     "candidate_text_chars", proposal.start_offset,
-                     proposal.end_offset, proposal.evidence_text, now),
+                     "document_text_chars", document_start + proposal.start_offset,
+                     document_start + proposal.end_offset, proposal.evidence_text, now),
                 )
                 conn.execute(
                     """INSERT INTO project_memory_candidate_events
