@@ -180,8 +180,8 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
 
     if method == "POST" and path.startswith("/v1/plan-revisions/") and path.endswith("/publish"):
         parts = path.strip("/").split("/")
-        if len(parts) == 3:
-            return director.publish_plan_revision(parts[1]), "200 OK"
+        if len(parts) == 4 and parts[1] == "plan-revisions" and parts[3] == "publish":
+            return director.publish_plan_revision(parts[2]), "200 OK"
 
     if method == "POST" and path == "/v1/tasks":
         task = service.create_task(
