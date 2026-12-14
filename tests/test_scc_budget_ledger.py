@@ -76,6 +76,14 @@ class BudgetLedgerTests(unittest.TestCase):
                 actual_cost_microunits=2100, usage_digest="different",
             )
 
+    def test_partial_settlement_cannot_release_an_unreported_dimension(self):
+        self.ledger.reserve(self.intent.intent_id, reserved_tokens=600, reserved_cost_microunits=3000)
+        with self.assertRaises(ValidationError):
+            self.ledger.settle(
+                self.intent.intent_id, actual_tokens=400,
+                actual_cost_microunits=None, usage_digest="partial-receipt",
+            )
+
     def test_unknown_usage_retains_reservation_and_blocks_settlement(self):
         self.ledger.reserve(self.intent.intent_id, reserved_tokens=600)
         unknown = self.ledger.mark_unknown(self.intent.intent_id, reason="runtime timeout")
