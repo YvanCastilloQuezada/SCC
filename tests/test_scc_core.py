@@ -152,6 +152,20 @@ class SCCCoreTests(unittest.TestCase):
             self.project.project_id, idempotency_key
         ).operation_id
 
+    def test_cayu_statuses_are_normalized_without_guessing_unknown_states(self):
+        class CayuTransportFake:
+            def submit_task(self, payload):
+                return {"runtime_execution_id": "cayu-task-1", "status": "completed"}
+
+            def inspect_task(self, runtime_execution_id):
+                return {"id": runtime_execution_id, "status": "needs_attention"}
+
+        adapter = CayuRuntimeAdapter(CayuTransportFake())
+        submission = adapter.submit(self.request())
+        self.assertEqual(submission.runtime_execution_id, "cayu-task-1")
+        self.assertEqual(submission.status, "SUCCEEDED")
+        self.assertEqual(adapter.inspect("cayu-task-1")["scc_status"], "UNKNOWN")
+
     def test_cayu_adapter_fails_closed_without_transport(self):
         adapter = CayuRuntimeAdapter()
         with self.assertRaises(RuntimeUnavailableError):
