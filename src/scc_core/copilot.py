@@ -245,6 +245,9 @@ class SCCCopilot:
         allowed = set(tool.parameters["properties"])
         if set(call.arguments) - allowed:
             return {"call_id": call.call_id, "name": call.name, "error": "unknown_arguments"}
+        required = set(tool.parameters.get("required", ()))
+        if required - set(call.arguments):
+            return {"call_id": call.call_id, "name": call.name, "error": "missing_required_arguments"}
         for key, value in call.arguments.items():
             schema = tool.parameters["properties"][key]
             expected = schema["type"]
