@@ -81,6 +81,28 @@ class SCCCoreTests(unittest.TestCase):
             }), created_at="",
         )
 
+    def test_bounded_queries_filter_and_order_domain_records(self):
+        second = self.store.create_task(
+            self.project.project_id, "urgent task", priority=90
+        )
+        operation, _ = self.store.create_operation(self.request())
+        self.assertEqual(len(self.store.list_projects(limit=1)), 1)
+        tasks = self.store.list_tasks(project_id=self.project.project_id, limit=10)
+        self.assertEqual(tasks[0].task_id, second.task_id)
+        self.assertEqual(
+            self.store.list_operations(
+                project_id=self.project.project_id, task_id=self.task.task_id
+            )[0].operation_id,
+            operation.operation_id,
+        )
+
+    def test_bounded_queries_reject_unbounded_or_negative_pages(self):
+        from scc_core.errors import ValidationError
+        with self.assertRaises(ValidationError):
+            self.store.list_tasks(limit=501)
+        with self.assertRaises(ValidationError):
+            self.store.list_operations(offset=-1)
+
     def test_project_and_task_persist_after_new_store_instance(self):
         reopened = SQLiteStore(self.db)
         self.assertEqual(reopened.get_project(self.project.project_id), self.project)
