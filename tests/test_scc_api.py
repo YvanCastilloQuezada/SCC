@@ -248,7 +248,7 @@ class SCCAPITests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             AuthenticatedPrincipal("user-a", {"copilot:use"}, "test-issuer")
         with self.assertRaises(ValidationError):
-            AuthenticatedPrincipal("user-a", frozenset({"bad\\npermission"}), "test-issuer")
+            AuthenticatedPrincipal("user-a", frozenset({"bad\npermission"}), "test-issuer")
         with self.assertRaises(ValidationError):
             AuthenticatedPrincipal(" " * 2, frozenset(), "test-issuer")
 
