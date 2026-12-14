@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scc_core.copilot_memory import CopilotMemoryStore
+from scc_core.copilot_memory import CopilotMemoryStore, SCCCopilotSessionService
+from scc_core.copilot import CopilotMessage, CopilotResponse
 from scc_core.errors import ConflictError, NotFoundError, ValidationError
 from scc_core.store import SQLiteStore
 
@@ -129,6 +130,53 @@ class CopilotMemoryStoreTests(unittest.TestCase):
                     "DELETE FROM copilot_messages WHERE message_id=?",
                     (message.message_id,),
                 )
+
+    def test_session_service_persists_exchange_and_restores_prior_history(self):
+        class FakeCopilot:
+            def __init__(self):
+                self.calls = []
+
+            def respond(self, message, *, history=()):
+                self.calls.append((message, history))
+                return CopilotResponse("Respuesta persistida", (), 1)
+
+        copilot = FakeCopilot()
+        sessions = SCCCopilotSessionService(copilot=copilot, memory=self.memory)
+        sessions.respond(
+            session_id=self.session.session_id,
+            principal_id="user-a",
+            user_message="Primera pregunta",
+        )
+        sessions.respond(
+            session_id=self.session.session_id,
+            principal_id="user-a",
+            user_message="Segunda pregunta",
+        )
+        self.assertEqual(copilot.calls[1][1], (
+            CopilotMessage("user", "Primera pregunta"),
+            CopilotMessage("assistant", "Respuesta persistida"),
+        ))
+        history = self.memory.get_history(
+            session_id=self.session.session_id, principal_id="user-a"
+        )
+        self.assertEqual(len(history), 4)
+        self.assertEqual(history[-2].content, "Segunda pregunta")
+        self.assertEqual(history[-1].content, "Respuesta persistida")
+
+    def test_session_service_checks_owner_before_calling_model(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                raise AssertionError("model must not be called")
+
+        sessions = SCCCopilotSessionService(
+            copilot=FakeCopilot(), memory=self.memory
+        )
+        with self.assertRaises(NotFoundError):
+            sessions.respond(
+                session_id=self.session.session_id,
+                principal_id="user-b",
+                user_message="No autorizado",
+            )
 
 
 if __name__ == "__main__":
