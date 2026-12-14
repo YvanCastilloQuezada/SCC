@@ -78,7 +78,8 @@ class ProjectMemoryContradictionEvaluatorTests(unittest.TestCase):
             "left_category": "FACT",
             "right_category": "FACT",
             "expected": "CONFLICT",
-            "source_ref": "internal-doc#section-4",
+            "left_source_ref": "internal-doc-a#section-4",
+            "right_source_ref": "internal-doc-b#section-2",
             "reviewer": "architecture-reviewer",
             "reviewed_at": "2026-12-14T10:00:00Z",
             "annotation_rationale": "Misma proposición y alcance; polaridad opuesta.",
@@ -87,7 +88,8 @@ class ProjectMemoryContradictionEvaluatorTests(unittest.TestCase):
             cases=[case], corpus_version="reviewed-test-v1"
         )
         result = report.cases[0]
-        self.assertEqual(result.source_ref, "internal-doc#section-4")
+        self.assertEqual(result.left_source_ref, "internal-doc-a#section-4")
+        self.assertEqual(result.right_source_ref, "internal-doc-b#section-2")
         self.assertEqual(result.reviewer, "architecture-reviewer")
         self.assertEqual(result.reviewed_at, "2026-12-14T10:00:00Z")
         self.assertEqual(
@@ -134,7 +136,7 @@ class ProjectMemoryContradictionEvaluatorTests(unittest.TestCase):
             "right_category": "FACT",
             "expected": "NO_CONFLICT",
         }
-        with self.assertRaisesRegex(ValueError, "source_ref"):
+        with self.assertRaisesRegex(ValueError, "left_source_ref"):
             validate_human_reviewed_corpus({"cases": [case]})
 
     def test_human_reviewed_corpus_rejects_invalid_timestamp(self):
