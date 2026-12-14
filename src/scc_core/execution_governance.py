@@ -763,6 +763,37 @@ class ExecutionGovernanceStore:
             conn.commit()
         return self._intent(updated)
 
+    def list_recovery_candidate_ids(
+        self, *, limit: int = 20, offset: int = 0,
+    ) -> tuple[str, ...]:
+        """List bounded dispatch intents requiring recovery attention.
+
+        Includes nonterminal states and terminal intents whose budget hold is
+        absent or not settled. This query is read-only and deterministic.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValidationError("limit must be between 1 and 500")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValidationError("offset must be a non-negative integer")
+        with closing(self._connect()) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            rows = conn.execute(
+                """SELECT d.intent_id
+                   FROM dispatch_intents AS d
+                   LEFT JOIN budget_reservations AS b ON b.intent_id=d.intent_id
+                   WHERE d.state IN (
+                       'SUBMISSION_STARTED','SUBMITTED','UNKNOWN','RECONCILING'
+                   )
+                   OR (
+                       d.state IN ('SUCCEEDED','FAILED','CANCELLED')
+                       AND (b.intent_id IS NULL OR b.state <> 'SETTLED')
+                   )
+                   ORDER BY d.updated_at ASC, d.intent_id ASC
+                   LIMIT ? OFFSET ?""",
+                (limit, offset),
+            ).fetchall()
+        return tuple(row["intent_id"] for row in rows)
+
     def get_intent(self, intent_id: str) -> DispatchIntent:
         with closing(self._connect()) as conn:
             row = conn.execute(
