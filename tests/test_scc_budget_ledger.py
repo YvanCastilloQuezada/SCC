@@ -54,6 +54,24 @@ class BudgetLedgerTests(unittest.TestCase):
         with self.assertRaises(ConflictError):
             self.ledger.reserve(self.intent.intent_id, reserved_tokens=500)
 
+    def test_submission_is_blocked_until_all_budget_dimensions_are_reserved(self):
+        governance = ExecutionGovernanceStore(self.database)
+        claim = governance.claim_intent(self.intent.intent_id, worker_id="budget-guard")
+        with self.assertRaises(ConflictError):
+            governance.mark_submission_started(
+                self.intent.intent_id, worker_id="budget-guard",
+                fencing_token=claim.fencing_token,
+            )
+
+        self.ledger.reserve(
+            self.intent.intent_id, reserved_tokens=500, reserved_cost_microunits=2500
+        )
+        started = governance.mark_submission_started(
+            self.intent.intent_id, worker_id="budget-guard",
+            fencing_token=claim.fencing_token,
+        )
+        self.assertEqual(started.state, "SUBMISSION_STARTED")
+
     def test_exact_reservation_retry_survives_intent_progression(self):
         first, created = self.ledger.reserve(
             self.intent.intent_id, reserved_tokens=600, reserved_cost_microunits=3000
