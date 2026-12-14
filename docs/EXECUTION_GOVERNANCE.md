@@ -144,6 +144,27 @@ represented by new audit events or constrained transitions, not silent rewrites.
 - Every decision and state transition has durable audit evidence.
 - Existing F1 and Project Director tests remain green.
 
+## Implemented first slice (validation pending)
+
+The first code slice is in `src/scc_core/execution_governance.py`:
+
+- Separate versioned governance schema; existing core schema version is not changed.
+- Authorization decisions scoped to a published plan task and project.
+- Deny-by-default intent creation: only active ALLOW decisions can create intents.
+- Authorization expiry and revocation checks.
+- Idempotent dispatch-intent creation with request-digest conflict detection.
+- Transactional worker claims with bounded leases and monotonically increasing fencing tokens.
+- Submission-start transition that rechecks lease ownership, fencing token, expiry,
+  revocation and deadline immediately before the external-I/O boundary.
+- Unit tests in `tests/test_scc_execution_governance.py`.
+
+**Not implemented yet:** runtime submission, concurrency counters, budgets enforcement,
+reconciliation/UNKNOWN transitions, crash recovery after SUBMISSION_STARTED, API routes,
+approval workflow, and worker process. The new tests are NOT_RUN until the user executes
+the repository validation script. The current claim-recovery test simulates an expired
+lease by changing its timestamp directly in the test database; it is not a production
+recovery workflow.
+
 ## Explicit non-goals
 
 - No modification to upstream Cayu.
