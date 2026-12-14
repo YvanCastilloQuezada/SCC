@@ -217,12 +217,20 @@ class ProjectMemoryContradictionStager:
                     evidence_text=document_evidence.evidence_text,
                 )
             else:
-                self.evidence_store.record_evidence(
+                evidence_item, _ = self.evidence_store.record_evidence(
                     project_id=project_id, case_id=case_id, side=side,
                     provenance_status="SOURCE_REVISION_ONLY",
                     source_id=source.source_id, source_ref=source.source_ref,
                     content_digest=source.content_digest, media_type=source.media_type,
                 )
+            try:
+                self.lineage_store.record_candidate_lineage(
+                    project_id=project_id, evidence_id=evidence_item.evidence_id,
+                    candidate_id=candidate.candidate_id,
+                )
+            except NotFoundError:
+                # Manually proposed candidates have no immutable ingestion receipt.
+                pass
             return
 
         if record_type == "MEMORY":
