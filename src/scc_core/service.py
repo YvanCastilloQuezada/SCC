@@ -51,6 +51,10 @@ class SCCService:
             actor_id=actor_id, project_id=project_id, task_id=task_id,
             action=action, payload=payload,
         ):
+            self.store.record_event(
+                "project", project_id, "security.authorization_denied",
+                {"actor_id": actor_id, "task_id": task_id, "action": action},
+            )
             raise AuthorizationError("SCC denied execution before runtime dispatch")
 
         digest = self.store.digest_payload({
