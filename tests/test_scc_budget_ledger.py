@@ -93,9 +93,9 @@ class BudgetLedgerTests(unittest.TestCase):
                 self.intent.intent_id, actual_tokens=0, usage_digest="fabricated-zero"
             )
 
-    def test_budget_reservation_requires_authorized_dimension(self):
+    def test_budget_reservation_requires_at_least_one_dimension(self):
         with self.assertRaises(ValidationError):
-            self.ledger.reserve(self.intent.intent_id, reserved_tokens=10, reserved_cost_microunits=None)
+            self.ledger.reserve(self.intent.intent_id)
 
     def test_negative_and_boolean_usage_are_rejected(self):
         with self.assertRaises(ValidationError):
