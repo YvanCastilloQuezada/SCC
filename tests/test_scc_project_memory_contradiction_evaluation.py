@@ -6,6 +6,7 @@ from pathlib import Path
 
 from scc_core.project_memory_contradiction_evaluation import (
     ProjectMemoryContradictionEvaluator,
+    validate_human_reviewed_corpus,
 )
 
 
@@ -108,6 +109,49 @@ class ProjectMemoryContradictionEvaluatorTests(unittest.TestCase):
             self.evaluator.evaluate(
                 cases=[case], corpus_version="reviewed-test-v1"
             )
+
+    def test_human_reviewed_corpus_requires_complete_provenance(self):
+        case = {
+            "case_id": "reviewed-001",
+            "left_content": "El sistema no utiliza SQLite local.",
+            "right_content": "El sistema utiliza SQLite local.",
+            "left_category": "FACT",
+            "right_category": "FACT",
+            "expected": "CONFLICT",
+            "source_ref": "internal-doc#section-4",
+            "reviewer": "architecture-reviewer",
+            "reviewed_at": "2026-12-14T10:00:00Z",
+            "annotation_rationale": "Misma proposición y alcance; polaridad opuesta.",
+        }
+        validate_human_reviewed_corpus({"cases": [case]})
+
+    def test_human_reviewed_corpus_rejects_missing_provenance(self):
+        case = {
+            "case_id": "synthetic-001",
+            "left_content": "El sistema utiliza SQLite local.",
+            "right_content": "El sistema utiliza SQLite local.",
+            "left_category": "FACT",
+            "right_category": "FACT",
+            "expected": "NO_CONFLICT",
+        }
+        with self.assertRaisesRegex(ValueError, "source_ref"):
+            validate_human_reviewed_corpus({"cases": [case]})
+
+    def test_human_reviewed_corpus_rejects_invalid_timestamp(self):
+        case = {
+            "case_id": "reviewed-invalid-date",
+            "left_content": "El sistema utiliza SQLite local.",
+            "right_content": "El sistema utiliza SQLite local.",
+            "left_category": "FACT",
+            "right_category": "FACT",
+            "expected": "NO_CONFLICT",
+            "source_ref": "internal-doc#section-4",
+            "reviewer": "architecture-reviewer",
+            "reviewed_at": "yesterday",
+            "annotation_rationale": "Reviewed.",
+        }
+        with self.assertRaisesRegex(ValueError, "ISO 8601"):
+            validate_human_reviewed_corpus({"cases": [case]})
 
     def test_duplicate_case_ids_are_rejected(self):
         case = {
