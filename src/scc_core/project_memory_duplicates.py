@@ -19,7 +19,7 @@ from .project_memory_candidates import ProjectMemoryCandidate
 _MAX_RECORDS = 2_000
 _MIN_TOKENS_FOR_OVERLAP = 5
 _DEFAULT_SIMILARITY_THRESHOLD = 0.85
-_TOKEN_RE = re.compile(r"[^\\W_]+", re.UNICODE)
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 @dataclass(frozen=True, slots=True)
