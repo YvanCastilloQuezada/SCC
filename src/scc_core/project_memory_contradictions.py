@@ -95,6 +95,36 @@ class ProjectMemoryContradictionDetector:
             return proposition, True
         return normalized, False
 
+    @classmethod
+    def classify_pair(
+        cls, *, left_content: str, right_content: str,
+        left_category: str, right_category: str,
+    ) -> str:
+        """Classify one already-scoped pair for reproducible evaluation.
+
+        Returns CONFLICT, NO_CONFLICT, or ABSTAIN. ABSTAIN is reserved for
+        claims this deliberately narrow detector cannot safely interpret.
+        """
+        left = cls._proposition(left_content)
+        right = cls._proposition(right_content)
+        if left is None or right is None:
+            return "ABSTAIN"
+
+        left_proposition, left_negated = left
+        right_proposition, right_negated = right
+        if (
+            len(_TOKEN_RE.findall(left_proposition)) < 3
+            or len(_TOKEN_RE.findall(right_proposition)) < 3
+        ):
+            return "ABSTAIN"
+        if left_category != right_category:
+            return "NO_CONFLICT"
+        if left_proposition != right_proposition:
+            return "NO_CONFLICT"
+        if left_negated == right_negated:
+            return "NO_CONFLICT"
+        return "CONFLICT"
+
     def detect(
         self,
         *,
