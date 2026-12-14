@@ -161,5 +161,102 @@ class ProjectMemoryCandidateStoreTests(unittest.TestCase):
                 )
 
 
+    def test_acceptance_persists_exact_immutable_lineage(self):
+        candidate = self.propose()
+        item = self.candidates.accept(
+            project_id=self.project.project_id,
+            candidate_id=candidate.candidate_id,
+            review_note="Human review completed.",
+        )
+        lineage = self.candidates.get_acceptance_lineage(
+            project_id=self.project.project_id,
+            candidate_id=candidate.candidate_id,
+        )
+        self.assertEqual(lineage.project_id, self.project.project_id)
+        self.assertEqual(lineage.candidate_id, candidate.candidate_id)
+        self.assertEqual(lineage.memory_id, item.memory_id)
+        self.assertEqual(lineage.source_id, self.source.source_id)
+        self.assertEqual(lineage.source_type, "DOCUMENT")
+        self.assertEqual(lineage.source_ref, "docs/brief.md")
+        self.assertEqual(lineage.source_digest, "a" * 64)
+        with sqlite3.connect(self.database) as conn:
+            event = conn.execute(
+                """SELECT event_type,memory_id,occurred_at FROM project_memory_candidate_events
+                   WHERE project_id=? AND candidate_id=? AND event_seq=?""",
+                (self.project.project_id, candidate.candidate_id,
+                 lineage.acceptance_event_seq),
+            ).fetchone()
+            self.assertEqual(event, ("ACCEPTED", item.memory_id, lineage.accepted_at))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                conn.execute(
+                    """UPDATE project_memory_candidate_acceptance_lineage
+                       SET source_ref='forged' WHERE lineage_id=?""",
+                    (lineage.lineage_id,),
+                )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                conn.execute(
+                    "DELETE FROM project_memory_candidate_acceptance_lineage WHERE lineage_id=?",
+                    (lineage.lineage_id,),
+                )
+        with self.assertRaises(NotFoundError):
+            self.candidates.get_acceptance_lineage(
+                project_id=self.other.project_id,
+                candidate_id=candidate.candidate_id,
+            )
+
+    def test_rejected_candidate_has_no_acceptance_lineage(self):
+        candidate = self.propose()
+        self.candidates.reject(
+            project_id=self.project.project_id,
+            candidate_id=candidate.candidate_id,
+        )
+        with self.assertRaises(NotFoundError):
+            self.candidates.get_acceptance_lineage(
+                project_id=self.project.project_id,
+                candidate_id=candidate.candidate_id,
+            )
+
+    def test_lineage_failure_rolls_back_entire_acceptance(self):
+        candidate = self.propose()
+        with sqlite3.connect(self.database) as conn:
+            conn.execute("""
+                CREATE TRIGGER reject_acceptance_lineage
+                BEFORE INSERT ON project_memory_candidate_acceptance_lineage
+                BEGIN
+                    SELECT RAISE(ABORT, 'injected lineage failure');
+                END
+            """)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "injected lineage failure"):
+            self.candidates.accept(
+                project_id=self.project.project_id,
+                candidate_id=candidate.candidate_id,
+            )
+        with sqlite3.connect(self.database) as conn:
+            memory_count = conn.execute(
+                "SELECT COUNT(*) FROM project_memory_items WHERE project_id=?",
+                (self.project.project_id,),
+            ).fetchone()[0]
+            link_count = conn.execute(
+                "SELECT COUNT(*) FROM project_memory_source_links WHERE project_id=?",
+                (self.project.project_id,),
+            ).fetchone()[0]
+            accepted_count = conn.execute(
+                """SELECT COUNT(*) FROM project_memory_candidate_events
+                   WHERE project_id=? AND candidate_id=? AND event_type='ACCEPTED'""",
+                (self.project.project_id, candidate.candidate_id),
+            ).fetchone()[0]
+            lineage_count = conn.execute(
+                """SELECT COUNT(*) FROM project_memory_candidate_acceptance_lineage
+                   WHERE project_id=? AND candidate_id=?""",
+                (self.project.project_id, candidate.candidate_id),
+            ).fetchone()[0]
+        self.assertEqual((memory_count, link_count, accepted_count, lineage_count), (0, 0, 0, 0))
+        current = self.candidates.get_candidate(
+            project_id=self.project.project_id, candidate_id=candidate.candidate_id
+        )
+        self.assertEqual(current.status, "PROPOSED")
+        self.assertIsNone(current.memory_id)
+
+
 if __name__ == "__main__":
     unittest.main()
