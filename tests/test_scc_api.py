@@ -17,6 +17,7 @@ from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_staging import ProjectMemoryContradictionStager
 from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
 from scc_core.project_memory_sources import ProjectMemorySourceStore
+from scc_core.project_memory import ProjectMemoryStore
 
 
 class DenyAuthorizer:
@@ -279,6 +280,8 @@ class SCCAPITests(unittest.TestCase):
         _, project = self.request(
             "POST", "/v1/projects", {"name": "Dossier API project"}
         )
+        # Initialize the memory schema before stores that depend on it.
+        ProjectMemoryStore(self.service.store.database)
         sources = ProjectMemorySourceStore(self.service.store.database)
         candidates = ProjectMemoryCandidateStore(self.service.store.database)
         ingestion = ProjectMemoryIngestionService(sources, candidates)
