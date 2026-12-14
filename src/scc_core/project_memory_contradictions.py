@@ -40,7 +40,7 @@ _AMBIGUOUS_SCOPE_MARKERS = re.compile(
     r"""(?:["“‘].+?["”’]|
     \bno\s+(?:deja|dejan|dejó|dejaron)\s+de\b|
     \bnot\s+(?:uncommon|impossible|unlikely|without)\b)""",
-    re.IGNORECASE,
+    re.IGNORECASE | re.VERBOSE,
 )
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
