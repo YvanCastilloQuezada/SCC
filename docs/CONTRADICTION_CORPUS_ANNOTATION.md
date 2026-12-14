@@ -67,3 +67,18 @@ Gold labels are independent human judgments.
 ```
 
 The example is a schema illustration, not a real reviewed case.
+
+## Strict admission check
+
+Before treating a corpus as human-reviewed, run:
+
+```bash
+PYTHONPATH=src python -m scc_core.project_memory_contradiction_evaluation \
+  path/to/corpus.json --require-human-review
+```
+
+The strict check requires every case to contain non-empty `source_ref`,
+`reviewer`, `reviewed_at`, and `annotation_rationale`; the review timestamp
+must parse as ISO 8601. This is a metadata-completeness check only. It does not
+authenticate the reviewer, verify the cited source, or establish label truth.
+
