@@ -85,6 +85,59 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
         self.assertNotEqual(first.content_digest, second.content_digest)
         self.assertEqual(len(self.sources.list_sources(project_id=self.project.project_id)), 2)
 
+    def test_docx_ingestion_hashes_original_binary_and_is_idempotent(self):
+        import io
+        import zipfile
+        from scc_core.document_readers import DOCX_MEDIA_TYPE
+
+        output = io.BytesIO()
+        xml = b"""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body><w:p><w:r><w:t>Objetivo del proyecto.</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Condición de accesibilidad.</w:t></w:r></w:p></w:body></w:document>"""
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("[Content_Types].xml", b"<Types/>")
+            archive.writestr("word/document.xml", xml)
+        raw = output.getvalue()
+        first = self.ingestion.ingest_document(
+            project_id=self.project.project_id,
+            source_ref="docs/brief.docx",
+            title="DOCX brief",
+            content=raw,
+            media_type=DOCX_MEDIA_TYPE,
+        )
+        replay = self.ingestion.ingest_document(
+            project_id=self.project.project_id,
+            source_ref="docs/brief.docx",
+            title="DOCX brief",
+            content=raw,
+            media_type=DOCX_MEDIA_TYPE,
+        )
+        self.assertEqual(first.content_digest, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(first.source.content_digest, first.content_digest)
+        self.assertEqual(first.source.media_type, DOCX_MEDIA_TYPE)
+        self.assertEqual([item.content for item in first.candidates], [
+            "Objetivo del proyecto.", "Condición de accesibilidad."
+        ])
+        self.assertTrue(all(item.status == "PROPOSED" for item in first.candidates))
+        self.assertFalse(first.reused)
+        self.assertTrue(replay.reused)
+        self.assertEqual(first.ingestion_id, replay.ingestion_id)
+        self.assertEqual(
+            [item.candidate_id for item in first.candidates],
+            [item.candidate_id for item in replay.candidates],
+        )
+
+    def test_binary_ingestion_rejects_url_or_path_inputs(self):
+        from scc_core.document_readers import DOCX_MEDIA_TYPE
+        with self.assertRaises(ValidationError):
+            self.ingestion.ingest_document(
+                project_id=self.project.project_id,
+                source_ref="docs/brief.docx",
+                title="DOCX brief",
+                content="https://example.invalid/brief.docx",
+                media_type=DOCX_MEDIA_TYPE,
+            )
+
     def test_invalid_encoding_binary_and_unsupported_media_are_rejected(self):
         for content in (b"\xff", b"binary\x00payload"):
             with self.subTest(content=content), self.assertRaises(ValidationError):
