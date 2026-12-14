@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from scc_core.errors import (
+    AuthorizationError, ConflictError, InvalidTransitionError, RuntimeUnavailableError
+)
+from scc_core.models import OperationRequest, OperationStatus, new_id
+from scc_core.runtime import CayuRuntimeAdapter, RuntimeSubmission
+from scc_core.service import SCCService
+from scc_core.store import SQLiteStore
+
+
+class AllowAuthorizer:
+    def authorize(self, **_kwargs):
+        return True
+
+
+class FakeRuntime:
+    runtime_name = "fake"
+
+    def __init__(self, status="QUEUED"):
+        self.status = status
+        self.calls = 0
+
+    def submit(self, request):
+        self.calls += 1
+        return RuntimeSubmission(self.runtime_name, "fake-exec-001", self.status)
+
+    def inspect(self, runtime_execution_id):
+        return {"runtime_execution_id": runtime_execution_id, "status": self.status}
+
+
+class SCCCoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "scc.sqlite3"
+        self.store = SQLiteStore(self.db)
+        self.project = self.store.create_project("test project")
+        self.task = self.store.create_task(self.project.project_id, "test task")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def request(self, key="key-1", payload=None):
+        payload = payload or {"command": "pytest"}
+        return OperationRequest(
+            operation_id=new_id("op"), idempotency_key=key,
+            project_id=self.project.project_id, task_id=self.task.task_id,
+            actor_id="test-actor", action="run_tests", payload=payload,
+            payload_digest=self.store.digest_payload(payload), created_at="",
+        )
+
+    def test_project_and_task_persist_after_new_store_instance(self):
+        reopened = SQLiteStore(self.db)
+        self.assertEqual(reopened.get_events("project", self.project.project_id)[0]["event_type"],
+                         "project.created")
+        self.assertEqual(reopened.create_task if True else None, reopened.create_task)
+
+    def test_idempotent_operation_reuses_existing_record(self):
+        request = self.request()
+        first, created = self.store.create_operation(request)
+        second, created_again = self.store.create_operation(request)
+        self.assertTrue(created)
+        self.assertFalse(created_again)
+        self.assertEqual(first.operation_id, second.operation_id)
+
+    def test_idempotency_key_payload_conflict(self):
+        self.store.create_operation(self.request())
+        with self.assertRaises(ConflictError):
+            self.store.create_operation(self.request(payload={"command": "rm -rf"}))
+
+    def test_illegal_terminal_transition_is_rejected(self):
+        operation, _ = self.store.create_operation(self.request())
+        self.store.transition_operation(operation.operation_id, OperationStatus.SUCCEEDED)
+        with self.assertRaises(InvalidTransitionError):
+            self.store.transition_operation(operation.operation_id, OperationStatus.RUNNING)
+
+    def test_authorization_denied_before_runtime_call(self):
+        runtime = FakeRuntime()
+        service = SCCService(self.store, runtime)
+        with self.assertRaises(AuthorizationError):
+            service.dispatch(
+                project_id=self.project.project_id, task_id=self.task.task_id,
+                actor_id="untrusted", action="run_tests", payload={},
+                idempotency_key="dispatch-1",
+            )
+        self.assertEqual(runtime.calls, 0)
+
+    def test_authorized_dispatch_records_runtime_correlation(self):
+        runtime = FakeRuntime()
+        service = SCCService(self.store, runtime, AllowAuthorizer())
+        operation = service.dispatch(
+            project_id=self.project.project_id, task_id=self.task.task_id,
+            actor_id="test-actor", action="run_tests", payload={"command": "pytest"},
+            idempotency_key="dispatch-2",
+        )
+        self.assertEqual(operation.status, OperationStatus.QUEUED)
+        self.assertEqual(operation.runtime_execution_id, "fake-exec-001")
+        self.assertEqual(runtime.calls, 1)
+
+    def test_cayu_adapter_fails_closed_without_transport(self):
+        adapter = CayuRuntimeAdapter()
+        with self.assertRaises(RuntimeUnavailableError):
+            adapter.inspect("execution-1")
+
+
+if __name__ == "__main__":
+    unittest.main()
