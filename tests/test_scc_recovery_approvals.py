@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from scc_core.errors import AuthorizationError, ConflictError, ValidationError
+from scc_core.execution_governance import ExecutionGovernanceStore
+from scc_core.recovery import RecoveryAssessment
+from scc_core.recovery_approvals import RecoveryApprovalStore
+from scc_core.recovery_orchestrator import RecoveryPlan
+
+
+def make_plan(ids=("intent-a", "intent-b")):
+    assessments = tuple(
+        RecoveryAssessment(
+            intent_id=item, intent_state="UNKNOWN", budget_state="UNKNOWN",
+            classification="READY_FOR_RECONCILIATION",
+            recommended_action="RECONCILE", runtime_name="cayu",
+            runtime_execution_id=f"task-{item}", claim_owner=None,
+            claim_expires_at=None,
+        )
+        for item in ids
+    )
+    return RecoveryPlan(
+        discovered=len(ids), eligible=len(ids), blocked=0,
+        eligible_intent_ids=tuple(ids), assessments=assessments,
+        counts={"READY_FOR_RECONCILIATION": len(ids)},
+    )
+
+
+class RecoveryApprovalStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "scc.sqlite3"
+        self.governance = ExecutionGovernanceStore(self.database)
+        self.store = RecoveryApprovalStore(self.governance)
+        self.plan = make_plan()
+        self.expiry = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def create(self, ids=("intent-a",)):
+        return self.store.create(
+            self.plan, approved_intent_ids=ids, approver_id="operator-1",
+            reason="Approved after reviewing recovery evidence",
+            expires_at=self.expiry,
+        )
+
+    def test_persists_exact_scope_and_consumes_once(self):
+        approval = self.create(("intent-b",))
+        restored = self.store.get(approval.approval_id)
+        self.assertEqual(restored.approved_intent_ids, ("intent-b",))
+        self.assertEqual(restored.state, "ACTIVE")
+        consumed = self.store.consume(approval.approval_id, plan=self.plan)
+        self.assertEqual(consumed.state, "CONSUMED")
+        self.assertEqual(consumed.approved_intent_ids, ("intent-b",))
+        with self.assertRaises(ConflictError):
+            self.store.consume(approval.approval_id, plan=self.plan)
+
+    def test_rejects_ids_outside_plan_and_duplicate_ids(self):
+        with self.assertRaises(AuthorizationError):
+            self.create(("outside",))
+        with self.assertRaises(ValidationError):
+            self.create(("intent-a", "intent-a"))
+
+    def test_rejects_plan_snapshot_change(self):
+        approval = self.create()
+        changed = make_plan(("intent-a", "intent-c"))
+        with self.assertRaises(AuthorizationError):
+            self.store.consume(approval.approval_id, plan=changed)
+        self.assertEqual(self.store.get(approval.approval_id).state, "ACTIVE")
+
+    def test_expired_approval_cannot_be_consumed(self):
+        expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        approval = self.store.create(
+            self.plan, approved_intent_ids=("intent-a",),
+            approver_id="operator-1", reason="Expired approval",
+            expires_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
+        )
+        with self.governance._connect() as conn:
+            conn.execute(
+                "UPDATE recovery_approvals SET expires_at=? WHERE approval_id=?",
+                (expired, approval.approval_id),
+            )
+        with self.assertRaises(AuthorizationError):
+            self.store.consume(approval.approval_id, plan=self.plan)
+
+    def test_revoked_approval_cannot_be_consumed(self):
+        approval = self.create()
+        revoked = self.store.revoke(
+            approval.approval_id, actor_id="operator-2", reason="Incident review"
+        )
+        self.assertEqual(revoked.state, "REVOKED")
+        with self.assertRaises(ConflictError):
+            self.store.consume(approval.approval_id, plan=self.plan)
+
+    def test_approval_events_are_append_only(self):
+        approval = self.create()
+        with self.governance._connect() as conn:
+            with self.assertRaisesRegex(Exception, "append-only"):
+                conn.execute(
+                    "UPDATE governance_events SET event_type='tampered' "
+                    "WHERE aggregate_id=?",
+                    (approval.approval_id,),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
