@@ -208,12 +208,19 @@ class SCCCopilot:
             } if self._director is not None else {}),
         }
 
-    def _tool_specs(self) -> tuple[dict[str, Any], ...]:
+    def _tool_specs(self, project_id: str | None = None) -> tuple[dict[str, Any], ...]:
+        tools = self._tools.values()
+        if project_id is not None:
+            # A project-bound session must not expose global or cross-project tools.
+            tools = (
+                tool for tool in tools
+                if tool.name in {"scc.list_tasks", "scc.list_operations", "scc.list_objectives"}
+            )
         return tuple({
             "name": tool.name,
             "description": tool.description,
             "parameters": tool.parameters,
-        } for tool in self._tools.values())
+        } for tool in tools)
 
     @staticmethod
     def _validate_history(history: tuple[CopilotMessage, ...]) -> tuple[CopilotMessage, ...]:
@@ -230,7 +237,9 @@ class SCCCopilot:
             validated.append(message)
         return tuple(validated)
 
-    def _run_tool(self, call: CopilotToolCall) -> dict[str, Any]:
+    def _run_tool(
+        self, call: CopilotToolCall, *, project_id: str | None = None
+    ) -> dict[str, Any]:
         if not isinstance(call, CopilotToolCall):
             raise ValidationError("model returned an invalid tool call")
         if not isinstance(call.call_id, str) or not call.call_id or len(call.call_id) > 128:
@@ -245,10 +254,21 @@ class SCCCopilot:
         allowed = set(tool.parameters["properties"])
         if set(call.arguments) - allowed:
             return {"call_id": call.call_id, "name": call.name, "error": "unknown_arguments"}
+        arguments = dict(call.arguments)
+        if project_id is not None:
+            if "project_id" in allowed:
+                supplied_project = arguments.get("project_id", project_id)
+                if supplied_project != project_id:
+                    return {"call_id": call.call_id, "name": call.name,
+                            "error": "project_scope_mismatch"}
+                arguments["project_id"] = project_id
+            else:
+                return {"call_id": call.call_id, "name": call.name,
+                        "error": "tool_not_available_in_project_scope"}
         required = set(tool.parameters.get("required", ()))
-        if required - set(call.arguments):
+        if required - set(arguments):
             return {"call_id": call.call_id, "name": call.name, "error": "missing_required_arguments"}
-        for key, value in call.arguments.items():
+        for key, value in arguments.items():
             schema = tool.parameters["properties"][key]
             expected = schema["type"]
             expected_types = expected if isinstance(expected, list) else [expected]
@@ -272,7 +292,7 @@ class SCCCopilot:
                 return {"call_id": call.call_id, "name": call.name,
                         "error": f"argument_too_long:{key}"}
         try:
-            result = _json_value(tool.handler(call.arguments))
+            result = _json_value(tool.handler(arguments))
             encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
             if len(encoded) > _MAX_TOOL_RESULT_CHARS:
                 return {"call_id": call.call_id, "name": call.name, "error": "result_too_large"}
@@ -289,13 +309,25 @@ class SCCCopilot:
         user_message: str,
         *,
         history: tuple[CopilotMessage, ...] = (),
+        project_id: str | None = None,
     ) -> CopilotResponse:
         if not isinstance(user_message, str) or not user_message.strip():
             raise ValidationError("user_message cannot be empty")
         if len(user_message) > _MAX_MESSAGE_CHARS:
             raise ValidationError("user_message exceeds the 12000 character limit")
+        if project_id is not None and (
+            not isinstance(project_id, str) or not project_id.strip() or len(project_id) > 128
+        ):
+            raise ValidationError("project_id must be a non-empty string of at most 128 characters")
         messages = list(self._validate_history(history))
         messages.append(CopilotMessage("user", user_message))
+        scope_instruction = (
+            f" This conversation is strictly scoped to SCC project {project_id}. "
+            "Do not inspect or infer data from other projects. Use only project-scoped "
+            "tools; project_id is fixed by the persisted session and cannot be changed."
+            if project_id is not None else
+            " This conversation is not bound to a project; do not imply project isolation."
+        )
         system = CopilotMessage(
             "system",
             "You are SCC Copilot. SCC is the authority for project state and policy. "
@@ -304,14 +336,14 @@ class SCCCopilot:
             "Never claim to have changed, executed, approved, or completed anything. "
             "If a request requires a write, approval, runtime action, or missing "
             "capability, explain that it is not available through this read-only "
-            "Copilot foundation. Cayu is never called directly."
+            "Copilot foundation. Cayu is never called directly." + scope_instruction
         )
         messages.insert(0, system)
         results: list[dict[str, Any]] = []
         seen_call_ids: set[str] = set()
         for turn_number in range(1, self._max_tool_calls + 2):
             turn = self._model.complete(
-                messages=tuple(messages), tools=self._tool_specs()
+                messages=tuple(messages), tools=self._tool_specs(project_id)
             )
             if not isinstance(turn, ModelTurn):
                 raise ValidationError("model adapter must return ModelTurn")
@@ -338,7 +370,7 @@ class SCCCopilot:
                 if call.call_id in seen_call_ids:
                     raise ValidationError("model reused a tool call ID")
                 seen_call_ids.add(call.call_id)
-                result = self._run_tool(call)
+                result = self._run_tool(call, project_id=project_id)
                 results.append(result)
             messages.append(CopilotMessage(
                 "assistant", turn.content or "", tool_calls=turn.tool_calls
