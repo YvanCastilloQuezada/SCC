@@ -217,7 +217,7 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         self.assertEqual(candidate.category, "FACT")
         self.memory.add_memory(
             project_id=self.project.project_id, category="FACT",
-            content="El sistema utiliza SQLite local.", source_type="MANUAL",
+            content="Dato: El sistema utiliza SQLite local.", source_type="MANUAL",
             source_ref="manual:deployment",
         )
 
