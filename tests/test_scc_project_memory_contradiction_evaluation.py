@@ -171,7 +171,7 @@ class ProjectMemoryContradictionEvaluatorTests(unittest.TestCase):
             "reviewed_at": "2026-12-14T10:00:00",
             "annotation_rationale": "Reviewed.",
         }
-        with self.assertRaisesRegex(ValueError, "timezone offset"):
+        with self.assertRaisesRegex(ValueError, "ISO 8601"):
             validate_human_reviewed_corpus({"cases": [case]})
 
     def test_duplicate_case_ids_are_rejected(self):
