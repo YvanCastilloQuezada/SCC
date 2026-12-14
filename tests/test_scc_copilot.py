@@ -50,6 +50,24 @@ class SCCCopilotTests(unittest.TestCase):
         self.assertEqual(response.tool_results[0]["result"][0]["project_id"], "p-1")
         self.assertEqual(response.content, "Hay un proyecto.")
 
+    def test_task_status_is_normalized_to_scc_enum(self):
+        model = FakeModel(
+            ModelTurn(tool_calls=(CopilotToolCall(
+                "c1", "scc.list_tasks", {"status": "READY"}
+            ),)),
+            ModelTurn(content="No hay tareas."),
+        )
+        SCCCopilot(service=self.service, model=model).respond("Lista tareas listas")
+        from scc_core.models import TaskStatus
+        self.service.store.list_tasks.assert_called_once_with(
+            project_id=None, status=TaskStatus.READY, limit=50, offset=0
+        )
+
+    def test_model_receives_system_instruction_in_system_role(self):
+        model = FakeModel(ModelTurn(content="ok"))
+        SCCCopilot(service=self.service, model=model).respond("hola")
+        self.assertEqual(model.calls[0][0][0].role, "system")
+
     def test_unknown_tool_is_rejected_without_execution(self):
         model = FakeModel(
             ModelTurn(tool_calls=(CopilotToolCall("c1", "cayu.submit", {}),)),
