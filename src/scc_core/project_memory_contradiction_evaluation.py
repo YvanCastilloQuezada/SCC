@@ -85,9 +85,11 @@ def validate_human_reviewed_corpus(payload: object) -> None:
                 )
         timestamp = case["reviewed_at"]
         try:
-            datetime.fromisoformat(
+            parsed_timestamp = datetime.fromisoformat(
                 timestamp[:-1] + "+00:00" if timestamp.endswith("Z") else timestamp
             )
+            if parsed_timestamp.tzinfo is None or parsed_timestamp.utcoffset() is None:
+                raise ValueError("review timestamp must include a timezone offset")
         except ValueError as exc:
             raise ValueError(
                 f"case {case_id} has an invalid reviewed_at ISO 8601 timestamp"
