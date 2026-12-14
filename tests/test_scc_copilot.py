@@ -242,6 +242,26 @@ class SCCCopilotTests(unittest.TestCase):
                 "scc_domain_error:NotFoundError",
             )
 
+    def test_oversized_intermediate_model_content_is_rejected(self):
+        model = FakeModel(
+            ModelTurn(content="x" * 12_001, tool_calls=(
+                CopilotToolCall("c1", "scc.list_projects", {}),
+            )),
+        )
+        copilot = SCCCopilot(service=self.service, model=model)
+        with self.assertRaisesRegex(ValidationError, "model content is invalid"):
+            copilot.respond("Lista proyectos")
+        self.service.store.list_projects.assert_not_called()
+
+    def test_reused_tool_call_id_is_rejected(self):
+        model = FakeModel(
+            ModelTurn(tool_calls=(CopilotToolCall("same", "scc.list_projects", {}),)),
+            ModelTurn(tool_calls=(CopilotToolCall("same", "scc.list_projects", {}),)),
+        )
+        copilot = SCCCopilot(service=self.service, model=model)
+        with self.assertRaisesRegex(ValidationError, "reused a tool call ID"):
+            copilot.respond("Lista proyectos")
+        self.service.store.list_projects.assert_called_once_with(limit=50, offset=0)
     def test_oversized_model_response_is_rejected(self):
         model = FakeModel(ModelTurn(content="x" * 12_001))
         copilot = SCCCopilot(service=self.service, model=model)
