@@ -344,8 +344,10 @@ class ProjectDirectorStore:
 
     def get_plan_tasks(self, plan_id: str) -> tuple[PlannedTask, ...]:
         with closing(self._connect()) as conn:
-            plan = conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=?",
-                                (plan_id,)).fetchone()
+            plan = conn.execute(
+                "SELECT ordered_task_ids_json FROM plan_revisions WHERE plan_id=?",
+                (plan_id,),
+            ).fetchone()
             if plan is None:
                 raise NotFoundError(f"Plan revision not found: {plan_id}")
             rows = conn.execute(
@@ -362,9 +364,12 @@ class ProjectDirectorStore:
             dependencies.setdefault(row["task_id"], [])
             if row["depends_on_task_id"] is not None:
                 dependencies[row["task_id"]].append(row["depends_on_task_id"])
+        ordered_ids = json.loads(plan["ordered_task_ids_json"])
+        if set(ordered_ids) != set(priorities) or len(ordered_ids) != len(priorities):
+            raise RuntimeError("Persisted plan task order does not match task records")
         return tuple(
             PlannedTask(task_id, tuple(dependencies[task_id]), priorities[task_id])
-            for task_id in sorted(priorities)
+            for task_id in ordered_ids
         )
 
     @staticmethod
