@@ -113,7 +113,10 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         case = self.stager.review_queue.get_case(
             project_id=self.project.project_id, case_id=result.case_ids[0],
         )
-        self.assertIn(":document-chars:120-158", case.left_source_ref)
+        self.assertIn(
+            f":document-chars:120-{120 + len(candidate.content)}",
+            case.left_source_ref,
+        )
 
     def test_project_scope_does_not_mix_other_project_records(self):
         source = self.register("project-a.md")
