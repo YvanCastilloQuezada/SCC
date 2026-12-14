@@ -65,7 +65,8 @@ integration dependencies:
 - `copilot_sessions`: an `SCCCopilotSessionService` backed by the same SCC
   SQLite database.
 - `principal_resolver`: a trusted middleware callback that receives the WSGI
-  environment and returns the authenticated principal identifier.
+  environment and returns an `AuthenticatedPrincipal` from
+  `scc_core.identity`, including verified subject, issuer, and permissions.
 
 Routes are documented in `docs/SCC_HTTP_API.md`. The API requires its existing
 service bearer token as well as a principal from the resolver. It rejects
