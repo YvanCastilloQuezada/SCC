@@ -9,13 +9,13 @@ from scc_core.errors import ValidationError
 
 
 def make_docx(xml: bytes | None = None) -> bytes:
-    document = xml or b"""<?xml version="1.0" encoding="UTF-8"?>
+    document = xml or """<?xml version="1.0" encoding="UTF-8"?>
     <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
       <w:body>
         <w:p><w:r><w:t>Objetivo urbano.</w:t></w:r></w:p>
         <w:p><w:r><w:t>Restricción ambiental.</w:t></w:r></w:p>
       </w:body>
-    </w:document>"""
+    </w:document>""".encode("utf-8")
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", b"<Types/>")
