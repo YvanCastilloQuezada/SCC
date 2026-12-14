@@ -164,11 +164,10 @@ print(result.findings_count, result.staged_count, result.existing_count)
 
 Staging is read-only with respect to source memory and candidate lifecycle. It
 does not accept/reject candidates, edit memories, infer labels, or run an LLM.
-Repeated sequential runs skip exact previously staged pairs. This check is
-currently performed by reading the queue before inserting; concurrent staging
-workers are not protected by a database-level unique finding key and should not
-run simultaneously for the same project. Source references are preserved
-metadata, not proof that an external document remains available or authentic.
+Repeated sequential runs skip exact previously staged pairs. A versioned SHA-256
+identity and a project-scoped unique index also prevent duplicate insertion when
+multiple staging workers race. Source references are preserved metadata, not
+proof that an external document remains available or authentic.
 
 
 ### Atomic duplicate prevention
