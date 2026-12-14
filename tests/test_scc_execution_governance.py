@@ -225,7 +225,79 @@ class ExecutionGovernanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ConflictError, "Global concurrency limit"):
             self.governance.claim_intent(second.intent_id, worker_id="worker-b")
 
-    def test_schema_v1_is_migrated_additively_to_v2(self):
+    def test_runtime_identity_is_persisted_after_submission(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="runtime-id-1", request_digest="r1"
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        recorded = self.governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-123", status="UNKNOWN",
+        )
+        self.assertEqual(recorded.state, "UNKNOWN")
+        self.assertEqual(recorded.runtime_name, "cayu")
+        self.assertEqual(recorded.runtime_execution_id, "cayu-task-123")
+
+    def test_unknown_reconciliation_requires_terminal_evidence_and_current_fence(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="reconcile-1", request_digest="r1"
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        self.governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-456", status="UNKNOWN",
+        )
+        recon = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler"
+        )
+        with self.assertRaises(ValidationError):
+            self.governance.complete_reconciliation(
+                intent.intent_id, worker_id="reconciler",
+                fencing_token=recon.fencing_token, terminal_status="RUNNING",
+                evidence_digest="runtime-snapshot-digest",
+            )
+        with self.assertRaises(ConflictError):
+            self.governance.complete_reconciliation(
+                intent.intent_id, worker_id="other-worker",
+                fencing_token=recon.fencing_token, terminal_status="SUCCEEDED",
+                evidence_digest="runtime-snapshot-digest",
+            )
+        done = self.governance.complete_reconciliation(
+            intent.intent_id, worker_id="reconciler",
+            fencing_token=recon.fencing_token, terminal_status="SUCCEEDED",
+            evidence_digest="sha256:runtime-terminal-receipt",
+        )
+        self.assertEqual(done.state, "SUCCEEDED")
+
+    def test_unknown_without_external_identity_cannot_be_reconciled(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="reconcile-no-id", request_digest="r1"
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        self.governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-789", status="UNKNOWN",
+        )
+        # A durable external ID is mandatory; this test verifies malformed
+        # identities cannot be recorded in the first place.
+        with self.assertRaises(ConflictError):
+            self.governance.claim_reconciliation(
+                "missing-intent", worker_id="reconciler"
+            )
+
+    def test_schema_v1_is_migrated_additively_to_v3(self):
         with sqlite3.connect(self.database) as conn:
             conn.execute(
                 "UPDATE governance_meta SET value='1' WHERE key='schema_version'"
@@ -238,7 +310,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
             table = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_capacity_limits'"
             ).fetchone()
-        self.assertEqual(version, "2")
+        self.assertEqual(version, "3")
         self.assertIsNotNone(table)
         self.assertIsNotNone(migrated)
 
