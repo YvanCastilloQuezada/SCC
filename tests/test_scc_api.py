@@ -17,6 +17,7 @@ from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_staging import ProjectMemoryContradictionStager
 from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
 from scc_core.project_memory_sources import ProjectMemorySourceStore
+from scc_core.project_memory_contradiction_review import ProjectMemoryContradictionReviewQueue
 from scc_core.project_memory import ProjectMemoryStore
 
 
@@ -318,6 +319,68 @@ class SCCAPITests(unittest.TestCase):
         )
         self.assertEqual(foreign["status"], "404 Not Found")
         self.assertIn("not found", body["error"].lower())
+
+    def test_project_contradiction_list_is_paginated_filtered_and_scoped(self):
+        _, project_a = self.request("POST", "/v1/projects", {"name": "Contradictions A"})
+        _, project_b = self.request("POST", "/v1/projects", {"name": "Contradictions B"})
+        queue = ProjectMemoryContradictionReviewQueue(self.service.store.database)
+
+        created = []
+        for index in range(3):
+            created.append(queue.create_case(
+                project_id=project_a["project_id"],
+                left_content=f"A left statement {index}",
+                right_content=f"A right statement {index}",
+                left_category="FACT", right_category="FACT",
+                left_source_ref=f"a-left-{index}.md",
+                right_source_ref=f"a-right-{index}.md",
+            ))
+        queue.create_case(
+            project_id=project_b["project_id"],
+            left_content="B left", right_content="B right",
+            left_category="FACT", right_category="FACT",
+            left_source_ref="b-left.md", right_source_ref="b-right.md",
+        )
+        queue.review_case(
+            project_id=project_a["project_id"], case_id=created[0].case_id,
+            expected="CONFLICT", reviewer="reviewer-test",
+            annotation_rationale="Explicit opposite assertions.",
+        )
+
+        first, page_one = self.request(
+            "GET", f"/v1/projects/{project_a['project_id']}/contradictions",
+            query="limit=2&offset=0",
+        )
+        self.assertEqual(first["status"], "200 OK")
+        self.assertEqual(len(page_one["items"]), 2)
+        self.assertEqual(page_one["pagination"], {
+            "limit": 2, "offset": 0, "total": 3, "has_more": True,
+        })
+        self.assertTrue(all(item["project_id"] == project_a["project_id"]
+                            for item in page_one["items"]))
+
+        second, page_two = self.request(
+            "GET", f"/v1/projects/{project_a['project_id']}/contradictions",
+            query="limit=2&offset=2",
+        )
+        self.assertEqual(second["status"], "200 OK")
+        self.assertEqual(len(page_two["items"]), 1)
+        self.assertFalse(page_two["pagination"]["has_more"])
+
+        reviewed, reviewed_page = self.request(
+            "GET", f"/v1/projects/{project_a['project_id']}/contradictions",
+            query="status=REVIEWED&limit=10&offset=0",
+        )
+        self.assertEqual(reviewed["status"], "200 OK")
+        self.assertEqual(reviewed_page["pagination"]["total"], 1)
+        self.assertEqual(reviewed_page["items"][0]["status"], "REVIEWED")
+
+        isolated, project_b_page = self.request(
+            "GET", f"/v1/projects/{project_b['project_id']}/contradictions",
+        )
+        self.assertEqual(isolated["status"], "200 OK")
+        self.assertEqual(project_b_page["pagination"]["total"], 1)
+        self.assertEqual(project_b_page["items"][0]["project_id"], project_b["project_id"])
 
     def test_oversized_body_is_rejected(self):
         raw = b"x" * (1_048_577)
