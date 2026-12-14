@@ -85,7 +85,10 @@ class SCCCopilotTests(unittest.TestCase):
         )
         response = SCCCopilot(service=self.service, model=model).respond("Ejecuta")
         self.service.store.list_projects.assert_not_called()
-        self.assertEqual(response.tool_results[0]["error"], "tool_not_allowed")
+        self.assertEqual(
+            response.tool_results[0]["error"],
+            "tool_not_available_in_project_scope",
+        )
 
     def test_write_tool_is_not_exposed(self):
         model = FakeModel(ModelTurn(content="No disponible."))
