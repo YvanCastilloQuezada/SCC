@@ -1,0 +1,137 @@
+"""Reproducible, transparent evaluation for the explicit-polarity detector."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Iterable
+
+from .project_memory_contradictions import ProjectMemoryContradictionDetector
+
+_LABELS = ("CONFLICT", "NO_CONFLICT", "ABSTAIN")
+_REQUIRED = {
+    "case_id", "left_content", "right_content",
+    "left_category", "right_category", "expected",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ContradictionEvaluationCaseResult:
+    case_id: str
+    expected: str
+    actual: str
+    left_content: str
+    right_content: str
+    left_category: str
+    right_category: str
+
+
+@dataclass(frozen=True, slots=True)
+class ContradictionEvaluationReport:
+    corpus_version: str
+    detector_version: str
+    total_cases: int
+    confusion_matrix: dict[str, dict[str, int]]
+    tp: int
+    fp: int
+    fn: int
+    tn: int
+    precision: float | None
+    recall: float | None
+    specificity: float | None
+    f1: float | None
+    decided_cases: int
+    coverage: float
+    abstentions: int
+    conflict_abstentions: int
+    no_conflict_abstentions: int
+    cases: tuple[ContradictionEvaluationCaseResult, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+class ProjectMemoryContradictionEvaluator:
+    """Evaluate labeled pairs without changing memory or candidate state.
+
+    Binary metrics are conditional on the detector making a decision.
+    Abstentions are reported separately and never counted as true negatives.
+    """
+
+    VERSION = "contradiction-evaluator-v1"
+
+    def __init__(self, detector: ProjectMemoryContradictionDetector | None = None):
+        self.detector = detector or ProjectMemoryContradictionDetector()
+
+    def evaluate(
+        self, *, cases: Iterable[dict[str, object]], corpus_version: str,
+    ) -> ContradictionEvaluationReport:
+        if not isinstance(corpus_version, str) or not corpus_version.strip():
+            raise ValueError("corpus_version must be a non-empty string")
+
+        results: list[ContradictionEvaluationCaseResult] = []
+        seen_ids: set[str] = set()
+        matrix = {expected: {actual: 0 for actual in _LABELS} for expected in _LABELS}
+
+        for index, case in enumerate(cases):
+            if not isinstance(case, dict) or not _REQUIRED.issubset(case):
+                raise ValueError(f"case {index} is missing required fields")
+            case_id = case["case_id"]
+            if not isinstance(case_id, str) or not case_id.strip():
+                raise ValueError(f"case {index} has an invalid case_id")
+            if case_id in seen_ids:
+                raise ValueError(f"duplicate case_id: {case_id}")
+            seen_ids.add(case_id)
+
+            expected = case["expected"]
+            if expected not in _LABELS:
+                raise ValueError(f"case {case_id} has an unsupported expected label")
+            text_fields = (
+                "left_content", "right_content", "left_category", "right_category"
+            )
+            if any(not isinstance(case[field], str) for field in text_fields):
+                raise ValueError(f"case {case_id} contains a non-text field")
+
+            actual = self.detector.classify_pair(
+                left_content=case["left_content"],
+                right_content=case["right_content"],
+                left_category=case["left_category"],
+                right_category=case["right_category"],
+            )
+            matrix[expected][actual] += 1
+            results.append(ContradictionEvaluationCaseResult(
+                case_id=case_id, expected=expected, actual=actual,
+                left_content=case["left_content"],
+                right_content=case["right_content"],
+                left_category=case["left_category"],
+                right_category=case["right_category"],
+            ))
+
+        tp = matrix["CONFLICT"]["CONFLICT"]
+        fp = matrix["NO_CONFLICT"]["CONFLICT"]
+        fn = matrix["CONFLICT"]["NO_CONFLICT"]
+        tn = matrix["NO_CONFLICT"]["NO_CONFLICT"]
+        decided = tp + fp + fn + tn
+        precision = tp / (tp + fp) if tp + fp else None
+        recall = tp / (tp + fn) if tp + fn else None
+        specificity = tn / (tn + fp) if tn + fp else None
+        f1 = (
+            2 * precision * recall / (precision + recall)
+            if precision is not None and recall is not None
+            and precision + recall > 0 else None
+        )
+        total = len(results)
+        abstentions = matrix["CONFLICT"]["ABSTAIN"] + matrix["NO_CONFLICT"]["ABSTAIN"] + matrix["ABSTAIN"]["ABSTAIN"]
+        return ContradictionEvaluationReport(
+            corpus_version=corpus_version.strip(),
+            detector_version=self.detector.VERSION,
+            total_cases=total,
+            confusion_matrix=matrix,
+            tp=tp, fp=fp, fn=fn, tn=tn,
+            precision=precision, recall=recall,
+            specificity=specificity, f1=f1,
+            decided_cases=decided,
+            coverage=decided / total if total else 0.0,
+            abstentions=abstentions,
+            conflict_abstentions=matrix["CONFLICT"]["ABSTAIN"],
+            no_conflict_abstentions=matrix["NO_CONFLICT"]["ABSTAIN"],
+            cases=tuple(results),
+        )
