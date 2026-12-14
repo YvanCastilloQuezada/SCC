@@ -178,9 +178,9 @@ class RecoveryApprovalStore:
 
     def consume(self, approval_id: str, *, plan: RecoveryPlan) -> RecoveryApproval:
         digest = self._plan_digest(plan)
-        now = _now()
         with closing(self.governance._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
+            now = _now()
             row = conn.execute(
                 """SELECT a.*,s.state FROM recovery_approvals a
                    JOIN recovery_approval_state s USING(approval_id)
@@ -195,7 +195,8 @@ class RecoveryApprovalStore:
             if row["plan_digest"] != digest:
                 raise AuthorizationError("Recovery plan differs from approved snapshot")
             ids = tuple(json.loads(row["approved_ids_json"]))
-            if any(item not in set(plan.eligible_intent_ids) for item in ids):
+            eligible_ids = set(plan.eligible_intent_ids)
+            if any(item not in eligible_ids for item in ids):
                 raise AuthorizationError("Approved IDs are no longer in the plan scope")
             consumed_at = utc_now()
             conn.execute(
