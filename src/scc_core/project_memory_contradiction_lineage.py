@@ -12,6 +12,19 @@ from .models import new_id, utc_now
 
 
 @dataclass(frozen=True, slots=True)
+class ContradictionMemoryAcceptanceLineage:
+    lineage_id: str
+    project_id: str
+    evidence_id: str
+    memory_id: str
+    candidate_id: str
+    acceptance_lineage_id: str
+    source_id: str
+    source_digest: str
+    recorded_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class ContradictionEvidenceLineage:
     lineage_id: str
     project_id: str
@@ -83,6 +96,56 @@ class ProjectMemoryContradictionLineageStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_contradiction_lineage_ingestion
                     ON project_contradiction_evidence_lineage(project_id, ingestion_id);
+                CREATE TABLE IF NOT EXISTS project_contradiction_memory_acceptance_lineage (
+                    lineage_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    evidence_id TEXT NOT NULL,
+                    memory_id TEXT NOT NULL,
+                    candidate_id TEXT NOT NULL,
+                    acceptance_lineage_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    source_digest TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    UNIQUE(project_id, evidence_id),
+                    FOREIGN KEY(project_id, evidence_id)
+                        REFERENCES project_contradiction_case_evidence(project_id, evidence_id),
+                    FOREIGN KEY(project_id, memory_id)
+                        REFERENCES project_memory_items(project_id, memory_id),
+                    FOREIGN KEY(acceptance_lineage_id)
+                        REFERENCES project_memory_candidate_acceptance_lineage(lineage_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_contradiction_memory_acceptance_memory
+                    ON project_contradiction_memory_acceptance_lineage(project_id, memory_id);
+                CREATE TRIGGER IF NOT EXISTS contradiction_memory_acceptance_no_update
+                BEFORE UPDATE ON project_contradiction_memory_acceptance_lineage BEGIN
+                    SELECT RAISE(ABORT, 'Contradiction memory acceptance lineage is append-only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS contradiction_memory_acceptance_no_delete
+                BEFORE DELETE ON project_contradiction_memory_acceptance_lineage BEGIN
+                    SELECT RAISE(ABORT, 'Contradiction memory acceptance lineage is append-only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS contradiction_memory_acceptance_validate
+                BEFORE INSERT ON project_contradiction_memory_acceptance_lineage
+                BEGIN
+                    SELECT CASE WHEN NOT EXISTS (
+                        SELECT 1
+                        FROM project_contradiction_case_evidence AS evidence
+                        JOIN project_memory_candidate_acceptance_lineage AS acceptance
+                          ON acceptance.project_id=evidence.project_id
+                        WHERE evidence.project_id=NEW.project_id
+                          AND evidence.evidence_id=NEW.evidence_id
+                          AND evidence.provenance_status IN
+                              ('DOCUMENT_RANGE_RESOLVED','SOURCE_REVISION_ONLY')
+                          AND evidence.source_id=NEW.source_id
+                          AND evidence.content_digest=NEW.source_digest
+                          AND acceptance.lineage_id=NEW.acceptance_lineage_id
+                          AND acceptance.project_id=NEW.project_id
+                          AND acceptance.memory_id=NEW.memory_id
+                          AND acceptance.candidate_id=NEW.candidate_id
+                          AND acceptance.source_id=NEW.source_id
+                          AND acceptance.source_digest=NEW.source_digest
+                    ) THEN RAISE(ABORT, 'Contradiction acceptance lineage provenance mismatch') END;
+                END;
                 CREATE TRIGGER IF NOT EXISTS contradiction_lineage_no_update
                 BEFORE UPDATE ON project_contradiction_evidence_lineage BEGIN
                     SELECT RAISE(ABORT, 'Contradiction evidence lineage is append-only');
@@ -199,6 +262,98 @@ class ProjectMemoryContradictionLineageStore:
             ).fetchone()
             conn.commit()
         return self._item(row), True
+
+    def record_memory_acceptance_lineage(
+        self, *, project_id: str, evidence_id: str, memory_id: str,
+    ) -> tuple[ContradictionMemoryAcceptanceLineage, bool]:
+        for name, value in (
+            ("project_id", project_id), ("evidence_id", evidence_id),
+            ("memory_id", memory_id),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValidationError(f"{name} must be a non-empty string")
+        project, evidence, memory = (
+            project_id.strip(), evidence_id.strip(), memory_id.strip()
+        )
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT evidence.project_id,evidence.evidence_id,
+                          evidence.provenance_status,evidence.source_id,
+                          evidence.content_digest,acceptance.memory_id,
+                          acceptance.candidate_id,acceptance.lineage_id,
+                          acceptance.source_id AS acceptance_source_id,
+                          acceptance.source_digest AS acceptance_source_digest
+                   FROM project_contradiction_case_evidence AS evidence
+                   JOIN project_memory_candidate_acceptance_lineage AS acceptance
+                     ON acceptance.project_id=evidence.project_id
+                    AND acceptance.memory_id=?
+                   WHERE evidence.project_id=? AND evidence.evidence_id=?""",
+                (memory, project, evidence),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(
+                    "No accepted candidate lineage matches this evidence and memory"
+                )
+            if row["provenance_status"] not in (
+                "DOCUMENT_RANGE_RESOLVED", "SOURCE_REVISION_ONLY"
+            ) or row["source_id"] != row["acceptance_source_id"] or (
+                row["content_digest"] != row["acceptance_source_digest"]
+            ):
+                raise ConflictError(
+                    "Contradiction evidence does not identify the accepted memory source revision"
+                )
+            values = (
+                project, evidence, memory, row["candidate_id"],
+                row["lineage_id"], row["acceptance_source_id"],
+                row["acceptance_source_digest"],
+            )
+            existing = conn.execute(
+                """SELECT * FROM project_contradiction_memory_acceptance_lineage
+                   WHERE project_id=? AND evidence_id=?""",
+                (project, evidence),
+            ).fetchone()
+            if existing is not None:
+                item = self._memory_acceptance_item(existing)
+                actual = (
+                    item.project_id, item.evidence_id, item.memory_id,
+                    item.candidate_id, item.acceptance_lineage_id,
+                    item.source_id, item.source_digest,
+                )
+                if actual != values:
+                    raise ConflictError(
+                        "Contradiction acceptance lineage already exists with different origin"
+                    )
+                conn.commit()
+                return item, False
+            lineage_id = new_id("cal")
+            recorded = utc_now()
+            conn.execute(
+                """INSERT INTO project_contradiction_memory_acceptance_lineage
+                   (lineage_id,project_id,evidence_id,memory_id,candidate_id,
+                    acceptance_lineage_id,source_id,source_digest,recorded_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (lineage_id, *values, recorded),
+            )
+            saved = conn.execute(
+                "SELECT * FROM project_contradiction_memory_acceptance_lineage WHERE lineage_id=?",
+                (lineage_id,),
+            ).fetchone()
+            conn.commit()
+        return self._memory_acceptance_item(saved), True
+
+    @staticmethod
+    def _memory_acceptance_item(
+        row: sqlite3.Row,
+    ) -> ContradictionMemoryAcceptanceLineage:
+        return ContradictionMemoryAcceptanceLineage(
+            lineage_id=row["lineage_id"], project_id=row["project_id"],
+            evidence_id=row["evidence_id"], memory_id=row["memory_id"],
+            candidate_id=row["candidate_id"],
+            acceptance_lineage_id=row["acceptance_lineage_id"],
+            source_id=row["source_id"], source_digest=row["source_digest"],
+            recorded_at=row["recorded_at"],
+        )
 
     @staticmethod
     def _item(row: sqlite3.Row) -> ContradictionEvidenceLineage:
