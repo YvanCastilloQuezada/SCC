@@ -193,17 +193,17 @@ class SCCCopilotTests(unittest.TestCase):
             self.assertEqual(response.turns, 4)
             self.assertEqual(len(response.tool_results), 3)
             self.assertEqual(
-                response.tool_results[0]["result"][0].objective_id,
+                response.tool_results[0]["result"][0]["objective_id"],
                 objective.objective_id,
             )
             self.assertEqual(
-                response.tool_results[1]["result"][0].plan_id,
+                response.tool_results[1]["result"][0]["plan_id"],
                 plan.plan_id,
             )
             ordered = response.tool_results[2]["result"]
-            self.assertEqual([item.task_id for item in ordered],
+            self.assertEqual([item["task_id"] for item in ordered],
                              [task_a.task_id, task_b.task_id])
-            self.assertEqual(ordered[1].depends_on, (task_a.task_id,))
+            self.assertEqual(ordered[1]["depends_on"], (task_a.task_id,))
 
     def test_required_project_director_arguments_are_enforced(self):
         with tempfile.TemporaryDirectory() as temp:
