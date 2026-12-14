@@ -186,3 +186,34 @@ therefore resolve to one persisted case. Older cases created before this
 migration retain a null identity key; the stager's existing-pair scan continues
 to recognize those legacy cases. This identity is directional: swapping left
 and right statements is a distinct pair identity.
+
+## Structured contradiction-case evidence
+
+The review queue now has a separate append-only evidence registry in
+`project_contradiction_case_evidence`. It records one immutable evidence
+descriptor per case side (`LEFT` or `RIGHT`) without changing the existing
+case identity, source-reference strings, labels, or review events.
+
+Each descriptor can preserve the exact registered source revision
+(`source_id`, SHA-256 `content_digest`, media type and source reference) and,
+when the ingestion pipeline supplied document-level coordinates, the
+`document_text_chars` range and extracted evidence text. Offsets are Unicode
+character offsets in the versioned extracted-text representation, not byte
+offsets, PDF page coordinates, or visual DOCX positions.
+
+Provenance status is explicit:
+
+- `DOCUMENT_RANGE_RESOLVED`: exact registered source revision and document-text
+  character range are present.
+- `SOURCE_REVISION_ONLY`: exact registered source revision is known, but no
+  document range is asserted.
+- `LEGACY_UNRESOLVED`: historical/manual reference only; no source revision is
+  claimed.
+
+Staging records evidence independently from case creation. Repeated staging is
+idempotent for each side and can enrich an older case that predates the evidence
+registry. A side cannot be rebound to different provenance; conflicts are
+reported rather than silently overwritten. Evidence rows are append-only and
+project-scoped. The registry stores metadata and extracted evidence text only;
+it does not store document bytes, prove external availability, or authenticate
+the truth of a source.
