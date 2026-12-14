@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
@@ -212,7 +212,7 @@ def main() -> int:
     parser.add_argument("corpus", type=Path, help="Versioned JSON corpus path")
     parser.add_argument(
         "--require-human-review", action="store_true",
-        help="Require source, reviewer, ISO 8601 review date, and rationale on every case",
+        help="Require both source references, reviewer, timezone-aware ISO 8601 date, and rationale on every case",
     )
     args = parser.parse_args()
     payload = json.loads(args.corpus.read_text(encoding="utf-8"))
