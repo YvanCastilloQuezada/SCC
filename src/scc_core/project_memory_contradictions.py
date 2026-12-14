@@ -74,7 +74,11 @@ class ProjectMemoryContradictionDetector:
     @classmethod
     def _proposition(cls, content: str) -> tuple[str, bool] | None:
         normalized = cls._normalize(content)
-        if (not normalized or _CONTEXT_MARKERS.search(normalized)\n                or _AMBIGUOUS_SCOPE_MARKERS.search(normalized)):
+        if (
+            not normalized
+            or _CONTEXT_MARKERS.search(normalized)
+            or _AMBIGUOUS_SCOPE_MARKERS.search(normalized)
+        ):
             return None
 
         matches = [pattern.search(normalized) for pattern in _NEGATION_MARKERS]
