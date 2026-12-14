@@ -109,6 +109,26 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
         self.assertTrue(all(len(item.content) <= 20_000 for item in result.candidates))
 
 
+
+    def test_replay_returns_current_review_state_without_creating_duplicates(self):
+        first = self.ingest()
+        accepted = self.candidates.accept(
+            project_id=self.project.project_id,
+            candidate_id=first.candidates[0].candidate_id,
+            review_note="Reviewed and accepted",
+        )
+        replay = self.ingest()
+        self.assertTrue(replay.reused)
+        self.assertEqual(replay.ingestion_id, first.ingestion_id)
+        self.assertEqual(replay.candidates[0].status, "ACCEPTED")
+        self.assertEqual(replay.candidates[0].memory_id, accepted.memory_id)
+        self.assertEqual(len(self.candidates.list_candidates(
+            project_id=self.project.project_id
+        )), 2)
+        self.assertEqual(len(self.memory.search_memory(
+            project_id=self.project.project_id
+        )), 1)
+
     def test_failed_candidate_write_rolls_back_source_candidates_and_receipt(self):
         with sqlite3.connect(self.database) as conn:
             conn.execute("""
