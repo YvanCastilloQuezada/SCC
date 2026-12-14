@@ -20,7 +20,16 @@ All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
 | GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
 | POST | `/v1/operations/dispatch` | Request authorized dispatch |
 
+| GET | `/v1/projects/{project_id}/contradictions?status=&limit=&offset=` | Paginated contradiction review cases for one project; optional status: PENDING_REVIEW or REVIEWED |
 | GET | `/v1/projects/{project_id}/contradictions/{case_id}/dossier` | Read-only contradiction provenance dossier, strictly scoped to the supplied project and case |
+
+## Project contradiction listing route
+
+The listing returns `project_id`, an `items` array and pagination metadata
+(`limit`, `offset`, `total`, `has_more`). Results are scoped to the path
+project and ordered by case creation time and case ID. The optional status
+filter accepts only `PENDING_REVIEW` or `REVIEWED`. This is a read-only query;
+it does not stage new findings or change review state.
 
 ## Contradiction dossier route
 
