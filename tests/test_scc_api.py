@@ -36,6 +36,16 @@ class NoopRuntime:
         return {"runtime_execution_id": execution_id, "status": "pending"}
 
 
+def trusted_test_resolver(environ):
+    """Test double for upstream middleware after successful verification."""
+    principal_id = environ.get("scc.authenticated_principal")
+    if not isinstance(principal_id, str) or not principal_id.strip():
+        return None
+    return AuthenticatedPrincipal(
+        principal_id, frozenset({"copilot:use"}), "test-issuer"
+    )
+
+
 class SCCAPITests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -175,7 +185,7 @@ class SCCAPITests(unittest.TestCase):
         sessions = SCCCopilotSessionService(copilot=FakeCopilot(), memory=memory)
         self.app = create_app(
             self.service, "unit-test-token", copilot_sessions=sessions,
-            principal_resolver=lambda environ: (AuthenticatedPrincipal(environ["scc.authenticated_principal"], frozenset({"copilot:use"}), "test-issuer") if isinstance(environ.get("scc.authenticated_principal"), str) and environ["scc.authenticated_principal"].strip() else None),
+            principal_resolver=trusted_test_resolver,
         )
         denied, _ = self.request("POST", "/v1/copilot/sessions", {"title": "Sin identidad"})
         self.assertEqual(denied["status"], "403 Forbidden")
