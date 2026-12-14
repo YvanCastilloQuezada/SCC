@@ -242,6 +242,12 @@ class SCCCopilotTests(unittest.TestCase):
                 "scc_domain_error:NotFoundError",
             )
 
+    def test_oversized_model_response_is_rejected(self):
+        model = FakeModel(ModelTurn(content="x" * 12_001))
+        copilot = SCCCopilot(service=self.service, model=model)
+        with self.assertRaisesRegex(ValidationError, "model content exceeds"):
+            copilot.respond("Resume el proyecto")
+
 
 if __name__ == "__main__":
     unittest.main()
