@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +9,12 @@ from scc_core.project_memory import ProjectMemoryStore
 from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_dossier import (
     ProjectMemoryContradictionDossier,
+)
+from scc_core.project_memory_contradiction_evidence import (
+    ProjectMemoryContradictionEvidenceStore,
+)
+from scc_core.project_memory_contradiction_review import (
+    ProjectMemoryContradictionReviewQueue,
 )
 from scc_core.project_memory_contradiction_staging import (
     ProjectMemoryContradictionStager,
@@ -35,16 +40,6 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
-
-    def _register(self, ref: str, content: str):
-        return self.sources.register_source(
-            project_id=self.project.project_id,
-            source_type="DOCUMENT",
-            source_ref=ref,
-            title=ref,
-            content_digest=hashlib.sha256(content.encode("utf-8")).hexdigest(),
-            media_type="text/markdown",
-        )
 
     def test_reconstructs_candidate_ingestion_and_accepted_memory_review(self):
         accepted_text = "Dato: El sistema utiliza SQLite local."
@@ -76,6 +71,8 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
         self.assertEqual(dossier.review_status, "PENDING_REVIEW")
         self.assertEqual(dossier.completeness, "RESOLVED")
         self.assertEqual(len(dossier.sides), 2)
+        self.assertEqual([side["side"] for side in dossier.sides], ["LEFT", "RIGHT"])
+        self.assertEqual([event["event_type"] for event in dossier.review_events], ["PENDING_REVIEW"])
 
         memory_side = next(
             side for side in dossier.sides
@@ -112,9 +109,6 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
         staged = self.stager.stage_project(project_id=self.project.project_id)
         case_id = staged.case_ids[0]
 
-        from scc_core.project_memory_contradiction_review import (
-            ProjectMemoryContradictionReviewQueue,
-        )
         queue = ProjectMemoryContradictionReviewQueue(self.database)
         queue.review_case(
             project_id=self.project.project_id, case_id=case_id,
@@ -130,6 +124,66 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
             dossier.review_events[-1]["annotation_rationale"],
             "Las proposiciones tienen polaridad opuesta.",
         )
+
+
+    def test_legacy_manual_memory_without_acceptance_lineage_is_not_repaired(self):
+        memory_text = "Dato: El sistema conserva registros locales."
+        contrary_text = "Dato: El sistema no conserva registros locales."
+        source = self.sources.register_source(
+            project_id=self.project.project_id, source_type="DOCUMENT",
+            source_ref="legacy-memory.md", title="Legacy memory source",
+            content_digest="a" * 64, media_type="text/markdown",
+        )
+        legacy_memory = self.memory.add_memory(
+            project_id=self.project.project_id, category="FACT",
+            content=memory_text, source_type="DOCUMENT",
+            source_ref=source.source_ref, source_digest=source.content_digest,
+        )
+        self.ingestion.ingest_text_document(
+            project_id=self.project.project_id, source_ref="contrary-legacy.md",
+            title="Contrary", content=contrary_text, media_type="text/markdown",
+        )
+        staged = self.stager.stage_project(project_id=self.project.project_id)
+        dossier = self.dossiers.get_dossier(
+            project_id=self.project.project_id, case_id=staged.case_ids[0],
+        )
+        memory_side = next(
+            side for side in dossier.sides
+            if side["statement"] == legacy_memory.content
+        )
+        self.assertEqual(memory_side["source_revision_status"], "RESOLVED")
+        self.assertEqual(memory_side["candidate_status"], "MISSING")
+        self.assertEqual(memory_side["acceptance_status"], "MISSING")
+        self.assertEqual(dossier.completeness, "PARTIAL")
+
+    def test_source_digest_mismatch_is_reported_not_inferred_away(self):
+        source = self.sources.register_source(
+            project_id=self.project.project_id, source_type="DOCUMENT",
+            source_ref="digest-source.md", title="Digest source",
+            content_digest="b" * 64, media_type="text/markdown",
+        )
+        queue = ProjectMemoryContradictionReviewQueue(self.database)
+        case = queue.create_case(
+            project_id=self.project.project_id,
+            left_content="Dato: El archivo contiene una regla explícita.",
+            right_content="Dato: El archivo no contiene una regla explícita.",
+            left_category="FACT", right_category="FACT",
+            left_source_ref=source.source_ref, right_source_ref="legacy:unknown",
+        )
+        evidence_store = ProjectMemoryContradictionEvidenceStore(self.database)
+        evidence_store.record_evidence(
+            project_id=self.project.project_id, case_id=case.case_id,
+            side="LEFT", provenance_status="SOURCE_REVISION_ONLY",
+            source_id=source.source_id, source_ref=source.source_ref,
+            content_digest="c" * 64, media_type=source.media_type,
+        )
+        dossier = self.dossiers.get_dossier(
+            project_id=self.project.project_id, case_id=case.case_id,
+        )
+        left_side = dossier.sides[0]
+        self.assertEqual(left_side["source_revision_status"], "MISSING")
+        self.assertEqual(left_side["source_revision_error"], "SOURCE_REVISION_MISMATCH")
+        self.assertEqual(dossier.completeness, "PARTIAL")
 
     def test_project_scope_prevents_cross_project_case_retrieval(self):
         left = "Dato: El sistema usa almacenamiento local."
