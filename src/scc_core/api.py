@@ -18,12 +18,14 @@ from .errors import (
     AuthorizationError, ConflictError, InvalidTransitionError, NotFoundError,
     RuntimeUnavailableError, ValidationError,
 )
+from .identity import AuthenticatedPrincipal
 from .models import OperationStatus, TaskStatus
 from .planning import PlannedTask
 from .project_director import ProjectDirectorStore
 from .service import SCCService
 
 _MAX_BODY_BYTES = 1_048_576
+_COPILOT_USE_PERMISSION = "copilot:use"
 
 
 def _json_default(value: Any) -> Any:
@@ -39,7 +41,7 @@ def create_app(
     bearer_token: str,
     *,
     copilot_sessions=None,
-    principal_resolver: Callable[[dict[str, Any]], str | None] | None = None,
+    principal_resolver: Callable[[dict[str, Any]], AuthenticatedPrincipal | None] | None = None,
 ) -> Callable:
     """Create a WSGI app protected by one constant-time checked bearer token.
 
@@ -70,12 +72,13 @@ def create_app(
                     raise RuntimeUnavailableError("Copilot session service is not configured")
                 if principal_resolver is None:
                     raise AuthorizationError("trusted principal resolver is not configured")
-                principal_id = principal_resolver(environ)
-                if (not isinstance(principal_id, str) or not principal_id.strip()
-                        or len(principal_id) > 256):
-                    raise AuthorizationError("trusted principal is missing")
+                principal = principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified principal is missing")
+                if _COPILOT_USE_PERMISSION not in principal.permissions:
+                    raise AuthorizationError("principal lacks Copilot permission")
                 result, status = _copilot_route(
-                    copilot_sessions, principal_id.strip(), method, path, query, body
+                    copilot_sessions, principal.principal_id, method, path, query, body
                 )
             else:
                 result, status = _route(service, director, method, path, query, body)
