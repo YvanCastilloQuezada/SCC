@@ -38,3 +38,17 @@ counts and an assessment per intent.
 This first slice intentionally does not discover candidates globally or run as
 a daemon. Candidate discovery, API exposure, and operator-approved recovery
 commands are separate future changes.
+
+## Candidate discovery
+
+`ExecutionGovernanceStore.list_recovery_candidate_ids(limit, offset)` provides
+a deterministic, read-only query over persisted dispatch intents. It selects
+nonterminal execution states and terminal intents whose budget reservation is
+missing or not settled. Results are ordered by oldest `updated_at`, then
+`intent_id`, and bounded to 1..500 rows.
+
+`RecoveryManager.discover(limit, offset)` applies the manager's configured
+batch ceiling (default 20, hard maximum 100), retrieves one page, and assesses
+only those IDs. Pagination is offset-based; callers should keep page sizes
+bounded and avoid assuming a multi-page scan is a single database snapshot.
+Discovery does not mutate execution or budget state.
