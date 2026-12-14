@@ -26,7 +26,9 @@ La primera base ejecutable vive en `src/scc_core`:
 - `SQLiteStore`: persistencia canónica local y auditoría.
 - `SCCService`: coordinación de dominio y dispatch autorizado.
 - `RuntimeAdapter`: puerto neutral para proveedores de ejecución.
-- `CayuRuntimeAdapter`: frontera Cayu sin métodos ni endpoints inventados.
+- `CayuRuntimeAdapter`: traducción de estados Cayu → SCC.
+- `CayuHTTPTransport`: integración con `GET /api/task-types`, `POST /api/tasks` y `GET /api/tasks/{id}` del contrato Cayu 0.27.0.
+- [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): tipos declarados, autenticación y límites.
 - `DenyByDefaultAuthorizer`: impide dispatch hasta conectar gobernanza real.
 
 ## Estado
