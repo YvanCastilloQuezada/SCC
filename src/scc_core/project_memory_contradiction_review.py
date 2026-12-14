@@ -5,8 +5,6 @@ not alter project memory, accept candidates, or execute the detector.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
