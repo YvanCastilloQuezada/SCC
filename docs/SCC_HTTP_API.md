@@ -35,8 +35,11 @@ it does not stage new findings or change review state.
 
 The dossier endpoint returns the persisted contradiction case, its LEFT/RIGHT
 evidence and source-revision checks, candidate and ingestion lineage, accepted
-memory and its human acceptance event where present, and the ordered human
-contradiction-review events. The endpoint performs read-only reconstruction;
+memory and its human acceptance event where present, the ordered human
+contradiction-review events, and a normalized chronological `timeline` of
+candidate recording, ingestion completion, memory acceptance and review events.
+Timeline entries retain source timestamps and side association where applicable.
+The endpoint performs read-only reconstruction;
 it does not create or repair lineage, classify contradictions, or change review
 or memory state. A case that cannot be fully reconstructed is returned with
 explicit partial/missing provenance statuses.
