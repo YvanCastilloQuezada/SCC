@@ -15,9 +15,12 @@ Estado: fundación inicial de código en PR de implementación; NOT_RUN en prueb
 - [x] Puerto RuntimeAdapter neutral.
 - [x] Frontera Cayu fail-closed sin transporte inventado.
 - [x] Autorización previa y denegación por defecto.
+- [x] API WSGI inicial autenticada para operaciones SCC (sin servidor de despliegue).
+- [x] Consultas paginadas de proyectos, tareas y operaciones.
 - [ ] Ejecutar y corregir suite unittest en entorno objetivo.
 - [ ] Verificar interfaces reales Cayu 0.27.0.
-- [ ] Implementar transporte Cayu concreto.
+- [x] Implementar transporte Cayu concreto contra el contrato fuente 0.27.0.
+- [ ] Verificar transporte contra servidor Cayu real.
 - [ ] Recepción/replay de eventos y reconciliación.
 - [ ] Recuperación tras reinicio sin reenvío ciego.
 - [ ] Recibo de evidencia SCC.
