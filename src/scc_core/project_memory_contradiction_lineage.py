@@ -346,6 +346,21 @@ class ProjectMemoryContradictionLineageStore:
             conn.commit()
         return self._memory_acceptance_item(saved), True
 
+    def list_memory_acceptance_for_evidence(
+        self, *, project_id: str, evidence_id: str,
+    ) -> list[ContradictionMemoryAcceptanceLineage]:
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValidationError("project_id must be a non-empty string")
+        if not isinstance(evidence_id, str) or not evidence_id.strip():
+            raise ValidationError("evidence_id must be a non-empty string")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """SELECT * FROM project_contradiction_memory_acceptance_lineage
+                   WHERE project_id=? AND evidence_id=?""",
+                (project_id.strip(), evidence_id.strip()),
+            ).fetchall()
+        return [self._memory_acceptance_item(row) for row in rows]
+
     @staticmethod
     def _memory_acceptance_item(
         row: sqlite3.Row,
