@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scc_core.errors import ValidationError
 from scc_core.project_memory import ProjectMemoryStore
 from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_staging import (
@@ -97,7 +98,7 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 ("evidence-1", self.project.project_id, candidate.candidate_id,
                  "rule-test", "extractor-test", "document_text_chars",
-                 120, 158, candidate.content, "2026-12-14T00:00:00Z"),
+                 120, 120 + len(candidate.content), candidate.content, "2026-12-14T00:00:00Z"),
             )
         self.memory.add_memory(
             project_id=self.project.project_id,
@@ -134,7 +135,7 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         self.assertEqual(result.staged_count, 0)
 
     def test_invalid_project_is_rejected(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValidationError):
             self.stager.stage_project(project_id=" ")
 
 
