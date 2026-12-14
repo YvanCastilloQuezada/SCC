@@ -13,6 +13,9 @@ from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_staging import (
     ProjectMemoryContradictionStager,
 )
+from scc_core.project_memory_contradiction_evidence import (
+    ProjectMemoryContradictionEvidenceStore,
+)
 from scc_core.project_memory_sources import ProjectMemorySourceStore
 from scc_core.store import SQLiteStore
 
@@ -117,6 +120,78 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         self.assertIn(
             f":document-chars:120-{120 + len(candidate.content)}",
             case.left_source_ref,
+        )
+
+    def test_staging_records_structured_document_evidence_for_candidate_side(self):
+        source = self.register("evidence-specification.md")
+        candidate_text = "El sistema no utiliza SQLite local."
+        candidate = self.candidates.propose(
+            project_id=self.project.project_id, source_id=source.source_id,
+            category="FACT", content=candidate_text,
+        )
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                """INSERT INTO project_memory_candidate_evidence
+                   (evidence_id,project_id,candidate_id,rule_id,extractor_version,
+                    coordinate_space,start_offset,end_offset,evidence_text,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                ("evidence-doc", self.project.project_id, candidate.candidate_id,
+                 "rule-test", "extractor-test", "document_text_chars",
+                 250, 250 + len(candidate_text), candidate_text,
+                 "2026-12-14T00:00:00Z"),
+            )
+        self.memory.add_memory(
+            project_id=self.project.project_id, category="FACT",
+            content="El sistema utiliza SQLite local.", source_type="MANUAL",
+            source_ref="manual:deployment",
+        )
+
+        result = self.stager.stage_project(project_id=self.project.project_id)
+        case_id = result.case_ids[0]
+        evidence_store = ProjectMemoryContradictionEvidenceStore(self.database)
+        evidence = evidence_store.list_case_evidence(
+            project_id=self.project.project_id, case_id=case_id,
+        )
+        left = next(item for item in evidence if item.side == "LEFT")
+        right = next(item for item in evidence if item.side == "RIGHT")
+        self.assertEqual(left.provenance_status, "DOCUMENT_RANGE_RESOLVED")
+        self.assertEqual(left.source_id, source.source_id)
+        self.assertEqual(left.content_digest, source.content_digest)
+        self.assertEqual(left.coordinate_space, "document_text_chars")
+        self.assertEqual(left.start_offset, 250)
+        self.assertEqual(left.evidence_text, candidate_text)
+        self.assertEqual(right.provenance_status, "LEGACY_UNRESOLVED")
+
+    def test_repeated_staging_repairs_missing_evidence_without_duplicate_case(self):
+        source_a = self.register("repair-memory.md")
+        source_b = self.register("repair-candidate.md")
+        self.memory.add_memory(
+            project_id=self.project.project_id, category="FACT",
+            content="El sistema utiliza SQLite local.", source_type="DOCUMENT",
+            source_ref=source_a.source_ref, source_digest=source_a.content_digest,
+        )
+        self.candidates.propose(
+            project_id=self.project.project_id, source_id=source_b.source_id,
+            category="FACT", content="El sistema no utiliza SQLite local.",
+        )
+        first = self.stager.stage_project(project_id=self.project.project_id)
+        case_id = first.case_ids[0]
+        evidence_store = ProjectMemoryContradictionEvidenceStore(self.database)
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "DELETE FROM project_contradiction_case_evidence WHERE project_id=? AND case_id=?",
+                (self.project.project_id, case_id),
+            )
+        # The evidence table is append-only; simulate an interrupted legacy state
+        # using a separate case created before the evidence store was initialized.
+        # Re-stage must restore the absent evidence for the existing pair.
+        second = self.stager.stage_project(project_id=self.project.project_id)
+        self.assertEqual(second.staged_count, 0)
+        self.assertEqual(second.existing_count, 1)
+        self.assertEqual(
+            len(evidence_store.list_case_evidence(
+                project_id=self.project.project_id, case_id=case_id
+            )), 2
         )
 
     def test_project_scope_does_not_mix_other_project_records(self):
