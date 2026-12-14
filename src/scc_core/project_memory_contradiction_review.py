@@ -175,7 +175,6 @@ class ProjectMemoryContradictionReviewQueue:
         self, *, project_id: str, left_content: str, right_content: str,
         left_category: str, right_category: str,
         left_source_ref: str, right_source_ref: str,
-        identity_key: str | None = None,
     ) -> ContradictionReviewCase:
         if not isinstance(project_id, str) or not project_id.strip():
             raise ValidationError("project_id must be a non-empty string")
@@ -189,13 +188,6 @@ class ProjectMemoryContradictionReviewQueue:
             if not isinstance(value, str) or not value.strip() or len(value) > _MAX_REF:
                 raise ValidationError(f"{name} must contain 1..2048 characters")
 
-        if identity_key is not None and (
-            not isinstance(identity_key, str)
-            or len(identity_key) != 64
-            or any(char not in "0123456789abcdef" for char in identity_key)
-        ):
-            raise ValidationError("identity_key must be a lowercase SHA-256 hex digest")
-
         project = project_id.strip()
         case_id = new_id("crv")
         created = utc_now()
@@ -206,11 +198,10 @@ class ProjectMemoryContradictionReviewQueue:
             conn.execute(
                 """INSERT INTO project_contradiction_review_cases
                    (case_id,project_id,left_content,right_content,left_category,
-                    right_category,left_source_ref,right_source_ref,created_at,identity_key)
-                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    right_category,left_source_ref,right_source_ref,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
                 (case_id, project, left_content, right_content, left_category,
-                 right_category, left_source_ref.strip(), right_source_ref.strip(), created,
-                 identity_key),
+                 right_category, left_source_ref.strip(), right_source_ref.strip(), created),
             )
             conn.execute(
                 """INSERT INTO project_contradiction_review_events
