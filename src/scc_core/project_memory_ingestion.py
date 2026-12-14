@@ -26,7 +26,6 @@ _MAX_CANDIDATES = 1_000
 _MAX_CANDIDATE_CHARS = 20_000
 _MAX_REF = 2048
 _MAX_TITLE = 512
-_MAX_MEDIA_TYPE = 128
 _PIPELINE_VERSION = "paragraph-note-v1"
 _ALLOWED_MEDIA_TYPES = frozenset({
     "text/plain", "text/markdown", "text/csv",
