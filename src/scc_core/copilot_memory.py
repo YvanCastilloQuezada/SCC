@@ -318,6 +318,23 @@ class SCCCopilotSessionService:
         self._copilot = copilot
         self._memory = memory
 
+    def create_session(self, *, principal_id: str, title: str):
+        return self._memory.create_session(
+            principal_id=principal_id, title=title
+        )
+
+    def list_sessions(
+        self, *, principal_id: str, limit: int = 50, offset: int = 0
+    ):
+        return self._memory.list_sessions(
+            principal_id=principal_id, limit=limit, offset=offset
+        )
+
+    def archive_session(self, *, session_id: str, principal_id: str):
+        return self._memory.archive_session(
+            session_id=session_id, principal_id=principal_id
+        )
+
     def respond(
         self, *, session_id: str, principal_id: str, user_message: str
     ):
