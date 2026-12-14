@@ -49,6 +49,11 @@ class SCCCopilotTests(unittest.TestCase):
         self.service.store.list_projects.assert_called_once_with(limit=10, offset=0)
         self.assertEqual(response.tool_results[0]["result"][0]["project_id"], "p-1")
         self.assertEqual(response.content, "Hay un proyecto.")
+        second_turn_messages = model.calls[1][0]
+        self.assertEqual(second_turn_messages[-2].role, "assistant")
+        self.assertEqual(second_turn_messages[-2].tool_calls[0].call_id, "c1")
+        self.assertEqual(second_turn_messages[-1].role, "tool")
+        self.assertEqual(second_turn_messages[-1].tool_call_id, "c1")
 
     def test_task_status_is_normalized_to_scc_enum(self):
         model = FakeModel(
@@ -119,6 +124,30 @@ class SCCCopilotTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             copilot.respond(" ")
         self.assertEqual(model.calls, [])
+
+    def test_boolean_is_not_accepted_as_integer_tool_argument(self):
+        model = FakeModel(
+            ModelTurn(tool_calls=(CopilotToolCall(
+                "c1", "scc.list_projects", {"limit": True}
+            ),)),
+            ModelTurn(content="Argumento inválido."),
+        )
+        response = SCCCopilot(service=self.service, model=model).respond("Lista")
+        self.service.store.list_projects.assert_not_called()
+        self.assertEqual(response.tool_results[0]["error"],
+                         "invalid_argument_type:limit")
+
+    def test_out_of_range_tool_argument_is_rejected_before_store_call(self):
+        model = FakeModel(
+            ModelTurn(tool_calls=(CopilotToolCall(
+                "c1", "scc.list_projects", {"limit": 101}
+            ),)),
+            ModelTurn(content="Fuera de rango."),
+        )
+        response = SCCCopilot(service=self.service, model=model).respond("Lista")
+        self.service.store.list_projects.assert_not_called()
+        self.assertEqual(response.tool_results[0]["error"],
+                         "argument_above_maximum:limit")
 
 
 if __name__ == "__main__":
