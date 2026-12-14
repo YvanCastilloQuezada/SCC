@@ -228,3 +228,18 @@ This creates a traceable manual review boundary. It is not yet an ingestion
 pipeline, automatic extraction workflow, multi-reviewer approval system, or
 governance authorization layer. Candidate review is currently a domain-store
 API; HTTP/UI endpoints are not included.
+
+## Controlled project-memory document ingestion
+
+Module: `scc_core.project_memory_ingestion`.
+
+- `ProjectMemoryIngestionService` accepts bounded UTF-8 text documents as text or bytes.
+- The SHA-256 digest is calculated from the exact received bytes before decoding; caller-supplied digests are never accepted.
+- Supported media types are `text/plain`, `text/markdown`, and `text/csv`. PDF, DOCX, images, archives, URLs, and binary documents are not parsed or fetched.
+- The source revision is registered in `ProjectMemorySourceStore` using source type `DOCUMENT`.
+- Text is segmented deterministically on blank lines. Each excerpt becomes a `NOTE` candidate in `PROPOSED`; long paragraphs are split within the candidate store's 20,000-character limit.
+- Limits: 1,000,000 input bytes and 1,000 candidate excerpts per document.
+- This segmentation is not semantic extraction. The service does not infer categories, validate claims, create accepted memory, call a model, or execute actions.
+- A reviewer must still accept or reject every candidate through `ProjectMemoryCandidateStore`.
+
+The current service calls the source registry and candidate store sequentially, not as one cross-store transaction. If candidate creation fails partway through, the source revision and any earlier candidates remain persisted; retrying the same ingestion can create duplicate proposals. This limitation is explicit and must be removed with a durable ingestion-run/idempotency transaction before exposing bulk ingestion over HTTP or UI.
