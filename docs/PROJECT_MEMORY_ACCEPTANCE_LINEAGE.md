@@ -49,3 +49,23 @@ This record proves the internal SCC relationship among a candidate, its accepted
 Candidate extraction evidence and ingestion lineage remain separate records. Manual candidates may be accepted with acceptance lineage to their registered source, but this does not manufacture an ingestion receipt or extractor provenance.
 
 No automated acceptance, Copilot memory write, or execution-runtime action is introduced by this feature.
+
+
+## Continuity into contradiction review
+
+When an accepted memory item later participates in a staged contradiction, SCC can now connect the contradiction-side evidence to the original acceptance record through the separate table `project_contradiction_memory_acceptance_lineage`.
+
+The staging service records this link only when all of the following match exactly:
+
+- the evidence belongs to the same project and identifies a registered source revision;
+- the evidence source ID and SHA-256 digest match the source captured by the acceptance lineage;
+- the accepted memory ID resolves to one immutable candidate-acceptance lineage;
+- the acceptance lineage identifies the candidate and the exact memory item.
+
+The resulting chain is:
+
+`source revision → candidate → accepted memory → contradiction-side evidence → pending human review`
+
+This is a separate relationship from ingestion/extractor lineage. Existing `project_contradiction_evidence_lineage` remains candidate-to-ingestion lineage; the new table does not overload its candidate foreign key or imply that a memory record is itself a candidate.
+
+Legacy memories without candidate-acceptance lineage retain their source evidence where resolvable, but SCC does not fabricate an acceptance relationship. A source-only evidence record is not proof of candidate acceptance. The contradiction remains pending human review and no review label is assigned by staging.
