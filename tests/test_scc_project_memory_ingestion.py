@@ -189,9 +189,24 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
             self.ingest(content="\n\n".join(["x"] * 1_001))
 
     def test_long_paragraph_is_split_within_candidate_limit(self):
-        result = self.ingest(content="a" * 20_050)
+        source_text = "a" * 20_050
+        result = self.ingest(content=source_text)
         self.assertEqual(len(result.candidates), 2)
         self.assertTrue(all(len(item.content) <= 20_000 for item in result.candidates))
+        self.assertEqual(
+            [item.content for item in result.candidates],
+            [source_text[:20_000], source_text[20_000:]],
+        )
+        for candidate in result.candidates:
+            evidence = self.candidates.list_candidate_evidence(
+                project_id=self.project.project_id,
+                candidate_id=candidate.candidate_id,
+            )[0]
+            self.assertEqual(
+                source_text[evidence.start_offset:evidence.end_offset],
+                candidate.content,
+            )
+            self.assertEqual(evidence.coordinate_space, "document_text_chars")
 
 
 
