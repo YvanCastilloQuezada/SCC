@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from scc_core.errors import (
     AuthorizationError, ConflictError, InvalidTransitionError, RuntimeUnavailableError
 )
 from scc_core.models import OperationRequest, OperationStatus, new_id
-from scc_core.runtime import CayuRuntimeAdapter, RuntimeSubmission
+from scc_core.runtime import CayuHTTPTransport, CayuRuntimeAdapter, RuntimeSubmission
 from scc_core.service import SCCService
 from scc_core.store import SQLiteStore
 
@@ -37,6 +39,20 @@ class FailingRuntime(FakeRuntime):
     def submit(self, request):
         self.calls += 1
         raise TimeoutError("submission outcome uncertain")
+
+
+class FakeHTTPResponse:
+    def __init__(self, payload):
+        self.payload = json.dumps(payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self, _limit):
+        return self.payload
 
 
 class SCCCoreTests(unittest.TestCase):
@@ -151,6 +167,37 @@ class SCCCoreTests(unittest.TestCase):
         return self.store.get_operation_by_idempotency_key(
             self.project.project_id, idempotency_key
         ).operation_id
+
+    def test_cayu_http_transport_uses_declared_task_api_and_bearer_auth(self):
+        from unittest.mock import call
+
+        responses = [
+            FakeHTTPResponse({"task_types": [{"name": "scc.execute"}]}),
+            FakeHTTPResponse({"task_id": "cayu-task-42"}),
+            FakeHTTPResponse({"id": "cayu-task-42", "status": "pending"}),
+        ]
+        with patch("scc_core.runtime.urlopen", side_effect=responses) as mocked:
+            transport = CayuHTTPTransport(
+                base_url="http://127.0.0.1:8000",
+                bearer_token="test-secret",
+                task_type="scc.execute",
+            )
+            adapter = CayuRuntimeAdapter(transport)
+            result = adapter.submit(self.request())
+
+        self.assertEqual(result.runtime_execution_id, "cayu-task-42")
+        self.assertEqual(result.status, "QUEUED")
+        self.assertEqual(mocked.call_count, 3)
+        requests = [entry.args[0] for entry in mocked.call_args_list]
+        self.assertEqual(requests[0].full_url, "http://127.0.0.1:8000/api/task-types")
+        self.assertEqual(requests[1].full_url, "http://127.0.0.1:8000/api/tasks")
+        self.assertEqual(requests[2].full_url, "http://127.0.0.1:8000/api/tasks/cayu-task-42")
+        self.assertEqual(requests[1].get_method(), "POST")
+        self.assertEqual(requests[1].get_header("Authorization"), "Bearer test-secret")
+        body = json.loads(requests[1].data.decode("utf-8"))
+        self.assertEqual(body["type"], "scc.execute")
+        self.assertIn("scc", body["input"])
+        self.assertIn("request", body["input"])
 
     def test_cayu_statuses_are_normalized_without_guessing_unknown_states(self):
         class CayuTransportFake:
