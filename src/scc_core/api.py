@@ -195,6 +195,33 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
     if method == "GET" and path.startswith("/v1/projects/"):
         parts = path.strip("/").split("/")
         if (
+            len(parts) == 4
+            and parts[0] == "v1"
+            and parts[1] == "projects"
+            and parts[3] == "contradictions"
+        ):
+            from .project_memory_contradiction_review import (
+                ProjectMemoryContradictionReviewQueue,
+            )
+            project_id = parts[2]
+            status_values = query.get("status")
+            status = status_values[0] if status_values else None
+            queue = ProjectMemoryContradictionReviewQueue(service.store.database)
+            total = queue.count_cases(project_id=project_id, status=status)
+            limit = _int_query(query, "limit", 50)
+            offset = _int_query(query, "offset", 0)
+            items = queue.list_cases(
+                project_id=project_id, status=status, limit=limit, offset=offset,
+            )
+            return {
+                "project_id": project_id,
+                "items": items,
+                "pagination": {
+                    "limit": limit, "offset": offset, "total": total,
+                    "has_more": offset + len(items) < total,
+                },
+            }, "200 OK"
+        if (
             len(parts) == 6
             and parts[0] == "v1"
             and parts[1] == "projects"
