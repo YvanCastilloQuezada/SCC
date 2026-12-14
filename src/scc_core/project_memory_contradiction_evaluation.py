@@ -211,11 +211,14 @@ def main() -> int:
     payload = json.loads(args.corpus.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not isinstance(payload.get("cases"), list):
         parser.error("corpus must be a JSON object containing a cases array")
-    if args.require_human_review:
-        validate_human_reviewed_corpus(payload)
-    report = ProjectMemoryContradictionEvaluator().evaluate(
-        cases=payload["cases"], corpus_version=payload.get("corpus_version")
-    )
+    try:
+        if args.require_human_review:
+            validate_human_reviewed_corpus(payload)
+        report = ProjectMemoryContradictionEvaluator().evaluate(
+            cases=payload["cases"], corpus_version=payload.get("corpus_version")
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
     return 0
 
