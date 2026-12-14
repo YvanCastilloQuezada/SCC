@@ -66,12 +66,14 @@ class DispatchIntent:
     attempt_number: int
     created_at: str
     updated_at: str
+    runtime_name: str | None
+    runtime_execution_id: str | None
 
 
 class ExecutionGovernanceStore:
     """SQLite persistence for authorization decisions and safe worker claims."""
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
     ALLOWED_LIMITS = {
         "max_concurrency", "max_task_count", "deadline_at",
         "max_wall_seconds", "max_tokens", "max_cost_microunits",
@@ -132,6 +134,9 @@ class ExecutionGovernanceStore:
                         'PREPARED','CLAIMED','SUBMISSION_STARTED','SUBMITTED',
                         'RECONCILING','UNKNOWN','SUCCEEDED','FAILED','CANCELLED'
                     )),
+                    runtime_name TEXT,
+                    runtime_execution_id TEXT,
+                    reconciliation_evidence_digest TEXT,
                     claim_owner TEXT,
                     claim_expires_at TEXT,
                     fencing_token INTEGER NOT NULL DEFAULT 0 CHECK(fencing_token >= 0),
@@ -177,11 +182,25 @@ class ExecutionGovernanceStore:
             version = int(conn.execute(
                 "SELECT value FROM governance_meta WHERE key='schema_version'"
             ).fetchone()["value"])
-            if version not in {1, self.SCHEMA_VERSION}:
+            if version not in {1, 2, self.SCHEMA_VERSION}:
                 raise RuntimeError(
                     f"Unsupported governance schema {version}; expected 1 or {self.SCHEMA_VERSION}"
                 )
-            if version == 1:
+            if version < 3:
+                columns = {
+                    row["name"] for row in conn.execute(
+                        "PRAGMA table_info(dispatch_intents)"
+                    ).fetchall()
+                }
+                for name, declaration in (
+                    ("runtime_name", "TEXT"),
+                    ("runtime_execution_id", "TEXT"),
+                    ("reconciliation_evidence_digest", "TEXT"),
+                ):
+                    if name not in columns:
+                        conn.execute(
+                            f"ALTER TABLE dispatch_intents ADD COLUMN {name} {declaration}"
+                        )
                 conn.execute(
                     "UPDATE governance_meta SET value=? WHERE key='schema_version'",
                     (str(self.SCHEMA_VERSION),),
@@ -214,6 +233,7 @@ class ExecutionGovernanceStore:
             row["request_digest"], row["state"], row["claim_owner"],
             row["claim_expires_at"], row["fencing_token"],
             row["attempt_number"], row["created_at"], row["updated_at"],
+            row["runtime_name"], row["runtime_execution_id"],
         )
 
     @classmethod
@@ -595,6 +615,144 @@ class ExecutionGovernanceStore:
             )
             self._event(conn, "dispatch_intent", intent_id,
                         "execution.submission_started", {
+                            "worker_id": worker_id.strip(),
+                            "fencing_token": fencing_token,
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def record_runtime_submission(
+        self, intent_id: str, *, runtime_name: str,
+        runtime_execution_id: str, status: str,
+    ) -> DispatchIntent:
+        """Persist the external identity returned by a successful runtime submit."""
+        if not isinstance(runtime_name, str) or not runtime_name.strip():
+            raise ValidationError("runtime_name is required")
+        if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
+            raise ValidationError("runtime_execution_id is required")
+        normalized = status.strip().upper() if isinstance(status, str) else ""
+        allowed = {"QUEUED": "SUBMITTED", "RUNNING": "SUBMITTED",
+                   "SUCCEEDED": "SUCCEEDED", "FAILED": "FAILED",
+                   "CANCELLED": "CANCELLED", "UNKNOWN": "UNKNOWN"}
+        if normalized not in allowed:
+            raise ValidationError("Unsupported normalized runtime status")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "SUBMISSION_STARTED":
+                if (row["runtime_name"] == runtime_name and
+                    row["runtime_execution_id"] == runtime_execution_id and
+                    row["state"] == allowed[normalized]):
+                    conn.commit()
+                    return self._intent(row)
+                raise ConflictError("Runtime submission can only be recorded once")
+            now_text = _now().isoformat(timespec="microseconds")
+            target = allowed[normalized]
+            conn.execute(
+                """UPDATE dispatch_intents SET runtime_name=?,runtime_execution_id=?,
+                   state=?,updated_at=? WHERE intent_id=?""",
+                (runtime_name.strip(), runtime_execution_id.strip(), target,
+                 now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.runtime_submission_recorded", {
+                            "runtime_name": runtime_name.strip(),
+                            "runtime_execution_id": runtime_execution_id.strip(),
+                            "normalized_status": normalized,
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def claim_reconciliation(
+        self, intent_id: str, *, worker_id: str, lease_seconds: int = 60,
+    ) -> DispatchIntent:
+        if not worker_id or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 1 <= lease_seconds <= 3600:
+            raise ValidationError("lease_seconds must be between 1 and 3600")
+        now = _now()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "UNKNOWN":
+                raise ConflictError("Only UNKNOWN executions can be reconciled")
+            if not row["runtime_name"] or not row["runtime_execution_id"]:
+                raise ConflictError("External runtime identity is required for reconciliation")
+            if row["claim_expires_at"] and _timestamp(row["claim_expires_at"]) > now:
+                raise ConflictError("Reconciliation is already claimed")
+            token = row["fencing_token"] + 1
+            lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
+            now_text = now.isoformat(timespec="microseconds")
+            conn.execute(
+                """UPDATE dispatch_intents SET state='RECONCILING',claim_owner=?,
+                   claim_expires_at=?,fencing_token=?,updated_at=? WHERE intent_id=?""",
+                (worker_id.strip(), lease_until, token, now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.reconciliation_claimed", {
+                            "worker_id": worker_id.strip(), "fencing_token": token,
+                            "runtime_name": row["runtime_name"],
+                            "runtime_execution_id": row["runtime_execution_id"],
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def complete_reconciliation(
+        self, intent_id: str, *, worker_id: str, fencing_token: int,
+        terminal_status: str, evidence_digest: str,
+    ) -> DispatchIntent:
+        if not worker_id or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
+        terminal = terminal_status.strip().upper() if isinstance(terminal_status, str) else ""
+        if terminal not in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            raise ValidationError("Reconciliation requires a confirmed terminal status")
+        if not isinstance(evidence_digest, str) or not evidence_digest.strip():
+            raise ValidationError("evidence_digest is required")
+        now = _now()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "RECONCILING":
+                raise ConflictError("Intent is not claimed for reconciliation")
+            if row["claim_owner"] != worker_id.strip() or row["fencing_token"] != fencing_token:
+                raise ConflictError("Reconciliation claim is stale or owned by another worker")
+            if not row["claim_expires_at"] or _timestamp(row["claim_expires_at"]) <= now:
+                raise ConflictError("Reconciliation lease has expired")
+            now_text = now.isoformat(timespec="microseconds")
+            conn.execute(
+                """UPDATE dispatch_intents SET state=?,reconciliation_evidence_digest=?,
+                   claim_owner=NULL,claim_expires_at=NULL,updated_at=? WHERE intent_id=?""",
+                (terminal, evidence_digest.strip(), now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.reconciliation_completed", {
+                            "terminal_status": terminal,
+                            "evidence_digest": evidence_digest.strip(),
+                            "runtime_name": row["runtime_name"],
+                            "runtime_execution_id": row["runtime_execution_id"],
                             "worker_id": worker_id.strip(),
                             "fencing_token": fencing_token,
                         })
