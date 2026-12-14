@@ -74,6 +74,10 @@ class ProjectMemoryContradictionLineageStore:
                     "Initialize contradiction evidence and document ingestion first; "
                     f"missing tables: {', '.join(missing)}"
                 )
+            conn.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS uq_contradiction_evidence_project_id
+                   ON project_contradiction_case_evidence(project_id, evidence_id)"""
+            )
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS project_contradiction_evidence_lineage (
                     lineage_id TEXT PRIMARY KEY,
