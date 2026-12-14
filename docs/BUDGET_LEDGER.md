@@ -1,0 +1,52 @@
+# SCC — Budget Ledger
+
+## Purpose
+
+Reserve token and cost ceilings before an execution can cross the external
+submission boundary. Record actual usage only when a trusted runtime/provider
+receipt is available. Unknown usage retains its reservation and blocks reuse
+of that budget.
+
+## Accounting rules
+
+- Budgets are scoped to an execution authorization.
+- A reservation is created once per dispatch intent and is idempotent only
+  when the requested amounts match exactly.
+- Reservations are transactional under SQLite `BEGIN IMMEDIATE`; concurrent
+  workers cannot reserve beyond the same authorization ceiling.
+- Token and cost dimensions are independent. A reservation can cover one or
+  both, but only dimensions with an explicit authorization ceiling.
+- Settled usage replaces the reservation in aggregate accounting.
+- Unknown usage continues to consume the full reserved amount. It is never
+  interpreted as zero and cannot be settled by inventing a usage figure.
+- Settlement is idempotent for the same receipt digest and values. Conflicting
+  repeat settlement is rejected.
+- Actual usage may exceed the reserved amount; the overrun is recorded as
+  actual usage and therefore blocks subsequent reservations when the ceiling
+  has been reached. The ledger does not pretend it can prevent provider-side
+  overruns that were not stopped by the runtime.
+- All ledger events are append-only.
+
+## Current implementation
+
+`src/scc_core/budget_ledger.py` provides `BudgetLedger`:
+
+- `reserve(intent_id, reserved_tokens, reserved_cost_microunits)`
+- `settle(intent_id, actual_tokens, actual_cost_microunits, usage_digest)`
+- `mark_unknown(intent_id, reason)`
+- `get(intent_id)`
+
+This is a persistence/accounting primitive. It is not yet wired into
+`mark_submission_started`, the HTTP API, a Cayu callback, or a worker.
+No real provider usage has been measured. A caller must not submit to Cayu
+unless it has successfully reserved all applicable budget dimensions.
+
+## Not yet implemented
+
+- API endpoints and principal authorization for budget administration.
+- Reservation enforcement as a mandatory precondition of submission.
+- Provider/runtime receipt verification and trusted usage normalization.
+- Reconciliation of UNKNOWN reservations.
+- Wall-clock runtime enforcement and hard cancellation.
+- Provider pricing conversion and versioned price books.
+- Task-count budget semantics.
