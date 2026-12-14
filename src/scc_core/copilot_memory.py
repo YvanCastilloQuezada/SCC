@@ -304,3 +304,36 @@ class CopilotMemoryStore:
             ).fetchone()
             conn.commit()
         return self._session(updated)
+
+
+
+class SCCCopilotSessionService:
+    """Binds one Copilot turn to a principal-owned persistent session."""
+
+    def __init__(self, *, copilot, memory: CopilotMemoryStore) -> None:
+        if not callable(getattr(copilot, "respond", None)):
+            raise ValidationError("copilot must implement respond()")
+        if not isinstance(memory, CopilotMemoryStore):
+            raise ValidationError("memory must be a CopilotMemoryStore")
+        self._copilot = copilot
+        self._memory = memory
+
+    def respond(
+        self, *, session_id: str, principal_id: str, user_message: str
+    ):
+        # Ownership is checked before any model invocation.
+        self._memory.get_session(session_id=session_id, principal_id=principal_id)
+        history = self._memory.get_history(
+            session_id=session_id, principal_id=principal_id
+        )
+        self._memory.append_message(
+            session_id=session_id, principal_id=principal_id,
+            role="user", content=user_message,
+        )
+        response = self._copilot.respond(user_message, history=history)
+        if response.content:
+            self._memory.append_message(
+                session_id=session_id, principal_id=principal_id,
+                role="assistant", content=response.content,
+            )
+        return response
