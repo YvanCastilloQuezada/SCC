@@ -559,6 +559,34 @@ class ExecutionGovernanceStore:
             limits = json.loads(row["limits_json"])
             if "deadline_at" in limits and _timestamp(limits["deadline_at"]) <= now:
                 raise AuthorizationError("Execution deadline has expired")
+
+            # Budget ceilings are enforced at the same transaction boundary
+            # as submission authorization. Missing ledger state fails closed.
+            budget_dimensions = {
+                "max_tokens": "reserved_tokens",
+                "max_cost_microunits": "reserved_cost_microunits",
+            }
+            required_dimensions = [
+                column for limit, column in budget_dimensions.items()
+                if limit in limits
+            ]
+            if required_dimensions:
+                ledger_exists = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='budget_reservations'"
+                ).fetchone()
+                if ledger_exists is None:
+                    raise ConflictError("Budget ledger is not initialized")
+                reservation = conn.execute(
+                    """SELECT state,reserved_tokens,reserved_cost_microunits
+                       FROM budget_reservations
+                       WHERE intent_id=? AND authorization_id=?""",
+                    (intent_id, row["authorization_id"]),
+                ).fetchone()
+                if reservation is None or reservation["state"] != "RESERVED":
+                    raise ConflictError("Active budget reservation is required before submission")
+                if any(reservation[column] is None for column in required_dimensions):
+                    raise ConflictError("Budget reservation does not cover every authorized budget dimension")
+
             now_text = now.isoformat(timespec="microseconds")
             conn.execute(
                 """UPDATE dispatch_intents SET state='SUBMISSION_STARTED',
