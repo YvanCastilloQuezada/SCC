@@ -268,8 +268,11 @@ class ExecutionGovernanceStore:
             if task is None or task["project_id"] != project_id:
                 raise AuthorizationError("Task does not belong to the project")
             conn.execute(
-                """INSERT INTO execution_authorizations VALUES(
-                    ?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT INTO execution_authorizations(
+                    authorization_id,project_id,plan_id,task_id,principal_id,
+                    decision,policy_version,limits_json,request_digest,decided_at,
+                    expires_at,revoked_at,revocation_reason
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (authorization.authorization_id, project_id, plan_id, task_id,
                  principal_id, decision, policy_version,
                  json.dumps(normalized_limits, sort_keys=True, separators=(",", ":")),
