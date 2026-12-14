@@ -6,6 +6,8 @@ Sequential runs are idempotent by exact pair identity.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 from .errors import NotFoundError, ValidationError
@@ -211,15 +213,35 @@ class ProjectMemoryContradictionStager:
             if key in existing:
                 existing_count += 1
                 continue
-            case: ContradictionReviewCase = self.review_queue.create_case(
+            identity_payload = json.dumps(
+                {
+                    "version": "contradiction-review-pair-v1",
+                    "project_id": project,
+                    "left_content": left[0],
+                    "right_content": right[0],
+                    "left_category": left[1],
+                    "right_category": right[1],
+                    "left_source_ref": left[2],
+                    "right_source_ref": right[2],
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            identity_key = hashlib.sha256(identity_payload).hexdigest()
+            case, created = self.review_queue.create_case_if_absent(
                 project_id=project,
                 left_content=left[0], right_content=right[0],
                 left_category=left[1], right_category=right[1],
                 left_source_ref=left[2], right_source_ref=right[2],
+                identity_key=identity_key,
             )
             existing.add(key)
-            staged += 1
-            case_ids.append(case.case_id)
+            if created:
+                staged += 1
+                case_ids.append(case.case_id)
+            else:
+                existing_count += 1
 
         return ContradictionStagingResult(
             project_id=project, findings_count=len(findings),
