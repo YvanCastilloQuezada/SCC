@@ -134,6 +134,10 @@ class ProjectMemoryContradictionLineageStore:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_memory_ingestion_runs'"
             ).fetchone() is None:
                 raise NotFoundError("No document ingestion receipts are available")
+            conn.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS uq_project_memory_ingestion_scope_id
+                   ON project_memory_ingestion_runs(project_id, ingestion_id)"""
+            )
             receipts = conn.execute(
                 """SELECT * FROM project_memory_ingestion_runs
                    WHERE project_id=? AND source_id=? ORDER BY completed_at DESC""",
