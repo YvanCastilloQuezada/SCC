@@ -69,6 +69,46 @@ class ProjectMemoryContradictionEvaluatorTests(unittest.TestCase):
         self.assertIsNone(report.precision)
         self.assertIsNone(report.recall)
 
+    def test_human_annotation_provenance_is_preserved(self):
+        case = {
+            "case_id": "reviewed-001",
+            "left_content": "El sistema no utiliza SQLite local.",
+            "right_content": "El sistema utiliza SQLite local.",
+            "left_category": "FACT",
+            "right_category": "FACT",
+            "expected": "CONFLICT",
+            "source_ref": "internal-doc#section-4",
+            "reviewer": "architecture-reviewer",
+            "reviewed_at": "2026-12-14T10:00:00Z",
+            "annotation_rationale": "Misma proposición y alcance; polaridad opuesta.",
+        }
+        report = self.evaluator.evaluate(
+            cases=[case], corpus_version="reviewed-test-v1"
+        )
+        result = report.cases[0]
+        self.assertEqual(result.source_ref, "internal-doc#section-4")
+        self.assertEqual(result.reviewer, "architecture-reviewer")
+        self.assertEqual(result.reviewed_at, "2026-12-14T10:00:00Z")
+        self.assertEqual(
+            result.annotation_rationale,
+            "Misma proposición y alcance; polaridad opuesta.",
+        )
+
+    def test_blank_annotation_provenance_is_rejected(self):
+        case = {
+            "case_id": "reviewed-blank",
+            "left_content": "El sistema utiliza SQLite local.",
+            "right_content": "El sistema utiliza SQLite local.",
+            "left_category": "FACT",
+            "right_category": "FACT",
+            "expected": "NO_CONFLICT",
+            "reviewer": " ",
+        }
+        with self.assertRaisesRegex(ValueError, "invalid optional field: reviewer"):
+            self.evaluator.evaluate(
+                cases=[case], corpus_version="reviewed-test-v1"
+            )
+
     def test_duplicate_case_ids_are_rejected(self):
         case = {
             "case_id": "duplicate",
