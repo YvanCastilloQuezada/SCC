@@ -60,7 +60,7 @@ class RecoveryGovernanceServiceTests(unittest.TestCase):
         )
         kwargs = self.approvals.create.call_args.kwargs
         self.assertEqual(kwargs["approver_id"], "operator-17")
-        self.assertNotIn("approver_id", kwargs)
+        self.assertEqual(kwargs["approver_id"], self.principal("recovery:approve").principal_id)
 
     def test_cannot_approve_without_approval_permission(self):
         with self.assertRaises(AuthorizationError):
