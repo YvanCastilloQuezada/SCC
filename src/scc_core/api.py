@@ -141,13 +141,23 @@ def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
         title = body.get("title")
         if not isinstance(title, str):
             raise ValidationError("title must be a string")
+        project_id = body.get("project_id")
+        if project_id is not None and (
+            not isinstance(project_id, str) or not project_id.strip()
+            or len(project_id) > 128
+        ):
+            raise ValidationError("project_id must be a non-empty string")
         return copilot_sessions.create_session(
-            principal_id=principal_id, title=title
+            principal_id=principal_id, title=title, project_id=project_id
         ), "201 Created"
 
     if method == "GET" and path == "/v1/copilot/sessions":
+        project_values = query.get("project_id")
+        project_id = project_values[0] if project_values else None
+        if project_id is not None and (not project_id.strip() or len(project_id) > 128):
+            raise ValidationError("project_id query parameter is invalid")
         return copilot_sessions.list_sessions(
-            principal_id=principal_id,
+            principal_id=principal_id, project_id=project_id,
             limit=_int_query(query, "limit", 50),
             offset=_int_query(query, "offset", 0),
         ), "200 OK"
