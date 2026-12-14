@@ -185,6 +185,35 @@ class RecoveryApprovalStore:
             row["approved_at"], row["expires_at"], row["state"],
         )
 
+    def record_execution_request(
+        self, approval_id: str, *, executor_id: str,
+    ) -> RecoveryApproval:
+        """Append evidence that an authenticated principal requested execution."""
+        if not isinstance(executor_id, str) or not executor_id.strip():
+            raise ValidationError("executor_id is required")
+        with closing(self.governance._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT a.*,s.state FROM recovery_approvals a
+                   JOIN recovery_approval_state s USING(approval_id)
+                   WHERE a.approval_id=?""", (approval_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Recovery approval not found: {approval_id}")
+            if row["state"] != "ACTIVE":
+                raise ConflictError("Only an active approval can receive an execution request")
+            self.governance._event(
+                conn, "recovery_approval", approval_id,
+                "recovery.execution_requested",
+                {
+                    "executor_id": executor_id.strip(),
+                    "approval_id": approval_id,
+                    "approved_intent_ids": json.loads(row["approved_ids_json"]),
+                },
+            )
+            conn.commit()
+        return self.get(approval_id)
+
     def consume(self, approval_id: str, *, plan: RecoveryPlan) -> RecoveryApproval:
         digest = self._plan_digest(plan)
         with closing(self.governance._connect()) as conn:
