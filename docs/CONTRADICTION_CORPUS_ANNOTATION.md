@@ -169,3 +169,21 @@ currently performed by reading the queue before inserting; concurrent staging
 workers are not protected by a database-level unique finding key and should not
 run simultaneously for the same project. Source references are preserved
 metadata, not proof that an external document remains available or authentic.
+
+
+### Atomic duplicate prevention
+
+The review-case table includes an additive `identity_key` column and a partial
+unique index on `(project_id, identity_key)`. The staging service derives the
+key as SHA-256 over a canonical JSON representation of the project, both exact
+statements, categories, and source references. The version field in that
+representation allows a future identity scheme to be introduced without
+silently changing the meaning of existing keys.
+
+`create_case_if_absent` performs the lookup and insert inside
+`BEGIN IMMEDIATE`, while the unique index is the final database-level
+constraint. Concurrent staging attempts for the same project and exact pair
+therefore resolve to one persisted case. Older cases created before this
+migration retain a null identity key; the stager's existing-pair scan continues
+to recognize those legacy cases. This identity is directional: swapping left
+and right statements is a distinct pair identity.
