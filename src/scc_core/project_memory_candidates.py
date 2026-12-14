@@ -112,7 +112,7 @@ class ProjectMemoryCandidateStore:
                     rule_id TEXT NOT NULL,
                     extractor_version TEXT NOT NULL,
                     coordinate_space TEXT NOT NULL CHECK(
-                        coordinate_space='candidate_text_chars'
+                        coordinate_space IN ('candidate_text_chars','document_text_chars')
                     ),
                     start_offset INTEGER NOT NULL CHECK(start_offset >= 0),
                     end_offset INTEGER NOT NULL CHECK(end_offset >= start_offset),
@@ -157,6 +157,62 @@ class ProjectMemoryCandidateStore:
                     SELECT RAISE(ABORT, 'Candidate events are append-only');
                 END;
             """)
+            # Existing installations created the original candidate-only CHECK.
+            # Rebuild only that table when its SQL does not yet allow document offsets.
+            evidence_sql = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' "
+                "AND name='project_memory_candidate_evidence'"
+            ).fetchone()[0]
+            if "document_text_chars" not in evidence_sql:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DROP TRIGGER IF EXISTS project_memory_candidate_evidence_no_update")
+                conn.execute("DROP TRIGGER IF EXISTS project_memory_candidate_evidence_no_delete")
+                conn.execute(
+                    "ALTER TABLE project_memory_candidate_evidence "
+                    "RENAME TO project_memory_candidate_evidence_legacy"
+                )
+                conn.execute("""
+                    CREATE TABLE project_memory_candidate_evidence (
+                        evidence_id TEXT PRIMARY KEY,
+                        project_id TEXT NOT NULL,
+                        candidate_id TEXT NOT NULL,
+                        rule_id TEXT NOT NULL,
+                        extractor_version TEXT NOT NULL,
+                        coordinate_space TEXT NOT NULL CHECK(
+                            coordinate_space IN ('candidate_text_chars','document_text_chars')
+                        ),
+                        start_offset INTEGER NOT NULL CHECK(start_offset >= 0),
+                        end_offset INTEGER NOT NULL CHECK(end_offset >= start_offset),
+                        evidence_text TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY(project_id, candidate_id)
+                            REFERENCES project_memory_candidates(project_id, candidate_id)
+                    )
+                """)
+                conn.execute("""
+                    INSERT INTO project_memory_candidate_evidence
+                    SELECT evidence_id,project_id,candidate_id,rule_id,extractor_version,
+                           coordinate_space,start_offset,end_offset,evidence_text,created_at
+                    FROM project_memory_candidate_evidence_legacy
+                """)
+                conn.execute("DROP TABLE project_memory_candidate_evidence_legacy")
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_project_memory_candidate_evidence
+                    ON project_memory_candidate_evidence(project_id,candidate_id)
+                """)
+                conn.execute("""
+                    CREATE TRIGGER project_memory_candidate_evidence_no_update
+                    BEFORE UPDATE ON project_memory_candidate_evidence BEGIN
+                        SELECT RAISE(ABORT, 'Candidate evidence is append-only');
+                    END
+                """)
+                conn.execute("""
+                    CREATE TRIGGER project_memory_candidate_evidence_no_delete
+                    BEFORE DELETE ON project_memory_candidate_evidence BEGIN
+                        SELECT RAISE(ABORT, 'Candidate evidence is append-only');
+                    END
+                """)
+                conn.commit()
 
     @staticmethod
     def _candidate(row: sqlite3.Row) -> ProjectMemoryCandidate:
