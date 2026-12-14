@@ -24,11 +24,10 @@ candidate acceptance, or automated decisions.
 - `reviewed_at`: review timestamp in ISO 8601 format.
 - `annotation_rationale`: concise explanation of the label and scope.
 
-The evaluator preserves these optional fields in each case result. For a corpus
-to be considered human-reviewed, every case must include both statement references plus the reviewer, timestamp,
-and rationale. The evaluator currently validates their type and non-empty value when
-provided; corpus governance must enforce completeness before publishing a
-reviewed corpus.
+The evaluator preserves these fields in each case result. Strict admission requires
+both statement references, reviewer, timestamp, and rationale on every case. The
+strict check validates completeness and timestamp syntax; it does not authenticate
+reviewers or verify source documents.
 
 ## Labeling rules
 
@@ -82,7 +81,7 @@ PYTHONPATH=src python -m scc_core.project_memory_contradiction_evaluation \
 ```
 
 The strict check requires every case to contain non-empty `left_source_ref`,
-`right_source_ref`, `reviewer`, `reviewed_at`, and `annotation_rationale`; the review timestamp
-must parse as ISO 8601. This is a metadata-completeness check only. It does not
+`right_source_ref`, `reviewer`, `reviewed_at`, and `annotation_rationale`; the review
+timestamp must be ISO 8601 with an explicit timezone offset. This is a metadata-completeness check only. It does not
 authenticate the reviewer, verify the cited source, or establish label truth.
 
