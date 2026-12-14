@@ -16,3 +16,5 @@ build/
 .coverage
 htmlcov/
 .DS_Store
+*.egg-info/
+.venv-scc/
