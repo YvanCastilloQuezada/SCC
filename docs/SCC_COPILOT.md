@@ -248,7 +248,7 @@ Atomicity and idempotency:
 
 - The ingestion service requires the source registry and candidate store to use the same file-backed SQLite database.
 - A single `BEGIN IMMEDIATE` transaction creates/reuses the source revision, inserts every candidate and its `PROPOSED` event, and writes an immutable ingestion receipt.
-- The receipt is uniquely keyed by project, stable source reference, exact content digest, normalized media type, and pipeline version (`paragraph-structured-v1-rule-extractor-v1` for text; versioned document-reader and extractor pipeline for PDF/DOCX). Repeating the same revision returns the original ingestion ID and candidate IDs; it does not create duplicate proposals.
+- The receipt is uniquely keyed by project, stable source reference, exact content digest, normalized media type, and pipeline version (`paragraph-structured-v2-document-offsets-rule-extractor-v1` for text; paragraph-structured-v3-document-offsets with versioned document-reader and extractor pipeline for PDF/DOCX). Repeating the same revision returns the original ingestion ID and candidate IDs; it does not create duplicate proposals.
 - A failed write rolls back the source, all candidates/events, and the receipt together.
 - The result exposes `ingestion_id` and `reused` so callers can distinguish a new run from an idempotent replay.
 - The receipt is append-only. Candidate review remains a separate later operation; replay returns the candidates' current lifecycle states.
@@ -285,12 +285,16 @@ Module: `scc_core.project_memory_extraction`.
   as the candidate, its `PROPOSED` lifecycle event, and the ingestion receipt.
 - Evidence stores the exact candidate excerpt, rule identifier, extractor
   version, and character offsets.
-- The current coordinate space is explicitly
-  `candidate_text_chars`: offsets are relative to the candidate excerpt, not
-  byte offsets in the original PDF/DOCX or offsets in the full extracted text.
-  The source revision's SHA-256 digest and registered source reference identify
-  the original artifact. Full-document coordinate mapping is a later enhancement.
+- New ingestion runs use `document_text_chars`: offsets refer to the complete
+  text string supplied to paragraph segmentation. For TXT/Markdown/CSV this is
+  the UTF-8-decoded source text; for PDF/DOCX it is the text emitted by the
+  versioned document reader. These are character offsets, not byte offsets,
+  PDF page coordinates, or visual DOCX positions.
+- Historical rows retain `candidate_text_chars` and their original excerpt-local
+  offsets. The evidence schema is migrated to support both coordinate spaces
+  while preserving existing rows and append-only triggers.
 - Evidence rows are append-only and project-scoped. They do not establish truth
   and do not change the human accept/reject requirement.
-- The extractor pipeline version is part of the ingestion idempotency key, so
-  a future rule-set revision can produce a distinct, reproducible ingestion run.
+- The extractor pipeline version is part of the ingestion idempotency key. The
+  coordinate-semantics change creates a new reproducible ingestion run instead
+  of replaying proposals with legacy excerpt-local offsets.
