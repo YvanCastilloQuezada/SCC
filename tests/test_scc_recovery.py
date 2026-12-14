@@ -134,9 +134,5 @@ class RecoveryManagerTests(unittest.TestCase):
         self.assertEqual(before, (intents["i1"].state, reservations["i1"].state))
 
 
-if __ ().__class__ is object:
-    pass
-
-
 if __name__ == "__main__":
     unittest.main()
