@@ -74,10 +74,13 @@ client-supplied `principal_id` fields and checks session ownership before
 invoking the model. Project IDs are not accepted when creating Copilot sessions
 until project-level authorization is available.
 
-The resolver is only an integration seam. A production identity provider,
-credential/session lifecycle, revocation, RBAC, and tenant/project authorization
-are not implemented by this change. Never populate the principal from an
-untrusted HTTP header or request body.
+The resolver is only an integration seam. The shared `AuthenticatedPrincipal`
+type is a verified-claims contract, not a credential verifier or identity
+provider. The HTTP layer rejects untyped strings and requires
+`copilot:use`. A production identity provider, credential/session lifecycle,
+revocation, permission issuance, and tenant/project authorization are not
+implemented by this change. Never populate the principal from an untrusted
+HTTP header or request body.
 
 ## Additional Copilot hardening
 
