@@ -5,6 +5,8 @@ not alter project memory, accept candidates, or execute the detector.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -90,6 +92,7 @@ class ProjectMemoryContradictionReviewQueue:
                     left_source_ref TEXT NOT NULL,
                     right_source_ref TEXT NOT NULL,
                     created_at TEXT NOT NULL,
+                    identity_key TEXT,
                     UNIQUE(project_id, case_id)
                 );
                 CREATE INDEX IF NOT EXISTS idx_contradiction_review_scope
@@ -127,6 +130,21 @@ class ProjectMemoryContradictionReviewQueue:
                     SELECT RAISE(ABORT, 'Contradiction review events are append-only');
                 END;
             """)
+            columns = {
+                row["name"] for row in conn.execute(
+                    "PRAGMA table_info(project_contradiction_review_cases)"
+                ).fetchall()
+            }
+            if "identity_key" not in columns:
+                conn.execute(
+                    "ALTER TABLE project_contradiction_review_cases ADD COLUMN identity_key TEXT"
+                )
+            conn.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS
+                   idx_contradiction_review_identity
+                   ON project_contradiction_review_cases(project_id, identity_key)
+                   WHERE identity_key IS NOT NULL"""
+            )
 
     @staticmethod
     def _case(row: sqlite3.Row) -> ContradictionReviewCase:
@@ -159,6 +177,7 @@ class ProjectMemoryContradictionReviewQueue:
         self, *, project_id: str, left_content: str, right_content: str,
         left_category: str, right_category: str,
         left_source_ref: str, right_source_ref: str,
+        identity_key: str | None = None,
     ) -> ContradictionReviewCase:
         if not isinstance(project_id, str) or not project_id.strip():
             raise ValidationError("project_id must be a non-empty string")
@@ -172,6 +191,13 @@ class ProjectMemoryContradictionReviewQueue:
             if not isinstance(value, str) or not value.strip() or len(value) > _MAX_REF:
                 raise ValidationError(f"{name} must contain 1..2048 characters")
 
+        if identity_key is not None and (
+            not isinstance(identity_key, str)
+            or len(identity_key) != 64
+            or any(char not in "0123456789abcdef" for char in identity_key)
+        ):
+            raise ValidationError("identity_key must be a lowercase SHA-256 hex digest")
+
         project = project_id.strip()
         case_id = new_id("crv")
         created = utc_now()
@@ -182,10 +208,11 @@ class ProjectMemoryContradictionReviewQueue:
             conn.execute(
                 """INSERT INTO project_contradiction_review_cases
                    (case_id,project_id,left_content,right_content,left_category,
-                    right_category,left_source_ref,right_source_ref,created_at)
-                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                    right_category,left_source_ref,right_source_ref,created_at,identity_key)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (case_id, project, left_content, right_content, left_category,
-                 right_category, left_source_ref.strip(), right_source_ref.strip(), created),
+                 right_category, left_source_ref.strip(), right_source_ref.strip(), created,
+                 identity_key),
             )
             conn.execute(
                 """INSERT INTO project_contradiction_review_events
@@ -195,6 +222,70 @@ class ProjectMemoryContradictionReviewQueue:
             )
             conn.commit()
         return self.get_case(project_id=project, case_id=case_id)
+
+    def create_case_if_absent(
+        self, *, project_id: str, left_content: str, right_content: str,
+        left_category: str, right_category: str,
+        left_source_ref: str, right_source_ref: str,
+        identity_key: str,
+    ) -> tuple[ContradictionReviewCase, bool]:
+        """Atomically create a case once per project and SHA-256 identity."""
+        if not isinstance(identity_key, str) or len(identity_key) != 64 or any(
+            char not in "0123456789abcdef" for char in identity_key
+        ):
+            raise ValidationError("identity_key must be a lowercase SHA-256 hex digest")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValidationError("project_id must be a non-empty string")
+        project = project_id.strip()
+        # Validate all content and provenance through the canonical public method's
+        # validation contract before entering the write transaction.
+        for name, value in (("left_content", left_content), ("right_content", right_content)):
+            if not isinstance(value, str) or not value.strip() or len(value) > _MAX_STATEMENT:
+                raise ValidationError(f"{name} must contain 1..20000 characters")
+        for name, value in (("left_category", left_category), ("right_category", right_category)):
+            if not isinstance(value, str) or value not in _CATEGORIES:
+                raise ValidationError(f"unsupported {name}")
+        for name, value in (("left_source_ref", left_source_ref), ("right_source_ref", right_source_ref)):
+            if not isinstance(value, str) or not value.strip() or len(value) > _MAX_REF:
+                raise ValidationError(f"{name} must contain 1..2048 characters")
+
+        created = utc_now()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute(
+                "SELECT 1 FROM projects WHERE project_id=?", (project,)
+            ).fetchone() is None:
+                raise NotFoundError("SCC project not found")
+            existing = conn.execute(
+                self._select_sql() + " WHERE c.project_id=? AND c.identity_key=?",
+                (project, identity_key),
+            ).fetchone()
+            if existing is not None:
+                conn.commit()
+                return self._case(existing), False
+
+            case_id = new_id("crv")
+            conn.execute(
+                """INSERT INTO project_contradiction_review_cases
+                   (case_id,project_id,left_content,right_content,left_category,
+                    right_category,left_source_ref,right_source_ref,created_at,identity_key)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (case_id, project, left_content, right_content, left_category,
+                 right_category, left_source_ref.strip(), right_source_ref.strip(),
+                 created, identity_key),
+            )
+            conn.execute(
+                """INSERT INTO project_contradiction_review_events
+                   (project_id,case_id,event_type,occurred_at)
+                   VALUES(?,?,'PENDING_REVIEW',?)""",
+                (project, case_id, created),
+            )
+            row = conn.execute(
+                self._select_sql() + " WHERE c.project_id=? AND c.case_id=?",
+                (project, case_id),
+            ).fetchone()
+            conn.commit()
+        return self._case(row), True
 
     def get_case(self, *, project_id: str, case_id: str) -> ContradictionReviewCase:
         if not isinstance(project_id, str) or not project_id.strip():
