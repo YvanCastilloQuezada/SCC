@@ -1,46 +1,32 @@
 # SCC — Technology Adoption Matrix
 
-| Componente | Función | Estado |
-|---|---|---|
-| Cayu | Runtime de agentes | Candidato F0 |
-| LangGraph | Runtime alternativo | Comparación F0 |
-| MCP | Integración de herramientas | Adoptar como estándar |
-| FastAPI | API de SCC | Adoptar |
-| Playwright MCP | Automatización web | Adoptar, validar |
-| computer-use-linux | Automatización desktop | Candidato, validar |
-| SQLite | Persistencia inicial | Adoptar |
-| PostgreSQL | Persistencia escalable | Diferido |
-| pytest | Pruebas | Adoptar |
-| Docker/Linux isolation | Sandbox | Evaluación obligatoria |
-| Temporal | Workflows durables | Diferido |
-| agent-bus | Mensajería entre agentes | No incorporar inicialmente |
-| Agent Mind Bridge | Memoria/coordinación | No incorporar inicialmente |
-| ARKI-BRIDGE | Compatibilidad externa | Opcional |
-
-## Reglas de adopción
-
-No se considera aprobada una tecnología por su popularidad
-o por disponer de documentación.
-
-F0 debe verificar:
-- Licencia.
-- Actividad y mantenimiento.
-- Arquitectura interna.
-- Dependencias.
-- API real.
-- Persistencia.
-- Recuperación.
-- Seguridad.
-- Pruebas.
-- Integración local.
+| Componente | Función | Decisión | Límite |
+|---|---|---|---|
+| Cayu 0.27.0 | Runtime de agentes | Seleccionado para primera integración controlada | No certificado para producción; requiere adapter y sandbox validado |
+| LangGraph | Referencia de runtime | No incorporar como runtime paralelo | Comparación histórica/documental |
+| MCP | Integración de herramientas/clientes | Adoptar | SCC controla autorización |
+| FastAPI | API SCC | Dirección adoptada | Implementación y hardening pendientes |
+| Playwright MCP | Automatización web | Adoptar como proveedor especializado, validar integración | No es autoridad de proyecto |
+| computer-use-linux | Automatización desktop | Candidato para fase desktop | Aislamiento y permisos obligatorios |
+| SQLite | Persistencia inicial | Dirección adoptada | Backup, concurrencia y recuperación por probar |
+| PostgreSQL | Persistencia escalable | Diferido | Solo con necesidad demostrable |
+| pytest | Pruebas | Adoptar | Evidencia por escenario |
+| Docker/Linux isolation | Sandbox | Evaluación obligatoria | Docker estándar no equivale a frontera hostil |
+| Temporal | Workflows durables | Diferido | Evitar duplicar runtime |
+| agent-bus | Mensajería entre agentes | No incorporar inicialmente | Riesgo de duplicar estado/coordinación |
+| Agent Mind Bridge | Memoria/coordinación | No incorporar como núcleo | Evitar segunda autoridad |
+| ARKI-BRIDGE | Compatibilidad externa | Opcional | No es dependencia de SCC |
 
 ## Decisión de runtime
 
-Comparar Cayu y LangGraph con una misma batería de pruebas.
-Elegir uno. No mantener dos runtimes primarios sin una razón
-técnica y económica demostrable.
+Cayu 0.27.0 se selecciona para la primera integración controlada detrás de SCC Runtime Adapter. La calificación local focalizada permite avanzar con el adaptador, pero no prueba perfil completo de release, proveedor live, sandbox de producción ni integración end-to-end.
 
-## Nota
+LangGraph permanece como referencia comparativa. No se integran dos runtimes primarios en paralelo.
 
-Esta matriz expresa decisiones iniciales y candidatos.
-No constituye evidencia de instalación o integración.
+## Reglas de adopción
+
+Toda adopción debe registrar licencia, revisión/commit, dependencias, API real, persistencia, recuperación, seguridad, pruebas, limitaciones y evidencia. No se considera validada una capacidad por popularidad o documentación.
+
+## Estado
+
+Esta matriz registra decisiones y límites. No afirma que los componentes estén instalados o integrados en SCC.
