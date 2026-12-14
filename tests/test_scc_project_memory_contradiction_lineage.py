@@ -32,8 +32,10 @@ class ProjectMemoryContradictionLineageTests(unittest.TestCase):
         self.ingestion = ProjectMemoryIngestionService(
             self.sources, self.candidates,
         )
-        self.evidence_store = ProjectMemoryContradictionEvidenceStore(self.database)
+        # Evidence storage depends on the review-case table. Initialize its
+        # owning queue before constructing the evidence registry.
         self.queue = ProjectMemoryContradictionReviewQueue(self.database)
+        self.evidence_store = ProjectMemoryContradictionEvidenceStore(self.database)
         self.lineage = ProjectMemoryContradictionLineageStore(self.database)
 
     def tearDown(self):
