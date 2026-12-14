@@ -199,6 +199,31 @@ class RecoveryApprovalStoreTests(unittest.TestCase):
                     (approval.approval_id,),
                 )
 
+    def test_execution_request_is_audited_with_authenticated_executor(self):
+        approval = self.create()
+        self.store.record_execution_request(
+            approval.approval_id, executor_id="operator-9"
+        )
+        with self.governance._connect() as conn:
+            row = conn.execute(
+                """SELECT event_type,payload_json FROM governance_events
+                   WHERE aggregate_id=? AND event_type='recovery.execution_requested'""",
+                (approval.approval_id,),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        import json
+        payload = json.loads(row["payload_json"])
+        self.assertEqual(payload["executor_id"], "operator-9")
+        self.assertEqual(payload["approved_intent_ids"], ["intent-a"])
+
+    def test_execution_request_rejects_non_active_approval(self):
+        approval = self.create()
+        self.store.consume(approval.approval_id, plan=self.plan)
+        with self.assertRaises(ConflictError):
+            self.store.record_execution_request(
+                approval.approval_id, executor_id="operator-9"
+            )
+
     def test_approval_events_are_append_only(self):
         approval = self.create()
         with self.governance._connect() as conn:
