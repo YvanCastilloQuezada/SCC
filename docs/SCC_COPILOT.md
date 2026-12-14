@@ -13,7 +13,7 @@ work, change projects/tasks, dispatch operations, call Cayu, or mark work done.
 
 ## Implemented
 
-Module: `scc_core.copilot`
+Modules: `scc_core.copilot`, `scc_core.model_gateway`
 
 - Provider-neutral `CopilotModel` protocol.
 - `OpenAICompatibleModel`: standard-library HTTP adapter for OpenAI Chat Completions-compatible endpoints, including local llama.cpp servers.
@@ -22,8 +22,9 @@ Module: `scc_core.copilot`
 - Normalized `ModelTurn` and `CopilotToolCall` contracts.
 - `SCCCopilot.respond()` orchestration.
 - Read-only tools: `scc.list_projects`, `scc.list_tasks`,
-  `scc.list_operations`.
-- Tool allowlist, argument type/range validation, bounded history, bounded tool calls,
+  `scc.list_operations`, `scc.list_objectives`,
+  `scc.list_plan_revisions`, `scc.get_plan_tasks`.
+- Tool allowlist, required-field/type/range validation, bounded history, bounded tool calls,
   and bounded tool-result payloads.
 - Model sees only SCC tool contracts; no direct Cayu endpoint or runtime object.
 - No new third-party dependencies.
@@ -42,7 +43,8 @@ Module: `scc_core.copilot`
 The caller must authenticate the user before invoking the Copilot. The current
 foundation deliberately exposes only read operations. Model output is untrusted:
 tool names are allowlisted, unknown tools fail closed, and the model cannot
-construct arbitrary Python calls. Tool output is also treated as untrusted data.
+construct arbitrary Python calls. Tool output is also treated as untrusted data. Expected SCC domain errors are
+returned as bounded tool errors rather than escaping the Copilot orchestration.
 
 A model response is never evidence that an SCC mutation or runtime operation
 occurred. All future write tools must call SCC domain services and governance;
