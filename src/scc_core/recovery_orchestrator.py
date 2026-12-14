@@ -1,11 +1,8 @@
-"""Report-only orchestration for bounded SCC recovery.
-
-This module prepares a deterministic operator-facing recovery plan. It does
-not claim leases, inspect Cayu, mutate ledgers, or execute reconciliation.
-"""
+"""Bounded SCC recovery planning and explicitly approved execution."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Iterable, Protocol
 
 from .errors import ValidationError
 from .recovery import RecoveryAssessment, RecoveryManager
@@ -23,8 +20,27 @@ class RecoveryPlan:
     counts: dict[str, int]
 
 
+class ReconciliationBatchRunner(Protocol):
+    """Minimal contract required from the fenced reconciliation worker."""
+
+    max_batch_size: int
+
+    def run_batch(self, intent_ids: Iterable[str]):
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryExecution:
+    """Outcome of one explicitly approved execution request."""
+
+    approved: int
+    revalidated: int
+    skipped_stale: tuple[str, ...]
+    worker_result: object | None
+
+
 class RecoveryOrchestrator:
-    """Prepare bounded recovery plans without performing recovery actions."""
+    """Prepare plans and execute only explicitly approved eligible IDs."""
 
     EXECUTABLE_CLASSIFICATIONS = frozenset({
         "READY_FOR_RECONCILIATION",
@@ -44,11 +60,7 @@ class RecoveryOrchestrator:
         self.max_batch_size = max_batch_size
 
     def prepare(self, *, limit: int | None = None, offset: int = 0) -> RecoveryPlan:
-        """Discover one page and select only states safe for fenced reconciliation.
-
-        The result is a proposal only. A caller must separately authorize any
-        future execution path; this method has no execution dependency.
-        """
+        """Discover one page and select states safe for fenced reconciliation."""
         page_size = self.max_batch_size if limit is None else limit
         if (isinstance(page_size, bool) or not isinstance(page_size, int)
                 or not 1 <= page_size <= self.max_batch_size):
@@ -69,3 +81,61 @@ class RecoveryOrchestrator:
             assessments=batch.assessments,
             counts=dict(batch.counts),
         )
+
+    def execute_approved(
+        self,
+        plan: RecoveryPlan,
+        *,
+        approved_intent_ids: Iterable[str],
+        worker: ReconciliationBatchRunner,
+    ) -> RecoveryExecution:
+        """Revalidate and run only the exact IDs explicitly approved by caller.
+
+        The worker remains responsible for fenced lease acquisition, runtime
+        identity correlation, evidence verification and atomic budget settlement.
+        This method never submits or resubmits runtime work.
+        """
+        if not isinstance(plan, RecoveryPlan):
+            raise ValidationError("plan must be a RecoveryPlan")
+        if isinstance(approved_intent_ids, (str, bytes)):
+            raise ValidationError("approved_intent_ids must be a finite iterable")
+        try:
+            approved_iterator = iter(approved_intent_ids)
+        except TypeError as exc:
+            raise ValidationError("approved_intent_ids must be iterable") from exc
+
+        from itertools import islice
+        approved = tuple(islice(approved_iterator, self.max_batch_size + 1))
+        if len(approved) > self.max_batch_size:
+            raise ValidationError("Approved batch exceeds configured max_batch_size")
+        if any(not isinstance(item, str) or not item.strip() for item in approved):
+            raise ValidationError("Every approved intent ID must be non-empty")
+        if len(set(approved)) != len(approved):
+            raise ValidationError("Duplicate approved intent IDs are not allowed")
+
+        planned = set(plan.eligible_intent_ids)
+        if any(item not in planned for item in approved):
+            raise ValidationError("Approval includes an ID outside the prepared eligible plan")
+        if not approved:
+            return RecoveryExecution(0, 0, (), None)
+
+        runner_limit = getattr(worker, "max_batch_size", None)
+        run_batch = getattr(worker, "run_batch", None)
+        if (isinstance(runner_limit, bool) or not isinstance(runner_limit, int)
+                or runner_limit < 1 or not callable(run_batch)):
+            raise ValidationError("worker does not satisfy the bounded reconciliation contract")
+        if len(approved) > runner_limit:
+            raise ValidationError("Approved batch exceeds worker max_batch_size")
+
+        current = self.recovery.assess(approved)
+        still_eligible = tuple(
+            item.intent_id for item in current.assessments
+            if item.classification in self.EXECUTABLE_CLASSIFICATIONS
+        )
+        still_eligible_set = set(still_eligible)
+        stale = tuple(item for item in approved if item not in still_eligible_set)
+        if not still_eligible:
+            return RecoveryExecution(len(approved), 0, stale, None)
+
+        result = run_batch(still_eligible)
+        return RecoveryExecution(len(approved), len(still_eligible), stale, result)
