@@ -14,6 +14,7 @@ The service opens the existing SQLite database in read-only/query-only mode and 
 - **Candidate and ingestion:** candidate-to-ingestion lineage, immutable ingestion receipt, pipeline version, extraction rule and extractor version.
 - **Accepted memory:** accepted memory item, candidate acceptance lineage and the exact human ACCEPTED lifecycle event, including reviewer note when present.
 - **Contradiction review:** complete ordered event history, including PENDING_REVIEW and the final REVIEWED label, reviewer, timestamp and rationale.
+- **Chronological timeline:** normalized read-only events for candidate recording, ingestion completion, memory acceptance and contradiction review, ordered by parsed UTC timestamp. Events retain their original timestamp strings and side association where applicable.
 
 Each side reports explicit statuses. Missing evidence is `MISSING`; legacy evidence without resolvable origin remains `LEGACY_UNRESOLVED`; sections that do not apply are `NOT_APPLICABLE`. A dossier is `RESOLVED` only when both sides have evidence and matching source revisions and the case has a recognized review state. Otherwise it is `PARTIAL`.
 
@@ -44,4 +45,4 @@ dossier = ProjectMemoryContradictionDossier(database_path).get_dossier(
 )
 ```
 
-The result is an immutable `ContradictionDossier` with `case`, ordered `sides`, `review_events`, `review_status`, and `completeness`.
+The result is an immutable `ContradictionDossier` with `case`, ordered `sides`, `review_events`, chronological `timeline`, `review_status`, and `completeness`.
