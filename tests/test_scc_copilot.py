@@ -269,5 +269,53 @@ class SCCCopilotTests(unittest.TestCase):
             copilot.respond("Resume el proyecto")
 
 
+    def test_project_bound_copilot_hides_global_tools_and_rejects_scope_escape(self):
+        model = FakeModel(
+            ModelTurn(tool_calls=(CopilotToolCall(
+                "c1", "scc.list_projects", {"limit": 10}
+            ),)),
+            ModelTurn(content="La consulta global no está disponible."),
+        )
+        copilot = SCCCopilot(service=self.service, model=model)
+        response = copilot.respond("Lista proyectos", project_id="project-a")
+        exposed = {tool["name"] for tool in model.calls[0][1]}
+        self.assertEqual(
+            exposed, {"scc.list_tasks", "scc.list_operations", "scc.list_objectives"}
+        )
+        self.assertEqual(response.tool_results[0]["error"], "tool_not_allowed")
+        self.service.store.list_projects.assert_not_called()
+        self.assertIn("strictly scoped to SCC project project-a",
+                      model.calls[0][0][0].content)
+
+    def test_project_bound_copilot_rejects_cross_project_tool_arguments(self):
+        model = FakeModel(
+            ModelTurn(tool_calls=(CopilotToolCall(
+                "c1", "scc.list_tasks", {"project_id": "project-b"}
+            ),)),
+            ModelTurn(content="Proyecto fuera de ámbito rechazado."),
+        )
+        response = SCCCopilot(service=self.service, model=model).respond(
+            "Lista tareas", project_id="project-a"
+        )
+        self.assertEqual(
+            response.tool_results[0]["error"], "project_scope_mismatch"
+        )
+        self.service.store.list_tasks.assert_not_called()
+
+    def test_project_bound_copilot_pins_missing_project_filter(self):
+        model = FakeModel(
+            ModelTurn(tool_calls=(CopilotToolCall(
+                "c1", "scc.list_tasks", {"limit": 10}
+            ),)),
+            ModelTurn(content="Tareas consultadas."),
+        )
+        SCCCopilot(service=self.service, model=model).respond(
+            "Lista tareas", project_id="project-a"
+        )
+        self.service.store.list_tasks.assert_called_once_with(
+            project_id="project-a", status=None, limit=10, offset=0
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
