@@ -25,6 +25,10 @@ class ContradictionEvaluationCaseResult:
     right_content: str
     left_category: str
     right_category: str
+    source_ref: str | None = None
+    reviewer: str | None = None
+    reviewed_at: str | None = None
+    annotation_rationale: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,12 +106,27 @@ class ProjectMemoryContradictionEvaluator:
                 right_category=case["right_category"],
             )
             matrix[expected][actual] += 1
+            annotation_fields = (
+                "source_ref", "reviewer", "reviewed_at", "annotation_rationale"
+            )
+            for field in annotation_fields:
+                value = case.get(field)
+                if value is not None and (
+                    not isinstance(value, str) or not value.strip()
+                ):
+                    raise ValueError(
+                        f"case {case_id} has an invalid optional field: {field}"
+                    )
             results.append(ContradictionEvaluationCaseResult(
                 case_id=case_id, expected=expected, actual=actual,
                 left_content=case["left_content"],
                 right_content=case["right_content"],
                 left_category=case["left_category"],
                 right_category=case["right_category"],
+                source_ref=case.get("source_ref"),
+                reviewer=case.get("reviewer"),
+                reviewed_at=case.get("reviewed_at"),
+                annotation_rationale=case.get("annotation_rationale"),
             ))
 
         tp = matrix["CONFLICT"]["CONFLICT"]
