@@ -24,6 +24,9 @@ from .project_memory_contradiction_review import (
 from .project_memory_contradiction_evidence import (
     ProjectMemoryContradictionEvidenceStore,
 )
+from .project_memory_contradiction_lineage import (
+    ProjectMemoryContradictionLineageStore,
+)
 from .project_memory_sources import ProjectMemorySourceStore
 
 _PAGE_SIZE = 100
@@ -50,6 +53,7 @@ class ProjectMemoryContradictionStager:
         self.detector = ProjectMemoryContradictionDetector()
         self.review_queue = ProjectMemoryContradictionReviewQueue(database)
         self.evidence_store = ProjectMemoryContradictionEvidenceStore(database)
+        self.lineage_store = ProjectMemoryContradictionLineageStore(database)
 
     def _load_candidates(self, project_id: str) -> list[ProjectMemoryCandidate]:
         records: list[ProjectMemoryCandidate] = []
@@ -202,7 +206,7 @@ class ProjectMemoryContradictionStager:
                 None,
             )
             if document_evidence is not None:
-                self.evidence_store.record_evidence(
+                evidence_item, _ = self.evidence_store.record_evidence(
                     project_id=project_id, case_id=case_id, side=side,
                     provenance_status="DOCUMENT_RANGE_RESOLVED",
                     source_id=source.source_id, source_ref=source.source_ref,
