@@ -2,9 +2,8 @@
 
 ## Purpose
 
-The Recovery Orchestrator prepares a bounded, immutable proposal from
-Recovery Manager assessments. It is deliberately report-only in this
-increment: it does not execute any proposed action.
+The Recovery Orchestrator prepares bounded recovery plans and supports an
+explicitly approved, bounded handoff to the existing reconciliation worker.
 
 ## Eligible classifications
 
@@ -13,35 +12,51 @@ Only these classifications enter `eligible_intent_ids`:
 - `READY_FOR_RECONCILIATION`: UNKNOWN intent with persisted runtime identity
   and UNKNOWN budget reservation.
 - `RECONCILIATION_LEASE_EXPIRED`: expired reconciliation lease with persisted
-  runtime identity and UNKNOWN budget reservation. The existing worker will
-  acquire a new fencing token before inspecting the runtime.
+  runtime identity and UNKNOWN budget reservation. The existing worker acquires
+  a new fencing token before inspecting the runtime.
 
-All other classifications remain in `assessments` and count as blocked.
-In particular, submission uncertainty, active leases, nonterminal submitted
-tasks, missing runtime identity, and terminal/budget inconsistencies are not
-automatically acted upon.
+All other classifications remain blocked. Submission uncertainty, active
+leases, nonterminal submitted tasks, missing runtime identity, and
+terminal/budget inconsistencies are not automatically acted upon.
+
+## Explicit execution
+
+`execute_approved(plan, approved_intent_ids, worker)` is a separate,
+explicit call. The caller must provide the exact approved ID subset from the
+prepared plan. The orchestrator:
+
+1. Rejects IDs outside the plan, duplicates, blank IDs and oversized batches.
+2. Checks the worker's declared batch ceiling.
+3. Reassesses every approved intent immediately before handoff.
+4. Skips IDs whose current state is no longer eligible.
+5. Passes only the still-eligible IDs to the bounded reconciliation worker.
+
+The worker remains responsible for fenced lease acquisition, runtime identity
+correlation, terminal evidence verification and atomic budget settlement.
+The orchestrator never submits or resubmits tasks.
+
+This method-level approval is an explicit caller decision, not a durable
+operator-approval record or an authorization bypass. Production API exposure
+must authenticate the operator and persist approval evidence before invoking it.
 
 ## Safety contract
 
-- Bounded page size; default 20, hard ceiling 100.
-- Does not claim a lease or invoke the reconciliation worker.
-- Does not inspect Cayu or submit/resubmit tasks.
-- Does not mutate execution state, budget state, or audit events.
-- Does not release or settle reservations.
-- Returns a proposal only; it is not an authorization to execute.
-
-A future execution command must retain SCC authorization, current fencing,
-runtime identity correlation, and verified terminal usage evidence. It must
-not bypass the existing CayuReconciliationAdapter and BudgetLedger transaction.
+- Bounded page and execution sizes; default 20, hard ceiling 100.
+- No daemon, scheduler, automatic retry or candidate polling.
+- No release or settlement outside the existing evidence-verified ledger path.
+- No automatic action for uncertain submission outcomes.
+- A revalidation-to-claim race is contained by the worker's transactional
+  fenced claim; the worker must not be replaced with an unfenced implementation.
 
 ## Invocation
 
 ```python
 plan = orchestrator.prepare(limit=20, offset=0)
-print(plan.discovered, plan.eligible, plan.blocked)
-print(plan.eligible_intent_ids)
-print(plan.counts)
+approved_ids = ("intent-id-explicitly-approved-by-operator",)
+result = orchestrator.execute_approved(
+    plan,
+    approved_intent_ids=approved_ids,
+    worker=reconciliation_worker,
+)
+print(result.approved, result.revalidated, result.skipped_stale)
 ```
-
-The orchestrator's configured limit cannot exceed its RecoveryManager limit.
-Pagination is offset-based and each call assesses one bounded page.
