@@ -21,6 +21,20 @@ _MAX_PAGE = 100
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectMemoryCandidateEvidence:
+    evidence_id: str
+    project_id: str
+    candidate_id: str
+    rule_id: str
+    extractor_version: str
+    coordinate_space: str
+    start_offset: int
+    end_offset: int
+    evidence_text: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class ProjectMemoryCandidate:
     candidate_id: str
     project_id: str
@@ -89,6 +103,33 @@ class ProjectMemoryCandidateStore:
                 CREATE TRIGGER IF NOT EXISTS project_memory_candidates_no_delete
                 BEFORE DELETE ON project_memory_candidates BEGIN
                     SELECT RAISE(ABORT, 'Project memory candidates are append-only');
+                END;
+
+                CREATE TABLE IF NOT EXISTS project_memory_candidate_evidence (
+                    evidence_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    candidate_id TEXT NOT NULL,
+                    rule_id TEXT NOT NULL,
+                    extractor_version TEXT NOT NULL,
+                    coordinate_space TEXT NOT NULL CHECK(
+                        coordinate_space='candidate_text_chars'
+                    ),
+                    start_offset INTEGER NOT NULL CHECK(start_offset >= 0),
+                    end_offset INTEGER NOT NULL CHECK(end_offset >= start_offset),
+                    evidence_text TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id, candidate_id)
+                        REFERENCES project_memory_candidates(project_id, candidate_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_project_memory_candidate_evidence
+                    ON project_memory_candidate_evidence(project_id, candidate_id);
+                CREATE TRIGGER IF NOT EXISTS project_memory_candidate_evidence_no_update
+                BEFORE UPDATE ON project_memory_candidate_evidence BEGIN
+                    SELECT RAISE(ABORT, 'Candidate evidence is append-only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS project_memory_candidate_evidence_no_delete
+                BEFORE DELETE ON project_memory_candidate_evidence BEGIN
+                    SELECT RAISE(ABORT, 'Candidate evidence is append-only');
                 END;
 
                 CREATE TABLE IF NOT EXISTS project_memory_candidate_events (
@@ -221,6 +262,33 @@ class ProjectMemoryCandidateStore:
         with closing(self._connect()) as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._candidate(row) for row in rows]
+
+
+    def list_candidate_evidence(
+        self, *, project_id: str, candidate_id: str,
+    ) -> list[ProjectMemoryCandidateEvidence]:
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValidationError("project_id must be a non-empty string")
+        if not isinstance(candidate_id, str) or not candidate_id.strip():
+            raise ValidationError("candidate_id must be a non-empty string")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """SELECT * FROM project_memory_candidate_evidence
+                   WHERE project_id=? AND candidate_id=?
+                   ORDER BY created_at, evidence_id""",
+                (project_id.strip(), candidate_id.strip()),
+            ).fetchall()
+        return [
+            ProjectMemoryCandidateEvidence(
+                evidence_id=row["evidence_id"], project_id=row["project_id"],
+                candidate_id=row["candidate_id"], rule_id=row["rule_id"],
+                extractor_version=row["extractor_version"],
+                coordinate_space=row["coordinate_space"],
+                start_offset=row["start_offset"], end_offset=row["end_offset"],
+                evidence_text=row["evidence_text"], created_at=row["created_at"],
+            )
+            for row in rows
+        ]
 
     def accept(
         self, *, project_id: str, candidate_id: str, review_note: str | None = None,
