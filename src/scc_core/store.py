@@ -169,7 +169,7 @@ class SQLiteStore:
         if not name.strip():
             raise ValidationError("Project name cannot be empty")
         project = Project(new_id("prj"), name.strip(), description, "ACTIVE", utc_now())
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "INSERT INTO projects VALUES(?,?,?,?,?)",
@@ -190,7 +190,7 @@ class SQLiteStore:
             raise ValidationError("Priority must be between 0 and 100")
         task = Task(new_id("tsk"), project_id, title.strip(), description,
                     TaskStatus.BACKLOG, priority, utc_now())
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM projects WHERE project_id=?",
                             (project_id,)).fetchone() is None:
@@ -231,7 +231,7 @@ class SQLiteStore:
             raise ValidationError("idempotency_key cannot be empty")
         if not request.actor_id.strip():
             raise ValidationError("actor_id cannot be empty")
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             task = conn.execute(
                 "SELECT project_id FROM tasks WHERE task_id=?", (request.task_id,)
@@ -278,7 +278,7 @@ class SQLiteStore:
         runtime_execution_id: str | None = None,
         error_code: str | None = None,
     ) -> Operation:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM operations WHERE operation_id=?", (operation_id,)
@@ -319,7 +319,7 @@ class SQLiteStore:
         return self._operation(row)
 
     def get_operation(self, operation_id: str) -> Operation:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT * FROM operations WHERE operation_id=?", (operation_id,)
             ).fetchone()
@@ -328,7 +328,7 @@ class SQLiteStore:
         return self._operation(row)
 
     def get_events(self, aggregate_type: str, aggregate_id: str) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 """SELECT * FROM audit_events WHERE aggregate_type=? AND aggregate_id=?
                    ORDER BY occurred_at, event_id""",
