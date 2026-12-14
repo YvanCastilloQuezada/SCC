@@ -54,7 +54,11 @@ their reservation as UNKNOWN.
 
 - API endpoints and principal authorization for budget administration.
 - Provider/runtime receipt verification and trusted usage normalization.
-- Reconciliation of UNKNOWN reservations.
+- The explicit `reconcile_unknown` path now settles an UNKNOWN reservation
+  only when the caller supplies a confirmed terminal runtime status, complete
+  actual usage for every reserved dimension, a usage receipt digest, and an
+  evidence digest. This records the evidence reference but does not itself
+  authenticate Cayu/provider responses; the caller must verify the source.
 - Wall-clock runtime enforcement and hard cancellation.
 - Provider pricing conversion and versioned price books.
 - Task-count budget semantics.
