@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import sqlite3
 import tempfile
 import unittest
@@ -136,6 +137,54 @@ class ProjectMemoryContradictionReviewQueueTests(unittest.TestCase):
                 expected="UNKNOWN", reviewer="reviewer",
                 annotation_rationale="Invalid label.",
             )
+
+    def test_atomic_identity_allows_only_one_concurrent_insert(self):
+        values = {
+            "project_id": self.project.project_id,
+            "left_content": "El sistema no utiliza SQLite local.",
+            "right_content": "El sistema utiliza SQLite local.",
+            "left_category": "FACT",
+            "right_category": "FACT",
+            "left_source_ref": "source-a#candidate-1",
+            "right_source_ref": "source-b#memory-1",
+            "identity_key": "a" * 64,
+        }
+
+        def create():
+            return self.queue.create_case_if_absent(**values)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: create(), range(16)))
+
+        created = [case for case, was_created in results if was_created]
+        existing = [case for case, was_created in results if not was_created]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(len(existing), 15)
+        self.assertEqual({case.case_id for case, _ in results}, {created[0].case_id})
+        self.assertEqual(
+            len(self.queue.list_cases(project_id=self.project.project_id)), 1
+        )
+
+    def test_atomic_identity_is_project_scoped_and_validated(self):
+        values = {
+            "project_id": self.project.project_id,
+            "left_content": "Statement A",
+            "right_content": "Statement B",
+            "left_category": "FACT",
+            "right_category": "FACT",
+            "left_source_ref": "source-a",
+            "right_source_ref": "source-b",
+            "identity_key": "b" * 64,
+        }
+        first, created_first = self.queue.create_case_if_absent(**values)
+        other_values = dict(values, project_id=self.other.project_id)
+        second, created_second = self.queue.create_case_if_absent(**other_values)
+        self.assertTrue(created_first)
+        self.assertTrue(created_second)
+        self.assertNotEqual(first.case_id, second.case_id)
+
+        with self.assertRaises(ValidationError):
+            self.queue.create_case_if_absent(**dict(values, identity_key="invalid"))
 
     def test_case_and_event_tables_are_append_only(self):
         case = self.create()
