@@ -21,6 +21,9 @@ from .project_memory_contradiction_review import (
     ContradictionReviewCase,
     ProjectMemoryContradictionReviewQueue,
 )
+from .project_memory_contradiction_evidence import (
+    ProjectMemoryContradictionEvidenceStore,
+)
 from .project_memory_sources import ProjectMemorySourceStore
 
 _PAGE_SIZE = 100
@@ -46,6 +49,7 @@ class ProjectMemoryContradictionStager:
         self.candidate_store = ProjectMemoryCandidateStore(database)
         self.detector = ProjectMemoryContradictionDetector()
         self.review_queue = ProjectMemoryContradictionReviewQueue(database)
+        self.evidence_store = ProjectMemoryContradictionEvidenceStore(database)
 
     def _load_candidates(self, project_id: str) -> list[ProjectMemoryCandidate]:
         records: list[ProjectMemoryCandidate] = []
@@ -158,25 +162,86 @@ class ProjectMemoryContradictionStager:
             left_source_ref, right_source_ref,
         )
 
-    def _existing_keys(self, project_id: str) -> set[tuple[str, ...]]:
-        keys: set[tuple[str, ...]] = set()
+    def _existing_keys(self, project_id: str) -> dict[tuple[str, ...], str]:
+        keys: dict[tuple[str, ...], str] = {}
         offset = 0
         while True:
             page = self.review_queue.list_cases(
                 project_id=project_id, limit=_PAGE_SIZE, offset=offset,
             )
             for case in page:
-                keys.add(self._pair_key(
+                keys[self._pair_key(
                     left_content=case.left_content,
                     right_content=case.right_content,
                     left_category=case.left_category,
                     right_category=case.right_category,
                     left_source_ref=case.left_source_ref,
                     right_source_ref=case.right_source_ref,
-                ))
+                )] = case.case_id
             if len(page) < _PAGE_SIZE:
                 return keys
             offset += len(page)
+
+    def _record_side_evidence(
+        self, *, project_id: str, case_id: str, side: str,
+        record_type: str, record_id: str,
+        candidates: dict[str, ProjectMemoryCandidate],
+        memories: dict[str, ProjectMemoryItem],
+    ) -> None:
+        if record_type == "CANDIDATE":
+            candidate = candidates[record_id]
+            source = self.source_store.get_source(
+                project_id=project_id, source_id=candidate.source_id,
+            )
+            evidence = self.candidate_store.list_candidate_evidence(
+                project_id=project_id, candidate_id=candidate.candidate_id,
+            )
+            document_evidence = next(
+                (item for item in evidence
+                 if item.coordinate_space == "document_text_chars"),
+                None,
+            )
+            if document_evidence is not None:
+                self.evidence_store.record_evidence(
+                    project_id=project_id, case_id=case_id, side=side,
+                    provenance_status="DOCUMENT_RANGE_RESOLVED",
+                    source_id=source.source_id, source_ref=source.source_ref,
+                    content_digest=source.content_digest, media_type=source.media_type,
+                    coordinate_space="document_text_chars",
+                    start_offset=document_evidence.start_offset,
+                    end_offset=document_evidence.end_offset,
+                    evidence_text=document_evidence.evidence_text,
+                )
+            else:
+                self.evidence_store.record_evidence(
+                    project_id=project_id, case_id=case_id, side=side,
+                    provenance_status="SOURCE_REVISION_ONLY",
+                    source_id=source.source_id, source_ref=source.source_ref,
+                    content_digest=source.content_digest, media_type=source.media_type,
+                )
+            return
+
+        if record_type == "MEMORY":
+            memory = memories[record_id]
+            try:
+                source = self.source_store.get_source_for_memory(
+                    project_id=project_id, memory_id=memory.memory_id,
+                )
+            except NotFoundError:
+                self.evidence_store.record_evidence(
+                    project_id=project_id, case_id=case_id, side=side,
+                    provenance_status="LEGACY_UNRESOLVED",
+                    source_ref=memory.source_ref,
+                )
+                return
+            self.evidence_store.record_evidence(
+                project_id=project_id, case_id=case_id, side=side,
+                provenance_status="SOURCE_REVISION_ONLY",
+                source_id=source.source_id, source_ref=source.source_ref,
+                content_digest=source.content_digest, media_type=source.media_type,
+            )
+            return
+        raise ValidationError(f"unsupported contradiction finding record type: {record_type}")
 
     def stage_project(self, *, project_id: str) -> ContradictionStagingResult:
         if not isinstance(project_id, str) or not project_id.strip():
@@ -211,37 +276,51 @@ class ProjectMemoryContradictionStager:
                 left_source_ref=left[2], right_source_ref=right[2],
             )
             if key in existing:
+                case_id = existing[key]
                 existing_count += 1
-                continue
-            identity_payload = json.dumps(
-                {
-                    "version": "contradiction-review-pair-v1",
-                    "project_id": project,
-                    "left_content": left[0],
-                    "right_content": right[0],
-                    "left_category": left[1],
-                    "right_category": right[1],
-                    "left_source_ref": left[2],
-                    "right_source_ref": right[2],
-                },
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-            identity_key = hashlib.sha256(identity_payload).hexdigest()
-            case, created = self.review_queue.create_case_if_absent(
-                project_id=project,
-                left_content=left[0], right_content=right[0],
-                left_category=left[1], right_category=right[1],
-                left_source_ref=left[2], right_source_ref=right[2],
-                identity_key=identity_key,
-            )
-            existing.add(key)
-            if created:
-                staged += 1
-                case_ids.append(case.case_id)
             else:
-                existing_count += 1
+                identity_payload = json.dumps(
+                    {
+                        "version": "contradiction-review-pair-v1",
+                        "project_id": project,
+                        "left_content": left[0],
+                        "right_content": right[0],
+                        "left_category": left[1],
+                        "right_category": right[1],
+                        "left_source_ref": left[2],
+                        "right_source_ref": right[2],
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                identity_key = hashlib.sha256(identity_payload).hexdigest()
+                case, created = self.review_queue.create_case_if_absent(
+                    project_id=project,
+                    left_content=left[0], right_content=right[0],
+                    left_category=left[1], right_category=right[1],
+                    left_source_ref=left[2], right_source_ref=right[2],
+                    identity_key=identity_key,
+                )
+                case_id = case.case_id
+                existing[key] = case_id
+                if created:
+                    staged += 1
+                    case_ids.append(case_id)
+                else:
+                    existing_count += 1
+
+            # A retry can fill missing side evidence after a process interruption.
+            self._record_side_evidence(
+                project_id=project, case_id=case_id, side="LEFT",
+                record_type=finding.left_type, record_id=finding.left_id,
+                candidates=candidate_index, memories=memory_index,
+            )
+            self._record_side_evidence(
+                project_id=project, case_id=case_id, side="RIGHT",
+                record_type=finding.right_type, record_id=finding.right_id,
+                candidates=candidate_index, memories=memory_index,
+            )
 
         return ContradictionStagingResult(
             project_id=project, findings_count=len(findings),
