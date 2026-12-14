@@ -137,6 +137,23 @@ class RecoveryManager:
             intent.claim_owner, intent.claim_expires_at,
         )
 
+    def discover(
+        self, *, limit: int | None = None, offset: int = 0,
+    ) -> RecoveryBatch:
+        """Discover and assess a bounded page of persisted recovery candidates."""
+        page_size = self.max_batch_size if limit is None else limit
+        if (isinstance(page_size, bool) or not isinstance(page_size, int)
+                or not 1 <= page_size <= self.max_batch_size):
+            raise ValidationError(
+                "limit must be between 1 and configured max_batch_size"
+            )
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValidationError("offset must be a non-negative integer")
+        candidate_ids = self.governance.list_recovery_candidate_ids(
+            limit=page_size, offset=offset,
+        )
+        return self.assess(candidate_ids)
+
     def assess(self, intent_ids: Iterable[str]) -> RecoveryBatch:
         if isinstance(intent_ids, (str, bytes)):
             raise ValidationError("intent_ids must be a finite iterable, not a string")
