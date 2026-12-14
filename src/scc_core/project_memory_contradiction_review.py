@@ -311,6 +311,34 @@ class ProjectMemoryContradictionReviewQueue:
             rows = conn.execute(sql, params).fetchall()
         return [self._case(row) for row in rows]
 
+    def count_cases(
+        self, *, project_id: str, status: str | None = None,
+    ) -> int:
+        """Return the number of cases in one project and optional review state."""
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValidationError("project_id must be a non-empty string")
+        if status is not None and (
+            not isinstance(status, str)
+            or status not in {"PENDING_REVIEW", "REVIEWED"}
+        ):
+            raise ValidationError("unsupported contradiction review status")
+        sql = """SELECT COUNT(*) AS total
+                 FROM project_contradiction_review_cases AS c
+                 JOIN project_contradiction_review_events AS e
+                   ON e.event_seq=(
+                       SELECT MAX(last.event_seq)
+                       FROM project_contradiction_review_events AS last
+                       WHERE last.project_id=c.project_id AND last.case_id=c.case_id
+                   )
+                 WHERE c.project_id=?"""
+        params: list[Any] = [project_id.strip()]
+        if status is not None:
+            sql += " AND e.event_type=?"
+            params.append(status)
+        with closing(self._connect()) as conn:
+            row = conn.execute(sql, params).fetchone()
+        return int(row["total"])
+
     def review_case(
         self, *, project_id: str, case_id: str, expected: str,
         reviewer: str, annotation_rationale: str, reviewed_at: str | None = None,
