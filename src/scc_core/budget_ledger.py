@@ -354,6 +354,138 @@ class BudgetLedger:
             conn.commit()
             return self._record(conn, updated)
 
+    def reconcile_execution(
+        self, intent_id: str, *, worker_id: str, fencing_token: int,
+        runtime_name: str, runtime_execution_id: str, terminal_status: str,
+        actual_tokens: int | None = None,
+        actual_cost_microunits: int | None = None,
+        usage_digest: str, evidence_digest: str,
+    ) -> BudgetReservation:
+        """Atomically close a fenced UNKNOWN execution and its budget hold.
+
+        The caller must first inspect and authenticate the runtime evidence.
+        This method verifies SCC identity, lease ownership and terminal state,
+        then commits both ledgers in one SQLite transaction.
+        """
+        import json
+        from datetime import datetime, timezone
+
+        self._actual_or_none(actual_tokens, "actual_tokens")
+        self._actual_or_none(actual_cost_microunits, "actual_cost_microunits")
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
+        for value, field in ((runtime_name, "runtime_name"),
+                             (runtime_execution_id, "runtime_execution_id"),
+                             (usage_digest, "usage_digest"),
+                             (evidence_digest, "evidence_digest")):
+            if not isinstance(value, str) or not value.strip():
+                raise ValidationError(f"{field} is required")
+        terminal = terminal_status.strip().upper() if isinstance(terminal_status, str) else ""
+        if terminal not in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            raise ValidationError("A confirmed terminal runtime status is required")
+
+        now = datetime.now(timezone.utc)
+        now_text = now.isoformat(timespec="microseconds")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            intent = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            reservation = conn.execute(
+                "SELECT * FROM budget_reservations WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            if intent is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if reservation is None:
+                raise NotFoundError(f"Budget reservation not found for intent: {intent_id}")
+
+            # A retry after a committed transaction is safe only when every
+            # terminal identity and usage value matches the committed receipt.
+            if intent["state"] in {"SUCCEEDED", "FAILED", "CANCELLED"} and reservation["state"] == "SETTLED":
+                same = (
+                    intent["state"] == terminal
+                    and intent["runtime_name"] == runtime_name.strip()
+                    and intent["runtime_execution_id"] == runtime_execution_id.strip()
+                    and intent["reconciliation_evidence_digest"] == evidence_digest.strip()
+                    and reservation["actual_tokens"] == actual_tokens
+                    and reservation["actual_cost_microunits"] == actual_cost_microunits
+                    and reservation["settlement_digest"] == usage_digest.strip()
+                )
+                if not same:
+                    raise ConflictError("Execution was already reconciled with different evidence")
+                conn.commit()
+                return self._record(conn, reservation)
+
+            if intent["state"] != "RECONCILING":
+                raise ConflictError("Intent is not claimed for reconciliation")
+            if (intent["claim_owner"] != worker_id.strip()
+                    or intent["fencing_token"] != fencing_token):
+                raise ConflictError("Reconciliation claim is stale or owned by another worker")
+            if not intent["claim_expires_at"]:
+                raise ConflictError("Reconciliation lease is missing")
+            expiry = datetime.fromisoformat(intent["claim_expires_at"].replace("Z", "+00:00"))
+            if expiry.tzinfo is None or expiry.astimezone(timezone.utc) <= now:
+                raise ConflictError("Reconciliation lease has expired")
+            if (intent["runtime_name"] != runtime_name.strip()
+                    or intent["runtime_execution_id"] != runtime_execution_id.strip()):
+                raise ConflictError("Runtime identity does not match the persisted execution")
+            if reservation["state"] != "UNKNOWN":
+                raise ConflictError("Budget reservation must be UNKNOWN before joint reconciliation")
+            if reservation["reserved_tokens"] is not None and actual_tokens is None:
+                raise ValidationError("Token usage is required to reconcile this reservation")
+            if reservation["reserved_cost_microunits"] is not None and actual_cost_microunits is None:
+                raise ValidationError("Cost usage is required to reconcile this reservation")
+            if actual_tokens is not None and reservation["reserved_tokens"] is None:
+                raise ValidationError("Token usage was not reserved")
+            if actual_cost_microunits is not None and reservation["reserved_cost_microunits"] is None:
+                raise ValidationError("Cost usage was not reserved")
+
+            conn.execute(
+                """UPDATE dispatch_intents SET state=?,reconciliation_evidence_digest=?,
+                   claim_owner=NULL,claim_expires_at=NULL,updated_at=? WHERE intent_id=?""",
+                (terminal, evidence_digest.strip(), now_text, intent_id),
+            )
+            conn.execute(
+                """UPDATE budget_reservations SET state='SETTLED',actual_tokens=?,
+                   actual_cost_microunits=?,settlement_digest=?,updated_at=?
+                   WHERE intent_id=?""",
+                (actual_tokens, actual_cost_microunits, usage_digest.strip(),
+                 now_text, intent_id),
+            )
+            governance_payload = json.dumps({
+                "terminal_status": terminal,
+                "runtime_name": runtime_name.strip(),
+                "runtime_execution_id": runtime_execution_id.strip(),
+                "evidence_digest": evidence_digest.strip(),
+                "worker_id": worker_id.strip(),
+                "fencing_token": fencing_token,
+                "budget_settled": True,
+            }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            conn.execute(
+                """INSERT INTO governance_events VALUES(?,?,?,?,?,?)""",
+                (new_id("gev"), "dispatch_intent", intent_id,
+                 "execution.reconciliation_and_budget_settled", now_text,
+                 governance_payload),
+            )
+            budget_payload = json.dumps({
+                "terminal_status": terminal,
+                "actual_tokens": actual_tokens,
+                "actual_cost_microunits": actual_cost_microunits,
+                "usage_digest": usage_digest.strip(),
+                "evidence_digest": evidence_digest.strip(),
+            }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            self._event(
+                conn, reservation["reservation_id"],
+                "budget.unknown_reconciled_atomically", budget_payload,
+            )
+            updated = conn.execute(
+                "SELECT * FROM budget_reservations WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+            return self._record(conn, updated)
+
     def get(self, intent_id: str) -> BudgetReservation:
         with closing(self._connect()) as conn:
             row = conn.execute(
