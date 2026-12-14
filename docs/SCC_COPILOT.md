@@ -67,3 +67,15 @@ the server configuration. No provider is contacted during unit tests.
 The gateway sends tool definitions using the OpenAI function-tool shape and
 returns normalized `ModelTurn` objects. SCC executes only its local allowlist.
 The adapter itself has no access to SCC services or Cayu.
+
+## Project Intelligence (read-only)
+
+Copilot can inspect Project Director records through the three read-only tools
+listed above. Objective and plan-revision queries are bounded to 100 records
+per page. Plan task retrieval returns the persisted topological order and
+dependency relationships. These tools do not create objectives, revise plans,
+publish plans, change tasks, authorize execution, or dispatch runtime work.
+
+The Project Director store is opened against the same SQLite database used by
+the SCC core store. For in-memory or nonstandard stores, callers may inject an
+explicit `director_store`; otherwise those tools are not exposed.
