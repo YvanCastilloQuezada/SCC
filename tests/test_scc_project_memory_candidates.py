@@ -111,6 +111,41 @@ class ProjectMemoryCandidateStoreTests(unittest.TestCase):
                 project_id=self.project.project_id, status="UNKNOWN"
             )
 
+
+    def test_candidate_evidence_is_project_scoped_and_append_only(self):
+        candidate = self.propose()
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                """INSERT INTO project_memory_candidate_evidence
+                   (evidence_id,project_id,candidate_id,rule_id,extractor_version,
+                    coordinate_space,start_offset,end_offset,evidence_text,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                ("evi-test", self.project.project_id, candidate.candidate_id,
+                 "test-rule", "test-v1", "candidate_text_chars", 0, 10,
+                 "Evidence text", "2026-12-14T00:00:00Z"),
+            )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                conn.execute(
+                    "UPDATE project_memory_candidate_evidence SET evidence_text='changed' WHERE evidence_id=?",
+                    ("evi-test",),
+                )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                conn.execute(
+                    "DELETE FROM project_memory_candidate_evidence WHERE evidence_id=?",
+                    ("evi-test",),
+                )
+        evidence = self.candidates.list_candidate_evidence(
+            project_id=self.project.project_id, candidate_id=candidate.candidate_id
+        )
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0].evidence_text, "Evidence text")
+        self.assertEqual(
+            self.candidates.list_candidate_evidence(
+                project_id=self.other.project_id, candidate_id=candidate.candidate_id
+            ),
+            [],
+        )
+
     def test_candidate_records_and_events_are_append_only(self):
         candidate = self.propose()
         with sqlite3.connect(self.database) as conn:
