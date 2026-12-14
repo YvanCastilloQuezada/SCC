@@ -1,0 +1,182 @@
+"""Minimal authenticated WSGI API for SCC's canonical project/task/operation surface.
+
+This module uses only the Python standard library. It deliberately exposes SCC,
+not Cayu's API. Production deployment still requires TLS termination, secret
+management, network restrictions, and a real identity/authorization provider.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+from dataclasses import asdict, is_dataclass
+from enum import Enum
+from typing import Any, Callable
+from urllib.parse import parse_qs
+
+from .errors import (
+    AuthorizationError, ConflictError, InvalidTransitionError, NotFoundError,
+    RuntimeUnavailableError, ValidationError,
+)
+from .models import OperationStatus, TaskStatus
+from .service import SCCService
+
+_MAX_BODY_BYTES = 1_048_576
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if is_dataclass(value):
+        return asdict(value)
+    raise TypeError(f"Cannot JSON encode {type(value).__name__}")
+
+
+def create_app(service: SCCService, bearer_token: str) -> Callable:
+    """Create a WSGI app protected by one constant-time checked bearer token.
+
+    The token is an initial service boundary, not a multi-user identity system.
+    Actor IDs in request bodies are correlation labels and MUST NOT be trusted
+    as authenticated identity in a public deployment.
+    """
+    if not bearer_token or not bearer_token.strip():
+        raise ValidationError("SCC API bearer token cannot be empty")
+
+    def app(environ: dict[str, Any], start_response: Callable):
+        method = environ.get("REQUEST_METHOD", "GET").upper()
+        path = environ.get("PATH_INFO", "/")
+        supplied = environ.get("HTTP_AUTHORIZATION", "")
+        expected = f"Bearer {bearer_token}"
+        if not hmac.compare_digest(supplied, expected):
+            return _respond(start_response, "401 Unauthorized", {"error": "unauthorized"})
+
+        try:
+            body = _read_json_body(environ) if method in {"POST", "PUT", "PATCH"} else {}
+            query = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=False)
+            result, status = _route(service, method, path, query, body)
+            return _respond(start_response, status, result)
+        except NotFoundError as exc:
+            return _respond(start_response, "404 Not Found", {"error": str(exc)})
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            return _respond(start_response, "400 Bad Request", {"error": str(exc)})
+        except ConflictError as exc:
+            return _respond(start_response, "409 Conflict", {"error": str(exc)})
+        except AuthorizationError:
+            return _respond(start_response, "403 Forbidden", {"error": "forbidden"})
+        except InvalidTransitionError as exc:
+            return _respond(start_response, "409 Conflict", {"error": str(exc)})
+        except RuntimeUnavailableError:
+            return _respond(start_response, "503 Service Unavailable",
+                            {"error": "runtime_unavailable"})
+        except Exception:
+            # Do not leak stack traces, request payloads, tokens, or provider data.
+            return _respond(start_response, "500 Internal Server Error",
+                            {"error": "internal_error"})
+
+    return app
+
+
+def _read_json_body(environ: dict[str, Any]) -> dict[str, Any]:
+    raw_length = environ.get("CONTENT_LENGTH") or "0"
+    try:
+        length = int(raw_length)
+    except ValueError:
+        raise ValidationError("Invalid Content-Length") from None
+    if length < 0 or length > _MAX_BODY_BYTES:
+        raise ValidationError("Request body exceeds the 1 MiB limit")
+    stream = environ["wsgi.input"]
+    raw = stream.read(length)
+    if len(raw) != length:
+        raise ValidationError("Request body ended before Content-Length")
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValidationError("Request body must be valid UTF-8 JSON") from None
+    if not isinstance(value, dict):
+        raise ValidationError("Request JSON body must be an object")
+    return value
+
+
+def _int_query(query: dict[str, list[str]], name: str, default: int) -> int:
+    values = query.get(name)
+    return default if not values else int(values[0])
+
+
+def _route(service: SCCService, method: str, path: str,
+           query: dict[str, list[str]], body: dict[str, Any]):
+    if method == "GET" and path == "/health":
+        return {"status": "ok", "service": "scc"}, "200 OK"
+
+    if method == "POST" and path == "/v1/projects":
+        project = service.create_project(
+            str(body.get("name", "")), str(body.get("description", ""))
+        )
+        return project, "201 Created"
+
+    if method == "GET" and path == "/v1/projects":
+        return service.store.list_projects(
+            limit=_int_query(query, "limit", 100),
+            offset=_int_query(query, "offset", 0),
+        ), "200 OK"
+
+    if method == "POST" and path == "/v1/tasks":
+        task = service.create_task(
+            project_id=str(body.get("project_id", "")),
+            title=str(body.get("title", "")),
+            description=str(body.get("description", "")),
+            priority=int(body.get("priority", 50)),
+        )
+        return task, "201 Created"
+
+    if method == "GET" and path == "/v1/tasks":
+        raw_status = query.get("status", [None])[0]
+        status = None if raw_status is None else TaskStatus(raw_status)
+        return service.store.list_tasks(
+            project_id=query.get("project_id", [None])[0],
+            status=status,
+            limit=_int_query(query, "limit", 100),
+            offset=_int_query(query, "offset", 0),
+        ), "200 OK"
+
+    if method == "GET" and path == "/v1/operations":
+        raw_status = query.get("status", [None])[0]
+        status = None if raw_status is None else OperationStatus(raw_status)
+        return service.store.list_operations(
+            project_id=query.get("project_id", [None])[0],
+            task_id=query.get("task_id", [None])[0],
+            status=status,
+            limit=_int_query(query, "limit", 100),
+            offset=_int_query(query, "offset", 0),
+        ), "200 OK"
+
+    if method == "POST" and path == "/v1/operations/dispatch":
+        required = ("project_id", "task_id", "actor_id", "action", "idempotency_key")
+        missing = [key for key in required if not body.get(key)]
+        if missing:
+            raise ValidationError(f"Missing required fields: {', '.join(missing)}")
+        payload = body.get("payload", {})
+        if not isinstance(payload, dict):
+            raise ValidationError("payload must be a JSON object")
+        operation = service.dispatch(
+            project_id=body["project_id"], task_id=body["task_id"],
+            actor_id=body["actor_id"], action=body["action"], payload=payload,
+            idempotency_key=body["idempotency_key"],
+        )
+        return operation, "202 Accepted"
+
+    return {"error": "not_found"}, "404 Not Found"
+
+
+def _respond(start_response: Callable, status: str, payload: Any):
+    encoded = json.dumps(
+        payload, default=_json_default, ensure_ascii=False,
+        sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    start_response(status, [
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("Content-Length", str(len(encoded))),
+        ("Cache-Control", "no-store"),
+    ])
+    return [encoded]
