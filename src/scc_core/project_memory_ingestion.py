@@ -157,25 +157,56 @@ class ProjectMemoryIngestionService:
     @staticmethod
     def _extract_paragraphs(text: str) -> list[tuple[str, int, int]]:
         """Return bounded excerpts with offsets in the exact supplied text."""
-        import re
-
         chunks: list[tuple[str, int, int]] = []
-        for match in re.finditer(r"\S(?:.*?\S)?(?=(?:\r\n|\r|\n)\s*(?:\r\n|\r|\n)|\Z)", text, re.DOTALL):
-            start = match.start()
-            paragraph = text[match.start():match.end()]
-            while len(paragraph) > _MAX_CANDIDATE_CHARS:
-                boundary = paragraph.rfind(" ", 0, _MAX_CANDIDATE_CHARS + 1)
-                if boundary < 1:
-                    boundary = _MAX_CANDIDATE_CHARS
-                chunk = paragraph[:boundary].rstrip()
-                if chunk:
-                    chunks.append((chunk, start, start + len(chunk)))
-                remainder = paragraph[boundary:]
-                leading = len(remainder) - len(remainder.lstrip())
-                start += boundary + leading
-                paragraph = remainder.lstrip()
-            if paragraph:
-                chunks.append((paragraph, start, start + len(paragraph)))
+        paragraph_start: int | None = None
+        paragraph_end: int | None = None
+        offset = 0
+
+        def flush(start: int | None, end: int | None) -> None:
+            if start is None or end is None:
+                return
+            while start < end and text[start].isspace():
+                start += 1
+            while end > start and text[end - 1].isspace():
+                end -= 1
+            while start < end:
+                proposed_end = min(start + _MAX_CANDIDATE_CHARS, end)
+                if proposed_end < end:
+                    boundary = text.rfind(" ", start, proposed_end + 1)
+                    if boundary > start:
+                        proposed_end = boundary
+                while proposed_end > start and text[proposed_end - 1].isspace():
+                    proposed_end -= 1
+                if proposed_end == start:
+                    proposed_end = min(start + _MAX_CANDIDATE_CHARS, end)
+                chunks.append((text[start:proposed_end], start, proposed_end))
+                start = proposed_end
+                while start < end and text[start].isspace():
+                    start += 1
+
+        for line in text.splitlines(keepends=True):
+            line_body = line.rstrip("\r\n")
+            is_blank = not line_body.strip()
+            line_start = offset
+            line_end = offset + len(line)
+            if is_blank:
+                flush(paragraph_start, paragraph_end)
+                paragraph_start = None
+                paragraph_end = None
+            else:
+                if paragraph_start is None:
+                    paragraph_start = line_start
+                paragraph_end = line_end
+            offset = line_end
+
+        if offset < len(text):
+            line_body = text[offset:].rstrip("\r\n")
+            if line_body.strip():
+                if paragraph_start is None:
+                    paragraph_start = offset
+                paragraph_end = len(text)
+        flush(paragraph_start, paragraph_end)
+
         if len(chunks) > _MAX_CANDIDATES:
             raise ValidationError("document produces more than 1,000 candidate excerpts")
         return chunks
