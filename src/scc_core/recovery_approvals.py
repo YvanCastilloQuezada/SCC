@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import closing\nfrom dataclasses import dataclass
-from datetime import timedelta
 from typing import Iterable
 
 from .errors import AuthorizationError, ConflictError, NotFoundError, ValidationError
