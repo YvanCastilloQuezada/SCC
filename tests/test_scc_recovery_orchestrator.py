@@ -44,6 +44,17 @@ class Budget:
         return self.reservations[intent_id]
 
 
+class FakeWorker:
+    def __init__(self, max_batch_size=20):
+        self.max_batch_size = max_batch_size
+        self.calls = []
+
+    def run_batch(self, intent_ids):
+        ids = tuple(intent_ids)
+        self.calls.append(ids)
+        return {"processed": len(ids), "ids": ids}
+
+
 class RecoveryOrchestratorTests(unittest.TestCase):
     def build(self, intents, reservations, limit=10):
         manager = RecoveryManager(
@@ -116,6 +127,78 @@ class RecoveryOrchestratorTests(unittest.TestCase):
         manager = RecoveryManager(Governance({}), Budget({}), max_batch_size=2)
         with self.assertRaises(ValidationError):
             RecoveryOrchestrator(manager, max_batch_size=3)
+
+    def test_execute_requires_explicit_approval_and_runs_only_approved_subset(self):
+        orchestrator = self.build(
+            {"a": Intent("a", "UNKNOWN"), "b": Intent("b", "UNKNOWN")},
+            {"a": Reservation("UNKNOWN"), "b": Reservation("UNKNOWN")},
+        )
+        plan = orchestrator.prepare()
+        worker = FakeWorker()
+        outcome = orchestrator.execute_approved(
+            plan, approved_intent_ids=["b"], worker=worker,
+        )
+        self.assertEqual(outcome.approved, 1)
+        self.assertEqual(outcome.revalidated, 1)
+        self.assertEqual(outcome.skipped_stale, ())
+        self.assertEqual(worker.calls, [("b",)])
+
+    def test_execute_revalidates_and_skips_candidates_that_changed_state(self):
+        intents = {"a": Intent("a", "UNKNOWN"), "b": Intent("b", "UNKNOWN")}
+        reservations = {"a": Reservation("UNKNOWN"), "b": Reservation("UNKNOWN")}
+        orchestrator = self.build(intents, reservations)
+        plan = orchestrator.prepare()
+        intents["a"].state = "SUBMISSION_STARTED"
+        worker = FakeWorker()
+        outcome = orchestrator.execute_approved(
+            plan, approved_intent_ids=["a", "b"], worker=worker,
+        )
+        self.assertEqual(outcome.skipped_stale, ("a",))
+        self.assertEqual(outcome.revalidated, 1)
+        self.assertEqual(worker.calls, [("b",)])
+
+    def test_execute_rejects_ids_outside_plan_and_duplicate_approvals(self):
+        orchestrator = self.build(
+            {"a": Intent("a", "UNKNOWN")},
+            {"a": Reservation("UNKNOWN")},
+        )
+        plan = orchestrator.prepare()
+        worker = FakeWorker()
+        with self.assertRaises(ValidationError):
+            orchestrator.execute_approved(
+                plan, approved_intent_ids=["outside"], worker=worker,
+            )
+        with self.assertRaises(ValidationError):
+            orchestrator.execute_approved(
+                plan, approved_intent_ids=["a", "a"], worker=worker,
+            )
+        self.assertEqual(worker.calls, [])
+
+    def test_execute_enforces_worker_batch_limit(self):
+        orchestrator = self.build(
+            {"a": Intent("a", "UNKNOWN"), "b": Intent("b", "UNKNOWN")},
+            {"a": Reservation("UNKNOWN"), "b": Reservation("UNKNOWN")},
+        )
+        plan = orchestrator.prepare()
+        worker = FakeWorker(max_batch_size=1)
+        with self.assertRaises(ValidationError):
+            orchestrator.execute_approved(
+                plan, approved_intent_ids=["a", "b"], worker=worker,
+            )
+        self.assertEqual(worker.calls, [])
+
+    def test_execute_does_not_call_worker_if_all_approved_items_are_stale(self):
+        intents = {"a": Intent("a", "UNKNOWN")}
+        orchestrator = self.build(intents, {"a": Reservation("UNKNOWN")})
+        plan = orchestrator.prepare()
+        intents["a"].state = "FAILED"
+        worker = FakeWorker()
+        outcome = orchestrator.execute_approved(
+            plan, approved_intent_ids=["a"], worker=worker,
+        )
+        self.assertEqual(outcome.skipped_stale, ("a",))
+        self.assertIsNone(outcome.worker_result)
+        self.assertEqual(worker.calls, [])
 
 
 if __name__ == "__main__":
