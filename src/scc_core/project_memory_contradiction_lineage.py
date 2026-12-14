@@ -63,6 +63,8 @@ class ProjectMemoryContradictionLineageStore:
                     f"missing tables: {', '.join(missing)}"
                 )
             conn.executescript("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_project_memory_ingestion_scope_id
+                    ON project_memory_ingestion_runs(project_id, ingestion_id);
                 CREATE TABLE IF NOT EXISTS project_contradiction_evidence_lineage (
                     lineage_id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL,
