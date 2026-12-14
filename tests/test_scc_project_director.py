@@ -49,6 +49,23 @@ class ProjectDirectorPersistenceTests(unittest.TestCase):
             ),
         )
 
+    def test_plan_tasks_restore_persisted_topological_order_not_task_id_order(self):
+        plan = self.director.create_plan_revision(
+            self.objective.objective_id,
+            [
+                PlannedTask(self.task_a.task_id, priority=90),
+                PlannedTask(self.task_b.task_id, depends_on=(self.task_a.task_id,), priority=80),
+            ],
+        )
+        restored = ProjectDirectorStore(self.database).get_plan_tasks(plan.plan_id)
+        self.assertEqual(
+            restored,
+            (
+                PlannedTask(self.task_a.task_id, priority=90),
+                PlannedTask(self.task_b.task_id, depends_on=(self.task_a.task_id,), priority=80),
+            ),
+        )
+
     def test_plan_revision_numbers_increase_without_overwriting_history(self):
         first = self.director.create_plan_revision(
             self.objective.objective_id, [PlannedTask(self.task_a.task_id)]
