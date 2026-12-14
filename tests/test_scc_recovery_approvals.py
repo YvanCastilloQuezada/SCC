@@ -11,7 +11,8 @@ from scc_core.errors import AuthorizationError, ConflictError, ValidationError
 from scc_core.execution_governance import ExecutionGovernanceStore
 from scc_core.recovery import RecoveryAssessment
 from scc_core.recovery_approvals import RecoveryApprovalStore
-from scc_core.recovery_orchestrator import RecoveryOrchestrator, RecoveryPlan\nfrom scc_core.recovery import RecoveryManager
+from scc_core.recovery_orchestrator import RecoveryOrchestrator, RecoveryPlan
+from scc_core.recovery import RecoveryManager
 
 
 def make_plan(ids=("intent-a", "intent-b")):
