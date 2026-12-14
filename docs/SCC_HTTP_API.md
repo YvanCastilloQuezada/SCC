@@ -34,11 +34,14 @@ create a second server or expose the model provider directly.
 
 Copilot routes require both the existing SCC service bearer token and a
 configured `principal_resolver` callback. The callback receives the WSGI
-environment and must return a stable principal identifier established by
-trusted authentication middleware. SCC does not derive identity from JSON
-fields, query parameters, or client-provided actor labels. Missing identity
-fails closed. Session ownership is checked by the persistent memory store
-before the Copilot model is invoked.
+environment and must return an `scc_core.identity.AuthenticatedPrincipal`
+created only after a trusted credential verifier has authenticated the caller.
+The principal carries a stable subject, issuer, and immutable permission set;
+the HTTP layer requires `copilot:use`. A plain string, missing principal, or
+principal without that permission is rejected. SCC does not derive identity
+from JSON fields, query parameters, or client-provided actor labels. Session
+ownership is checked by the persistent memory store before the Copilot model
+is invoked.
 
 The session API deliberately does not accept `principal_id` or `project_id`
 from the request body. Project association must wait until project-level
