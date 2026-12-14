@@ -70,7 +70,7 @@ SQLite database and appends creation, consumption and revocation evidence to
 approval record.
 
 An approval binds:
-- the exact sorted recovery-plan snapshot digest;
+- the exact deterministic recovery-plan snapshot digest;
 - the exact approved intent ID subset;
 - authenticated operator identity supplied by the caller;
 - a mandatory reason;
