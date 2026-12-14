@@ -65,7 +65,7 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
     def test_structured_extraction_persists_immutable_evidence_for_each_candidate(self):
         result = self.ingest(
             content=(
-                "Objetivo general del proyecto.\\n\\n"
+                "Objetivo general del proyecto.\n\n"
                 "Restricción: no ejecutar acciones sin aprobación."
             )
         )
