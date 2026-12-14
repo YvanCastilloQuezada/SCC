@@ -92,6 +92,15 @@ class ProjectMemoryContradictionLineageStore:
                     SELECT RAISE(ABORT, 'Contradiction evidence lineage is append-only');
                 END;
             """)
+            conn.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS uq_project_memory_candidates_scope_id
+                   ON project_memory_candidates(project_id, candidate_id)"""
+            )
+            if "project_memory_ingestion_runs" in present:
+                conn.execute(
+                    """CREATE UNIQUE INDEX IF NOT EXISTS uq_project_memory_ingestion_scope_id
+                       ON project_memory_ingestion_runs(project_id, ingestion_id)"""
+                )
 
     def record_candidate_lineage(
         self, *, project_id: str, evidence_id: str, candidate_id: str,
