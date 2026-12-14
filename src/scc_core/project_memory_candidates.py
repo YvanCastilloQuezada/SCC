@@ -219,6 +219,12 @@ class ProjectMemoryCandidateStore:
                           AND event.occurred_at=NEW.accepted_at
                     ) THEN RAISE(ABORT, 'Acceptance lineage event mismatch') END;
                     SELECT CASE WHEN NOT EXISTS (
+                        SELECT 1 FROM project_memory_candidates AS candidate
+                        WHERE candidate.project_id=NEW.project_id
+                          AND candidate.candidate_id=NEW.candidate_id
+                          AND candidate.source_id=NEW.source_id
+                    ) THEN RAISE(ABORT, 'Acceptance lineage candidate source mismatch') END;
+                    SELECT CASE WHEN NOT EXISTS (
                         SELECT 1 FROM project_memory_sources AS source
                         WHERE source.project_id=NEW.project_id
                           AND source.source_id=NEW.source_id
