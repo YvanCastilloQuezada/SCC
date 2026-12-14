@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 
 from scc_core.api import create_app
+from scc_core.copilot import CopilotResponse
+from scc_core.copilot_memory import CopilotMemoryStore, SCCCopilotSessionService
 from scc_core.service import SCCService
 from scc_core.store import SQLiteStore
 
@@ -42,7 +44,7 @@ class SCCAPITests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def request(self, method="GET", path="/health", body=None, token="unit-test-token", query=""):
+    def request(self, method="GET", path="/health", body=None, token="unit-test-token", query="", principal=None):
         raw = b"" if body is None else json.dumps(body).encode("utf-8")
         environ = {
             "REQUEST_METHOD": method,
@@ -51,6 +53,7 @@ class SCCAPITests(unittest.TestCase):
             "CONTENT_LENGTH": str(len(raw)),
             "wsgi.input": io.BytesIO(raw),
             "HTTP_AUTHORIZATION": f"Bearer {token}" if token else "",
+            "scc.authenticated_principal": principal,
         }
         captured = {}
 
@@ -161,6 +164,60 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "400 Bad Request")
         self.assertIn("tasks", body["error"])
 
+    def test_copilot_http_requires_trusted_principal_and_persists_session_turn(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                return CopilotResponse(f"Respuesta: {message}", (), 1)
+
+        memory = CopilotMemoryStore(self.service.store.database)
+        sessions = SCCCopilotSessionService(copilot=FakeCopilot(), memory=memory)
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=lambda environ: environ.get("scc.authenticated_principal"),
+        )
+        denied, _ = self.request("POST", "/v1/copilot/sessions", {"title": "Sin identidad"})
+        self.assertEqual(denied["status"], "403 Forbidden")
+
+        created, session = self.request(
+            "POST", "/v1/copilot/sessions", {"title": "SCC session"}, principal="user-a"
+        )
+        self.assertEqual(created["status"], "201 Created")
+        self.assertEqual(session["principal_id"], "user-a")
+
+        turn, response = self.request(
+            "POST", "/v1/copilot/sessions/" + session["session_id"] + "/turn",
+            {"message": "Resume el proyecto"}, principal="user-a"
+        )
+        self.assertEqual(turn["status"], "200 OK")
+        self.assertEqual(response["content"], "Respuesta: Resume el proyecto")
+        history = memory.get_history(session_id=session["session_id"], principal_id="user-a")
+        self.assertEqual([item.role for item in history], ["user", "assistant"])
+
+        foreign, body = self.request(
+            "POST", "/v1/copilot/sessions/" + session["session_id"] + "/turn",
+            {"message": "No autorizado"}, principal="user-b"
+        )
+        self.assertEqual(foreign["status"], "404 Not Found")
+        self.assertEqual(body["error"], "Copilot session not found")
+
+    def test_copilot_http_rejects_client_supplied_identity_fields(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                return CopilotResponse("ok", (), 1)
+
+        sessions = SCCCopilotSessionService(
+            copilot=FakeCopilot(), memory=CopilotMemoryStore(self.service.store.database)
+        )
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=lambda environ: environ.get("scc.authenticated_principal"),
+        )
+        result, body = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "Spoof", "principal_id": "admin"}, principal="user-a"
+        )
+        self.assertEqual(result["status"], "400 Bad Request")
+        self.assertIn("unsupported", body["error"])
     def test_oversized_body_is_rejected(self):
         raw = b"x" * (1_048_577)
         environ = {
