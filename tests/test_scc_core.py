@@ -33,6 +33,12 @@ class FakeRuntime:
         return {"runtime_execution_id": runtime_execution_id, "status": self.status}
 
 
+class FailingRuntime(FakeRuntime):
+    def submit(self, request):
+        self.calls += 1
+        raise TimeoutError("submission outcome uncertain")
+
+
 class SCCCoreTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
