@@ -160,7 +160,7 @@ class ProjectMemoryIngestionService:
         import re
 
         chunks: list[tuple[str, int, int]] = []
-        for match in re.finditer(r"\S(?:.*?\S)?(?=\n\s*\n|\Z)", text, re.DOTALL):
+        for match in re.finditer(r"\S(?:.*?\S)?(?=(?:\r\n|\r|\n)\s*(?:\r\n|\r|\n)|\Z)", text, re.DOTALL):
             start = match.start()
             paragraph = text[match.start():match.end()]
             while len(paragraph) > _MAX_CANDIDATE_CHARS:
