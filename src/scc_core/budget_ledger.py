@@ -139,13 +139,9 @@ class BudgetLedger:
             ).fetchone()
             if intent is None:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
-            if intent["state"] not in {"PREPARED", "CLAIMED"}:
-                raise ConflictError("Budget must be reserved before submission starts")
-            from datetime import datetime, timezone
-            expiry = datetime.fromisoformat(intent["expires_at"].replace("Z", "+00:00"))
-            if (intent["decision"] != "ALLOW" or intent["revoked_at"] is not None
-                    or expiry <= datetime.now(timezone.utc)):
-                raise ConflictError("Execution authorization is not active")
+            # Idempotent retries retrieve the existing hold even after the
+            # intent advances or its authorization is later revoked/expired.
+            # This path cannot create or enlarge a reservation.
             existing = conn.execute(
                 "SELECT * FROM budget_reservations WHERE intent_id=?", (intent_id,)
             ).fetchone()
@@ -155,6 +151,14 @@ class BudgetLedger:
                     raise ConflictError("Intent already has a different budget reservation")
                 conn.commit()
                 return self._record(conn, existing), False
+
+            if intent["state"] not in {"PREPARED", "CLAIMED"}:
+                raise ConflictError("Budget must be reserved before submission starts")
+            from datetime import datetime, timezone
+            expiry = datetime.fromisoformat(intent["expires_at"].replace("Z", "+00:00"))
+            if (intent["decision"] != "ALLOW" or intent["revoked_at"] is not None
+                    or expiry <= datetime.now(timezone.utc)):
+                raise ConflictError("Execution authorization is not active")
 
             limits = json.loads(intent["limits_json"])
             for dimension, requested, ceiling in (
