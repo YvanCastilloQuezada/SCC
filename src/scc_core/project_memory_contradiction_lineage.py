@@ -48,7 +48,6 @@ class ProjectMemoryContradictionLineageStore:
         with closing(self._connect()) as conn:
             required = {
                 "project_contradiction_case_evidence",
-                "project_memory_ingestion_runs",
                 "project_memory_candidates",
             }
             present = {
@@ -63,8 +62,6 @@ class ProjectMemoryContradictionLineageStore:
                     f"missing tables: {', '.join(missing)}"
                 )
             conn.executescript("""
-                CREATE UNIQUE INDEX IF NOT EXISTS uq_project_memory_ingestion_scope_id
-                    ON project_memory_ingestion_runs(project_id, ingestion_id);
                 CREATE TABLE IF NOT EXISTS project_contradiction_evidence_lineage (
                     lineage_id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL,
@@ -124,6 +121,10 @@ class ProjectMemoryContradictionLineageStore:
             ).fetchone()
             if candidate_row is None:
                 raise NotFoundError("Project memory candidate not found")
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_memory_ingestion_runs'"
+            ).fetchone() is None:
+                raise NotFoundError("No document ingestion receipts are available")
             receipts = conn.execute(
                 """SELECT * FROM project_memory_ingestion_runs
                    WHERE project_id=? AND source_id=? ORDER BY completed_at DESC""",
