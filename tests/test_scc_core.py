@@ -169,8 +169,6 @@ class SCCCoreTests(unittest.TestCase):
         ).operation_id
 
     def test_cayu_http_transport_uses_declared_task_api_and_bearer_auth(self):
-        from unittest.mock import call
-
         responses = [
             FakeHTTPResponse({"task_types": [{"name": "scc.execute"}]}),
             FakeHTTPResponse({"task_id": "cayu-task-42"}),
