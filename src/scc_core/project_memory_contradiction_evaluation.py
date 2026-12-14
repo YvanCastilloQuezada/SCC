@@ -29,6 +29,7 @@ class ContradictionEvaluationCaseResult:
 
 @dataclass(frozen=True, slots=True)
 class ContradictionEvaluationReport:
+    evaluator_version: str
     corpus_version: str
     detector_version: str
     total_cases: int
@@ -126,6 +127,7 @@ class ProjectMemoryContradictionEvaluator:
         total = len(results)
         abstentions = matrix["CONFLICT"]["ABSTAIN"] + matrix["NO_CONFLICT"]["ABSTAIN"]
         return ContradictionEvaluationReport(
+            evaluator_version=self.VERSION,
             corpus_version=corpus_version.strip(),
             detector_version=self.detector.VERSION,
             total_cases=total,
@@ -160,4 +162,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
