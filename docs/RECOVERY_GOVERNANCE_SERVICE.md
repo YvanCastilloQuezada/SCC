@@ -33,7 +33,10 @@ forge identity; process/module access must therefore remain trusted.
 
 Approval and execution are separate permissions. The approval creator's identity
 is taken from the authenticated principal; callers cannot supply an approver ID.
-Revocation identity is derived the same way.
+Revocation identity is derived the same way. Before orchestration, the approval store
+appends a `recovery.execution_requested` event with the authenticated executor ID and
+the exact approved intent IDs. This event records a request, not proof of successful
+worker execution.
 
 ## Execution boundary
 
