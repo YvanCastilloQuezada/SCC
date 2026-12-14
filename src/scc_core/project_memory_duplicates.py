@@ -76,8 +76,14 @@ class ProjectMemoryDuplicateDetector:
             if candidate.project_id != project or candidate.status != "PROPOSED":
                 continue
             records.append(("CANDIDATE", candidate.candidate_id, candidate.category, candidate.content))
-        for memory in memories:
-            if memory.project_id != project or memory.supersedes_memory_id is not None:
+        scoped_memories = [memory for memory in memories if memory.project_id == project]
+        superseded_ids = {
+            memory.supersedes_memory_id
+            for memory in scoped_memories
+            if memory.supersedes_memory_id is not None
+        }
+        for memory in scoped_memories:
+            if memory.memory_id in superseded_ids:
                 continue
             records.append(("MEMORY", memory.memory_id, memory.category, memory.content))
 
