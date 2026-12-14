@@ -284,6 +284,12 @@ class ProjectMemoryContradictionDossier:
                         (project, lineage["memory_id"]),
                     ).fetchone()
                     side_data["memory"] = self._dict(memory)
+                    acceptance_event = conn.execute(
+                        """SELECT event_seq,event_type,occurred_at,memory_id,review_note
+                           FROM project_memory_candidate_events
+                           WHERE project_id=? AND candidate_id=? AND event_seq=?""",
+                        (project, lineage["candidate_id"], lineage["acceptance_event_seq"]),
+                    ).fetchone()
                     side_data["acceptance"] = {
                         "lineage_id": lineage["acceptance_lineage_id"],
                         "memory_id": lineage["memory_id"],
@@ -293,6 +299,7 @@ class ProjectMemoryContradictionDossier:
                         "recorded_at": lineage["recorded_at"],
                         "accepted_at": lineage["accepted_at"],
                         "acceptance_event_seq": lineage["acceptance_event_seq"],
+                        "human_decision": dict(acceptance_event) if acceptance_event else None,
                     }
                     acceptance_matches = (
                         lineage["source_id"] == evidence["source_id"]
