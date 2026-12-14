@@ -207,6 +207,74 @@ class SQLiteStore:
             conn.commit()
         return task
 
+    @staticmethod
+    def _validate_page(limit: int, offset: int) -> None:
+        if not 1 <= limit <= 500:
+            raise ValidationError("limit must be between 1 and 500")
+        if offset < 0:
+            raise ValidationError("offset cannot be negative")
+
+    def list_projects(self, *, limit: int = 100, offset: int = 0) -> list[Project]:
+        self._validate_page(limit, offset)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM projects ORDER BY created_at, project_id LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        return [Project(row["project_id"], row["name"], row["description"],
+                        row["status"], row["created_at"]) for row in rows]
+
+    def list_tasks(
+        self, *, project_id: str | None = None, status: TaskStatus | None = None,
+        limit: int = 100, offset: int = 0,
+    ) -> list[Task]:
+        self._validate_page(limit, offset)
+        clauses: list[str] = []
+        params: list[Any] = []
+        if project_id is not None:
+            clauses.append("project_id=?")
+            params.append(project_id)
+        if status is not None:
+            clauses.append("status=?")
+            params.append(status.value)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.extend([limit, offset])
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM tasks" + where +
+                " ORDER BY priority DESC, created_at, task_id LIMIT ? OFFSET ?",
+                params,
+            ).fetchall()
+        return [Task(row["task_id"], row["project_id"], row["title"],
+                     row["description"], TaskStatus(row["status"]),
+                     row["priority"], row["created_at"]) for row in rows]
+
+    def list_operations(
+        self, *, project_id: str | None = None, task_id: str | None = None,
+        status: OperationStatus | None = None, limit: int = 100, offset: int = 0,
+    ) -> list[Operation]:
+        self._validate_page(limit, offset)
+        clauses: list[str] = []
+        params: list[Any] = []
+        if project_id is not None:
+            clauses.append("project_id=?")
+            params.append(project_id)
+        if task_id is not None:
+            clauses.append("task_id=?")
+            params.append(task_id)
+        if status is not None:
+            clauses.append("status=?")
+            params.append(status.value)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.extend([limit, offset])
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM operations" + where +
+                " ORDER BY created_at DESC, operation_id LIMIT ? OFFSET ?",
+                params,
+            ).fetchall()
+        return [self._operation(row) for row in rows]
+
     def get_project(self, project_id: str) -> Project:
         with closing(self._connect()) as conn:
             row = conn.execute(
