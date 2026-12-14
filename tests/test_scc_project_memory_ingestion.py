@@ -161,9 +161,9 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
         other_core.create_project("Other project")
         ProjectMemoryStore(other_db)
         other_sources = ProjectMemorySourceStore(other_db)
-        other_candidates = ProjectMemoryCandidateStore(other_db)
+        # Deliberately combine stores backed by different SQLite files.
         with self.assertRaises(ValidationError):
-            ProjectMemoryIngestionService(other_sources, other_candidates)
+            ProjectMemoryIngestionService(other_sources, self.candidates)
 
     def test_invalid_project_does_not_register_a_source(self):
         with self.assertRaises(NotFoundError):
