@@ -200,6 +200,33 @@ class ProjectMemoryCandidateStore:
                 BEFORE DELETE ON project_memory_candidate_acceptance_lineage BEGIN
                     SELECT RAISE(ABORT, 'Candidate acceptance lineage is append-only');
                 END;
+                CREATE TRIGGER IF NOT EXISTS candidate_acceptance_lineage_validate
+                BEFORE INSERT ON project_memory_candidate_acceptance_lineage
+                BEGIN
+                    SELECT CASE WHEN NOT EXISTS (
+                        SELECT 1 FROM project_memory_source_links AS link
+                        WHERE link.project_id=NEW.project_id
+                          AND link.memory_id=NEW.memory_id
+                          AND link.source_id=NEW.source_id
+                    ) THEN RAISE(ABORT, 'Acceptance lineage source link mismatch') END;
+                    SELECT CASE WHEN NOT EXISTS (
+                        SELECT 1 FROM project_memory_candidate_events AS event
+                        WHERE event.project_id=NEW.project_id
+                          AND event.candidate_id=NEW.candidate_id
+                          AND event.event_seq=NEW.acceptance_event_seq
+                          AND event.event_type='ACCEPTED'
+                          AND event.memory_id=NEW.memory_id
+                          AND event.occurred_at=NEW.accepted_at
+                    ) THEN RAISE(ABORT, 'Acceptance lineage event mismatch') END;
+                    SELECT CASE WHEN NOT EXISTS (
+                        SELECT 1 FROM project_memory_sources AS source
+                        WHERE source.project_id=NEW.project_id
+                          AND source.source_id=NEW.source_id
+                          AND source.source_type=NEW.source_type
+                          AND source.source_ref=NEW.source_ref
+                          AND source.content_digest=NEW.source_digest
+                    ) THEN RAISE(ABORT, 'Acceptance lineage source revision mismatch') END;
+                END;
                 CREATE TRIGGER IF NOT EXISTS project_memory_candidate_events_no_update
                 BEFORE UPDATE ON project_memory_candidate_events BEGIN
                     SELECT RAISE(ABORT, 'Candidate events are append-only');
