@@ -34,6 +34,14 @@ _CONTEXT_MARKERS = re.compile(
     r"when|while|if|unless|version|versión|versiones|versions)\b",
     re.IGNORECASE,
 )
+# Quoted statements and lexical double-negation constructions are outside
+# the narrow polarity rule. Abstain rather than infer their asserted meaning.
+_AMBIGUOUS_SCOPE_MARKERS = re.compile(
+    r"""(?:["“‘].+?["”’]|
+    \bno\s+(?:deja|dejan|dejó|dejaron)\s+de\b|
+    \bnot\s+(?:uncommon|impossible|unlikely|without)\b)""",
+    re.IGNORECASE,
+)
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -66,7 +74,7 @@ class ProjectMemoryContradictionDetector:
     @classmethod
     def _proposition(cls, content: str) -> tuple[str, bool] | None:
         normalized = cls._normalize(content)
-        if not normalized or _CONTEXT_MARKERS.search(normalized):
+        if (not normalized or _CONTEXT_MARKERS.search(normalized)\n                or _AMBIGUOUS_SCOPE_MARKERS.search(normalized)):
             return None
 
         matches = [pattern.search(normalized) for pattern in _NEGATION_MARKERS]
