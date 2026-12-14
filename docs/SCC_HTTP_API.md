@@ -20,6 +20,24 @@ All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
 | GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
 | POST | `/v1/operations/dispatch` | Request authorized dispatch |
 
+| GET | `/v1/projects/{project_id}/contradictions/{case_id}/dossier` | Read-only contradiction provenance dossier, strictly scoped to the supplied project and case |
+
+## Contradiction dossier route
+
+The dossier endpoint returns the persisted contradiction case, its LEFT/RIGHT
+evidence and source-revision checks, candidate and ingestion lineage, accepted
+memory and its human acceptance event where present, and the ordered human
+contradiction-review events. The endpoint performs read-only reconstruction;
+it does not create or repair lineage, classify contradictions, or change review
+or memory state. A case that cannot be fully reconstructed is returned with
+explicit partial/missing provenance statuses.
+
+The route requires the shared SCC service bearer token. It is not yet protected
+by per-user project authorization: the project identifier is a scope selector,
+not proof that an end user is entitled to read that project. Keep this endpoint
+behind the same trusted internal service boundary. Project-level RBAC must be
+implemented before exposing it to multi-user or public clients.
+
 ## Copilot session routes
 
 The Copilot transport reuses the existing SCC WSGI application. It does not
