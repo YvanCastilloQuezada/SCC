@@ -122,18 +122,18 @@ class ProjectMemoryDocumentReader:
                 } and node.text:
                     pieces.append(node.text)
                 elif node.tag == "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tab":
-                    pieces.append("\\t")
+                    pieces.append("\t")
                 elif node.tag in {
                     "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br",
                     "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}cr",
                 }:
-                    pieces.append("\\n")
+                    pieces.append("\n")
             value = "".join(pieces).strip()
             if value:
                 paragraphs.append(value)
                 if len(paragraphs) > MAX_DOCX_PARAGRAPHS:
                     raise ValidationError("DOCX contains more than 5,000 paragraphs")
-        return "\\n\\n".join(paragraphs), len(paragraphs)
+        return "\n\n".join(paragraphs), len(paragraphs)
 
     @staticmethod
     def _read_pdf(content: bytes) -> tuple[str, int]:
@@ -161,7 +161,7 @@ class ProjectMemoryDocumentReader:
                     raise ValidationError("extracted PDF text exceeds the 1,000,000-character limit")
                 if value.strip():
                     extracted.append(value.strip())
-            return "\\n\\n".join(extracted), pages
+            return "\n\n".join(extracted), pages
         except ValidationError:
             raise
         except Exception as exc:
