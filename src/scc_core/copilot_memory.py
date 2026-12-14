@@ -201,7 +201,7 @@ class CopilotMemoryStore:
         content: str, idempotency_key: str | None = None,
     ) -> StoredCopilotMessage:
         owner = self._principal(principal_id)
-        if role not in {"user", "assistant"}:
+        if not isinstance(role, str) or role not in {"user", "assistant"}:
             raise ValidationError("only user and assistant messages can be persisted")
         if not isinstance(content, str) or not content.strip() or len(content) > _MAX_CONTENT_CHARS:
             raise ValidationError("message content must contain 1..12000 characters")
@@ -261,13 +261,13 @@ class CopilotMemoryStore:
     def get_history(
         self, *, session_id: str, principal_id: str, limit: int = _MAX_HISTORY
     ):
-        self._principal(principal_id)
+        owner = self._principal(principal_id)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _MAX_HISTORY:
             raise ValidationError("history limit must be between 1 and 20")
         with closing(self._connect()) as conn:
             session = conn.execute(
                 "SELECT 1 FROM copilot_sessions WHERE session_id=? AND principal_id=?",
-                (session_id, principal_id),
+                (session_id, owner),
             ).fetchone()
             if session is None:
                 raise NotFoundError("Copilot session not found")
