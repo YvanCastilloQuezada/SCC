@@ -318,6 +318,8 @@ class SCCCopilot:
                 content = turn.content or ""
                 if not isinstance(content, str):
                     raise ValidationError("model content must be text")
+                if len(content) > _MAX_MESSAGE_CHARS:
+                    raise ValidationError("model content exceeds the 12000 character limit")
                 return CopilotResponse(content, tuple(results), turn_number)
             if len(turn.tool_calls) > self._max_tool_calls - len(results):
                 raise ValidationError("Copilot tool-call budget exceeded")
