@@ -29,9 +29,13 @@ F1 tiene una primera fundación de código en esta rama. No es todavía un verti
 - Máquina de estados de operación con transiciones restringidas.
 - SCCService con autorización antes del dispatch.
 - Denegaciones de autorización registradas en auditoría.
-- RuntimeAdapter neutral y frontera Cayu inyectable.
+- RuntimeAdapter neutral y CayuHTTPTransport contra el contrato de Cayu 0.27.0.
+- API WSGI inicial autenticada para proyectos, tareas y operaciones.
+- Consultas paginadas y acotadas para proyectos, tareas y operaciones.
+- Identidad API fijada a scc-api-service; no se confía en actor_id del cuerpo.
 - CayuRuntimeAdapter falla de forma cerrada si no existe transporte configurado.
-- Pruebas unittest para persistencia, idempotencia, autorización, correlación, timeout incierto y estados terminales.
+- Pruebas unittest para persistencia, idempotencia, autorización, correlación, timeout incierto, estados y transporte HTTP simulado.
+- Pruebas unittest de API: autenticación, proyectos, tareas, despacho y límite de cuerpo.
 
 ## Lo que NO está terminado
 
@@ -40,7 +44,8 @@ F1 tiene una primera fundación de código en esta rama. No es todavía un verti
 - Aprobaciones persistentes y motor de políticas real.
 - Estado de tareas y criterios de aceptación.
 - Outbox/inbox transaccional.
-- API REST/MCP.
+- API REST desplegable con servidor/supervisor y configuración segura.
+- MCP/API bidireccional para Copilot, con identidad y permisos reales.
 - Memoria y planificación.
 - Sandbox.
 - Pruebas ejecutadas en entorno objetivo y recibos de evidencia.
