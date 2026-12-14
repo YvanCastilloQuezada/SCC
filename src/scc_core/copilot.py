@@ -7,7 +7,7 @@ never writes project state, and never treats model text as authorization.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, fields, is_dataclass
 from enum import Enum
 from typing import Any, Protocol
 
@@ -25,6 +25,9 @@ _MAX_TOOL_RESULT_CHARS = 24_000
 class CopilotMessage:
     role: str
     content: str
+    tool_call_id: str | None = None
+    name: str | None = None
+    tool_calls: tuple["CopilotToolCall", ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,14 +72,20 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, Enum):
         return value.value
     if is_dataclass(value):
-        return asdict(value)
+        return _json_value(asdict(value))
     if isinstance(value, (list, tuple)):
         return [_json_value(item) for item in value]
     if isinstance(value, dict):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    if value is None or isinstance(value, (str, int, float, bool)):
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError("JSON object keys must be strings")
+        return {key: _json_value(item) for key, item in value.items()}
+    if value is None or isinstance(value, (str, int, bool)):
         return value
-    return str(value)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise TypeError("non-finite floats are not JSON values")
+        return value
+    raise TypeError(f"Unsupported JSON value: {type(value).__name__}")
 
 
 class SCCCopilot:
@@ -169,8 +178,8 @@ class SCCCopilot:
         for message in history:
             if not isinstance(message, CopilotMessage):
                 raise ValidationError("history entries must be CopilotMessage instances")
-            if message.role not in {"user", "assistant"}:
-                raise ValidationError("history role must be user or assistant")
+            if message.role not in {"user", "assistant"} or message.tool_calls or message.tool_call_id or message.name:
+                raise ValidationError("history must contain plain user or assistant messages")
             if not isinstance(message.content, str) or len(message.content) > _MAX_MESSAGE_CHARS:
                 raise ValidationError("history message is invalid or too large")
             validated.append(message)
@@ -239,9 +248,12 @@ class SCCCopilot:
             for call in turn.tool_calls:
                 result = self._run_tool(call)
                 results.append(result)
+            messages.append(CopilotMessage(
+                "assistant", turn.content or "", tool_calls=turn.tool_calls
+            ))
+            for call, result in zip(turn.tool_calls, results[-len(turn.tool_calls):]):
                 messages.append(CopilotMessage(
-                    "assistant",
-                    "Tool result (untrusted data): " +
-                    json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+                    "tool", json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                    tool_call_id=call.call_id, name=call.name,
                 ))
         raise ValidationError("Copilot exceeded its bounded tool round limit")
