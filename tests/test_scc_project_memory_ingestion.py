@@ -63,12 +63,11 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
 
 
     def test_structured_extraction_persists_immutable_evidence_for_each_candidate(self):
-        result = self.ingest(
-            content=(
-                "Objetivo general del proyecto.\n\n"
-                "Restricción: no ejecutar acciones sin aprobación."
-            )
+        source_text = (
+            "Objetivo general del proyecto.\n\n"
+            "Restricción: no ejecutar acciones sin aprobación."
         )
+        result = self.ingest(content=source_text)
         self.assertEqual(
             [candidate.category for candidate in result.candidates],
             ["NOTE", "CONSTRAINT"],
@@ -80,9 +79,16 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
             )
             self.assertEqual(len(evidence), 1)
             self.assertEqual(evidence[0].evidence_text, candidate.content)
-            self.assertEqual(evidence[0].start_offset, 0)
-            self.assertEqual(evidence[0].end_offset, len(candidate.content))
-            self.assertEqual(evidence[0].coordinate_space, "candidate_text_chars")
+            expected_start = source_text.index(candidate.content)
+            self.assertEqual(evidence[0].start_offset, expected_start)
+            self.assertEqual(
+                evidence[0].end_offset, expected_start + len(candidate.content)
+            )
+            self.assertEqual(evidence[0].coordinate_space, "document_text_chars")
+            self.assertEqual(
+                source_text[evidence[0].start_offset:evidence[0].end_offset],
+                candidate.content,
+            )
             self.assertEqual(evidence[0].extractor_version, "rule-extractor-v1")
         self.assertTrue(all(c.status == "PROPOSED" for c in result.candidates))
         self.assertEqual(self.memory.search_memory(project_id=self.project.project_id), [])
