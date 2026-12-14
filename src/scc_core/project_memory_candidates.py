@@ -55,6 +55,18 @@ class ProjectMemoryCandidateStore:
 
     def _initialize(self) -> None:
         with closing(self._connect()) as conn:
+            required = {"projects", "project_memory_items", "project_memory_sources"}
+            present = {
+                row["name"] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            missing = sorted(required - present)
+            if missing:
+                raise RuntimeError(
+                    "Initialize SCC core, project memory, and source registry first; "
+                    f"missing tables: {', '.join(missing)}"
+                )
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS project_memory_candidates (
                     candidate_id TEXT PRIMARY KEY,
@@ -194,7 +206,10 @@ class ProjectMemoryCandidateStore:
             raise ValidationError("limit must be between 1 and 100")
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             raise ValidationError("offset must be a non-negative integer")
-        if status is not None and status not in {"PROPOSED", "ACCEPTED", "REJECTED"}:
+        if status is not None and (
+            not isinstance(status, str)
+            or status not in {"PROPOSED", "ACCEPTED", "REJECTED"}
+        ):
             raise ValidationError("unsupported candidate status")
         sql = self._select_sql() + " WHERE c.project_id=?"
         params: list[object] = [project_id.strip()]
