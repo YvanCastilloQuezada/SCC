@@ -1,7 +1,10 @@
 """Reproducible, transparent evaluation for the explicit-polarity detector."""
 from __future__ import annotations
 
+import argparse
+import json
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Iterable
 
 from .project_memory_contradictions import ProjectMemoryContradictionDetector
@@ -138,3 +141,23 @@ class ProjectMemoryContradictionEvaluator:
             gold_abstain_cases=sum(matrix["ABSTAIN"].values()),
             cases=tuple(results),
         )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Evaluate the SCC explicit-polarity contradiction detector."
+    )
+    parser.add_argument("corpus", type=Path, help="Versioned JSON corpus path")
+    args = parser.parse_args()
+    payload = json.loads(args.corpus.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("cases"), list):
+        parser.error("corpus must be a JSON object containing a cases array")
+    report = ProjectMemoryContradictionEvaluator().evaluate(
+        cases=payload["cases"], corpus_version=payload.get("corpus_version")
+    )
+    print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
