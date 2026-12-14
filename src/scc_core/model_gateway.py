@@ -54,7 +54,9 @@ class OpenAICompatibleModel:
             raise ValidationError("timeout_seconds must be between 0.1 and 300")
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 32768:
             raise ValidationError("max_tokens must be an integer between 1 and 32768")
-        self._endpoint = base_url.rstrip("/") + "/chat/completions"
+        api_root = base_url.rstrip("/")
+        self._endpoint = api_root + "/chat/completions"
+        self._models_endpoint = api_root + "/models"
         self._model = model.strip()
         self._api_key = api_key
         self._timeout = float(timeout_seconds)
@@ -62,7 +64,7 @@ class OpenAICompatibleModel:
 
     def check_model_available(self) -> None:
         """Verify provider connectivity and exact model availability via GET /models."""
-        endpoint = self._endpoint.rsplit("/", 1)[0] + "/models"
+        endpoint = self._models_endpoint
         headers = {"Accept": "application/json"}
         if self._api_key:
             headers["Authorization"] = "Bearer " + self._api_key
