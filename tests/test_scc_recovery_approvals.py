@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -137,6 +138,51 @@ class RecoveryApprovalStoreTests(unittest.TestCase):
                 approval_store=self.store, worker=worker,
             )
         self.assertEqual(len(worker.calls), 1)
+
+    def test_rejects_runtime_identity_change_even_when_classification_is_same(self):
+        approval = self.create()
+        original = self.plan.assessments[0]
+        changed_assessment = replace(
+            original, runtime_execution_id="different-runtime-task"
+        )
+        changed = replace(
+            self.plan,
+            assessments=(changed_assessment,) + self.plan.assessments[1:],
+        )
+        with self.assertRaises(AuthorizationError):
+            self.store.consume(approval.approval_id, plan=changed)
+        self.assertEqual(self.store.get(approval.approval_id).state, "ACTIVE")
+
+    def test_invalid_worker_does_not_consume_approval(self):
+        class Intent:
+            intent_id = "intent-a"
+            state = "UNKNOWN"
+            runtime_name = "cayu"
+            runtime_execution_id = "task-intent-a"
+            claim_owner = None
+            claim_expires_at = None
+
+        class Governance:
+            def get_intent(self, intent_id):
+                return Intent()
+
+        class Budget:
+            def get(self, intent_id):
+                class Reservation:
+                    state = "UNKNOWN"
+                return Reservation()
+
+        orchestrator = RecoveryOrchestrator(
+            RecoveryManager(Governance(), Budget(), max_batch_size=10),
+            max_batch_size=10,
+        )
+        approval = self.create(("intent-a",))
+        with self.assertRaises(ValidationError):
+            orchestrator.execute_with_approval(
+                self.plan, approval_id=approval.approval_id,
+                approval_store=self.store, worker=object(),
+            )
+        self.assertEqual(self.store.get(approval.approval_id).state, "ACTIVE")
 
     def test_approval_scope_is_immutable(self):
         approval = self.create()
