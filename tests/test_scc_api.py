@@ -10,6 +10,7 @@ from scc_core.api import create_app
 from scc_core.copilot import CopilotResponse
 from scc_core.copilot_memory import CopilotMemoryStore, SCCCopilotSessionService
 from scc_core.identity import AuthenticatedPrincipal
+from scc_core.errors import ValidationError
 from scc_core.service import SCCService
 from scc_core.store import SQLiteStore
 
@@ -234,7 +235,7 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(body["error"], "forbidden")
 
     def test_authenticated_principal_rejects_invalid_claims(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValidationError):
             AuthenticatedPrincipal("user-a", {"copilot:use"}, "test-issuer")
         with self.assertRaises(ValueError):
             AuthenticatedPrincipal("user-a", frozenset({"bad\\npermission"}), "test-issuer")
