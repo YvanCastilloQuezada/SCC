@@ -9,7 +9,7 @@ from scc_core.errors import AuthorizationError, ConflictError, ValidationError
 from scc_core.execution_governance import ExecutionGovernanceStore
 from scc_core.recovery import RecoveryAssessment
 from scc_core.recovery_approvals import RecoveryApprovalStore
-from scc_core.recovery_orchestrator import RecoveryPlan
+from scc_core.recovery_orchestrator import RecoveryOrchestrator, RecoveryPlan\nfrom scc_core.recovery import RecoveryManager
 
 
 def make_plan(ids=("intent-a", "intent-b")):
@@ -96,6 +96,54 @@ class RecoveryApprovalStoreTests(unittest.TestCase):
         self.assertEqual(revoked.state, "REVOKED")
         with self.assertRaises(ConflictError):
             self.store.consume(approval.approval_id, plan=self.plan)
+
+
+    def test_orchestrator_consumes_persisted_approval_before_worker_handoff(self):
+        class Intent:
+            intent_id = "intent-a"
+            state = "UNKNOWN"
+            runtime_name = "cayu"
+            runtime_execution_id = "task-intent-a"
+            claim_owner = None
+            claim_expires_at = None
+
+        class Governance:
+            def get_intent(self, intent_id):
+                return Intent()
+
+        class Budget:
+            def get(self, intent_id):
+                class Reservation:
+                    state = "UNKNOWN"
+                return Reservation()
+
+        class Worker:
+            max_batch_size = 10
+            def __init__(self):
+                self.calls = []
+            def run_batch(self, ids):
+                self.calls.append(tuple(ids))
+                return "processed"
+
+        orchestrator = RecoveryOrchestrator(
+            RecoveryManager(Governance(), Budget(), max_batch_size=10),
+            max_batch_size=10,
+        )
+        approval = self.create(("intent-a",))
+        worker = Worker()
+        result = orchestrator.execute_with_approval(
+            self.plan, approval_id=approval.approval_id,
+            approval_store=self.store, worker=worker,
+        )
+        self.assertEqual(worker.calls, [("intent-a",)])
+        self.assertEqual(result.revalidated, 1)
+        self.assertEqual(self.store.get(approval.approval_id).state, "CONSUMED")
+        with self.assertRaises(ConflictError):
+            orchestrator.execute_with_approval(
+                self.plan, approval_id=approval.approval_id,
+                approval_store=self.store, worker=worker,
+            )
+        self.assertEqual(len(worker.calls), 1)
 
     def test_approval_events_are_append_only(self):
         approval = self.create()
