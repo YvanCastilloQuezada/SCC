@@ -173,8 +173,8 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
 
     if method == "GET" and path.startswith("/v1/plan-revisions/"):
         parts = path.strip("/").split("/")
-        if len(parts) == 3 and parts[2] == "tasks":
-            return director.get_plan_tasks(parts[1]), "200 OK"
+        if len(parts) == 4 and parts[3] == "tasks":
+            return director.get_plan_tasks(parts[2]), "200 OK"
         if len(parts) == 2:
             return director.get_plan_revision(parts[1]), "200 OK"
 
