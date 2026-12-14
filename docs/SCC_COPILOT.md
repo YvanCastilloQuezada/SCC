@@ -1,6 +1,6 @@
 # SCC Copilot — Foundation
 
-Status: first executable orchestration boundary; read-only SCC tools only.
+Status: executable read-only orchestration with persistent sessions and principal-scoped HTTP transport. Production identity-provider wiring and live model validation remain pending.
 
 ## Responsibility
 
@@ -57,6 +57,37 @@ they must never call Cayu directly.
 3. Connect the Copilot to the SCC API/CLI transport.
 4. Add proposal → authorization → approval → execution flows using SCC governance.
 5. Add persistent conversation memory with provenance and project scoping.
+
+## HTTP session integration
+
+The existing `scc_core.api.create_app()` accepts two optional Copilot
+integration dependencies:
+
+- `copilot_sessions`: an `SCCCopilotSessionService` backed by the same SCC
+  SQLite database.
+- `principal_resolver`: a trusted middleware callback that receives the WSGI
+  environment and returns the authenticated principal identifier.
+
+Routes are documented in `docs/SCC_HTTP_API.md`. The API requires its existing
+service bearer token as well as a principal from the resolver. It rejects
+client-supplied `principal_id` fields and checks session ownership before
+invoking the model. Project IDs are not accepted when creating Copilot sessions
+until project-level authorization is available.
+
+The resolver is only an integration seam. A production identity provider,
+credential/session lifecycle, revocation, RBAC, and tenant/project authorization
+are not implemented by this change. Never populate the principal from an
+untrusted HTTP header or request body.
+
+## Additional Copilot hardening
+
+- Model turn content is bounded even when the model is requesting tools.
+- Tool call IDs must be unique across one response exchange.
+- HTTP session routes require both service authentication and trusted principal
+  resolution; missing identity fails closed.
+- Session listing, creation, turn handling, and archival remain principal-scoped.
+- The Copilot still exposes read-only tools only. No write or runtime tool has
+  been added.
 
 ## Model gateway configuration
 
