@@ -73,6 +73,13 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
         self.assertEqual(len(dossier.sides), 2)
         self.assertEqual([side["side"] for side in dossier.sides], ["LEFT", "RIGHT"])
         self.assertEqual([event["event_type"] for event in dossier.review_events], ["PENDING_REVIEW"])
+        timeline_types = [event["event_type"] for event in dossier.timeline]
+        self.assertIn("CANDIDATE_RECORDED", timeline_types)
+        self.assertIn("INGESTION_COMPLETED", timeline_types)
+        self.assertIn("MEMORY_ACCEPTED", timeline_types)
+        self.assertEqual(timeline_types[-1], "PENDING_REVIEW")
+        timeline_times = [event["occurred_at"] for event in dossier.timeline]
+        self.assertEqual(timeline_times, sorted(timeline_times))
 
         memory_side = next(
             side for side in dossier.sides
