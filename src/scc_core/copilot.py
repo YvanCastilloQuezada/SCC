@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, is_dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any, Protocol
 
 from .errors import ValidationError
 from .models import OperationStatus, TaskStatus
 from .service import SCCService
+from .project_director import ProjectDirectorStore
 
 _MAX_HISTORY_MESSAGES = 20
 _MAX_MESSAGE_CHARS = 12_000
@@ -100,6 +102,7 @@ class SCCCopilot:
         *,
         service: SCCService,
         model: CopilotModel,
+        director_store: ProjectDirectorStore | None = None,
         max_tool_calls: int = _MAX_TOOL_CALLS,
     ) -> None:
         if not isinstance(max_tool_calls, int) or isinstance(max_tool_calls, bool):
@@ -111,6 +114,11 @@ class SCCCopilot:
         self._service = service
         self._model = model
         self._max_tool_calls = max_tool_calls
+        if director_store is None:
+            database = getattr(service.store, "database", None)
+            if isinstance(database, (str, Path)):
+                director_store = ProjectDirectorStore(database)
+        self._director = director_store
         self._tools = self._build_tools()
 
     def _build_tools(self) -> dict[str, _Tool]:
@@ -161,6 +169,43 @@ class SCCCopilot:
                     offset=args.get("offset", 0),
                 ),
             ),
+
+            **({
+                "scc.list_objectives": _Tool(
+                    "scc.list_objectives",
+                    "List project objectives from SCC Project Director. Read-only.",
+                    {"type": "object", "properties": {
+                        "project_id": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                        "offset": {"type": "integer", "minimum": 0},
+                    }, "required": ["project_id"], "additionalProperties": False},
+                    lambda args: self._director.list_objectives(
+                        args["project_id"], limit=args.get("limit", 50),
+                        offset=args.get("offset", 0),
+                    ),
+                ),
+                "scc.list_plan_revisions": _Tool(
+                    "scc.list_plan_revisions",
+                    "List plan revisions for an objective. Read-only.",
+                    {"type": "object", "properties": {
+                        "objective_id": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                        "offset": {"type": "integer", "minimum": 0},
+                    }, "required": ["objective_id"], "additionalProperties": False},
+                    lambda args: self._director.list_plan_revisions(
+                        args["objective_id"], limit=args.get("limit", 50),
+                        offset=args.get("offset", 0),
+                    ),
+                ),
+                "scc.get_plan_tasks": _Tool(
+                    "scc.get_plan_tasks",
+                    "Get ordered tasks and dependencies for one plan revision. Read-only.",
+                    {"type": "object", "properties": {
+                        "plan_id": {"type": "string"},
+                    }, "required": ["plan_id"], "additionalProperties": False},
+                    lambda args: self._director.get_plan_tasks(args["plan_id"]),
+                ),
+            } if self._director is not None else {}),
         }
 
     def _tool_specs(self) -> tuple[dict[str, Any], ...]:
