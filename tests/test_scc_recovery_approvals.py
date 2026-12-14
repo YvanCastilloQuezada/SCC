@@ -145,6 +145,20 @@ class RecoveryApprovalStoreTests(unittest.TestCase):
             )
         self.assertEqual(len(worker.calls), 1)
 
+    def test_approval_scope_is_immutable(self):
+        approval = self.create()
+        with self.governance._connect() as conn:
+            with self.assertRaisesRegex(Exception, "immutable"):
+                conn.execute(
+                    "UPDATE recovery_approvals SET reason='tampered' WHERE approval_id=?",
+                    (approval.approval_id,),
+                )
+            with self.assertRaisesRegex(Exception, "immutable"):
+                conn.execute(
+                    "DELETE FROM recovery_approvals WHERE approval_id=?",
+                    (approval.approval_id,),
+                )
+
     def test_approval_events_are_append_only(self):
         approval = self.create()
         with self.governance._connect() as conn:
