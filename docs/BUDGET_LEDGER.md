@@ -21,6 +21,8 @@ of that budget.
   interpreted as zero and cannot be settled by inventing a usage figure.
 - Settlement is idempotent for the same receipt digest and values. Conflicting
   repeat settlement is rejected.
+- Every reserved dimension must have a reported actual value before settlement;
+  partial receipts cannot silently release the unreported dimension.
 - Actual usage may exceed the reserved amount; the overrun is recorded as
   actual usage and therefore blocks subsequent reservations when the ceiling
   has been reached. The ledger does not pretend it can prevent provider-side
