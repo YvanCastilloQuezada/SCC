@@ -87,7 +87,7 @@ class SCCCopilotTests(unittest.TestCase):
         self.service.store.list_projects.assert_not_called()
         self.assertEqual(
             response.tool_results[0]["error"],
-            "tool_not_available_in_project_scope",
+            "tool_not_allowed",
         )
 
     def test_write_tool_is_not_exposed(self):
@@ -287,7 +287,7 @@ class SCCCopilotTests(unittest.TestCase):
         self.assertEqual(
             exposed, {"scc.list_tasks", "scc.list_operations", "scc.list_objectives"}
         )
-        self.assertEqual(response.tool_results[0]["error"], "tool_not_allowed")
+        self.assertEqual(response.tool_results[0]["error"], "tool_not_available_in_project_scope")
         self.service.store.list_projects.assert_not_called()
         self.assertIn("strictly scoped to SCC project project-a",
                       model.calls[0][0][0].content)
