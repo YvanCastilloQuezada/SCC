@@ -203,7 +203,7 @@ class SCCCopilotTests(unittest.TestCase):
             ordered = response.tool_results[2]["result"]
             self.assertEqual([item["task_id"] for item in ordered],
                              [task_a.task_id, task_b.task_id])
-            self.assertEqual(ordered[1]["depends_on"], (task_a.task_id,))
+            self.assertEqual(ordered[1]["depends_on"], [task_a.task_id])
 
     def test_required_project_director_arguments_are_enforced(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -221,6 +221,26 @@ class SCCCopilotTests(unittest.TestCase):
             response = SCCCopilot(service=service, model=model).respond("Lista objetivos")
             self.assertEqual(response.tool_results[0]["error"],
                              "missing_required_arguments")
+
+    def test_project_director_not_found_is_returned_as_domain_tool_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "scc.sqlite3"
+            store = SQLiteStore(database)
+            service = Mock()
+            service.store = store
+            model = FakeModel(
+                ModelTurn(tool_calls=(CopilotToolCall(
+                    "c1", "scc.list_plan_revisions", {"objective_id": "obj_missing"}
+                ),)),
+                ModelTurn(content="No se encontró el objetivo."),
+            )
+            response = SCCCopilot(service=service, model=model).respond(
+                "Consulta ese plan"
+            )
+            self.assertEqual(
+                response.tool_results[0]["error"],
+                "scc_domain_error:NotFoundError",
+            )
 
 
 if __name__ == "__main__":
