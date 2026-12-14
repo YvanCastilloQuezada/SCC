@@ -201,7 +201,7 @@ Module: `scc_core.project_memory_sources`.
 - Source metadata is append-only. The registry stores no document bytes and does not parse URLs, files, or conversations.
 - Registering a source does not create a memory item and does not assert that its contents are true. A caller must compute the digest from the actual source bytes/text and separately submit reviewed knowledge to `ProjectMemoryStore`.
 
-This is a provenance catalog, not an ingestion or extraction engine. Automatic extraction, candidate review workflows, and source-to-memory relational foreign keys remain future work.
+This is a provenance catalog, not an ingestion or extraction engine. Automatic extraction and candidate generation remain future work. Source-to-memory links are implemented by the append-only link table described below.
 
 ### Source-to-memory links and reviewed candidates
 
