@@ -53,12 +53,38 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
     def test_paragraphs_become_unclassified_note_candidates(self):
         result = self.ingest()
         self.assertEqual(len(result.candidates), 2)
-        self.assertEqual([item.category for item in result.candidates], ["NOTE", "NOTE"])
+        self.assertEqual([item.category for item in result.candidates], ["NOTE", "CONSTRAINT"])
         self.assertTrue(all(item.status == "PROPOSED" for item in result.candidates))
         self.assertEqual(
             [item.content for item in result.candidates],
             ["Objetivo principal.", "Restricción de accesibilidad."],
         )
+        self.assertEqual(self.memory.search_memory(project_id=self.project.project_id), [])
+
+
+    def test_structured_extraction_persists_immutable_evidence_for_each_candidate(self):
+        result = self.ingest(
+            content=(
+                "Objetivo general del proyecto.\\n\\n"
+                "Restricción: no ejecutar acciones sin aprobación."
+            )
+        )
+        self.assertEqual(
+            [candidate.category for candidate in result.candidates],
+            ["NOTE", "CONSTRAINT"],
+        )
+        for candidate in result.candidates:
+            evidence = self.candidates.list_candidate_evidence(
+                project_id=self.project.project_id,
+                candidate_id=candidate.candidate_id,
+            )
+            self.assertEqual(len(evidence), 1)
+            self.assertEqual(evidence[0].evidence_text, candidate.content)
+            self.assertEqual(evidence[0].start_offset, 0)
+            self.assertEqual(evidence[0].end_offset, len(candidate.content))
+            self.assertEqual(evidence[0].coordinate_space, "candidate_text_chars")
+            self.assertEqual(evidence[0].extractor_version, "rule-extractor-v1")
+        self.assertTrue(all(c.status == "PROPOSED" for c in result.candidates))
         self.assertEqual(self.memory.search_memory(project_id=self.project.project_id), [])
 
     def test_same_content_revision_reuses_source_but_stages_review_candidates(self):
@@ -206,7 +232,11 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM project_memory_ingestion_runs WHERE project_id=?",
                 (self.project.project_id,),
             ).fetchone()[0]
-        self.assertEqual((source_count, candidate_count, receipt_count), (0, 0, 0))
+            evidence_count = conn.execute(
+                "SELECT COUNT(*) FROM project_memory_candidate_evidence WHERE project_id=?",
+                (self.project.project_id,),
+            ).fetchone()[0]
+        self.assertEqual((source_count, candidate_count, receipt_count, evidence_count), (0, 0, 0, 0))
 
     def test_ingestion_requires_stores_on_same_file_database(self):
         other_db = Path(self.temp.name) / "other.sqlite3"
