@@ -91,9 +91,9 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
         from scc_core.document_readers import DOCX_MEDIA_TYPE
 
         output = io.BytesIO()
-        xml = b"""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        xml = """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
         <w:body><w:p><w:r><w:t>Objetivo del proyecto.</w:t></w:r></w:p>
-        <w:p><w:r><w:t>Condición de accesibilidad.</w:t></w:r></w:p></w:body></w:document>"""
+        <w:p><w:r><w:t>Condición de accesibilidad.</w:t></w:r></w:p></w:body></w:document>""".encode("utf-8")
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("[Content_Types].xml", b"<Types/>")
             archive.writestr("word/document.xml", xml)
