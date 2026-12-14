@@ -155,6 +155,23 @@ class ProjectMemoryContradictionEvaluatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ISO 8601"):
             validate_human_reviewed_corpus({"cases": [case]})
 
+    def test_human_reviewed_corpus_rejects_timestamp_without_timezone(self):
+        case = {
+            "case_id": "reviewed-naive-date",
+            "left_content": "El sistema utiliza SQLite local.",
+            "right_content": "El sistema utiliza SQLite local.",
+            "left_category": "FACT",
+            "right_category": "FACT",
+            "expected": "NO_CONFLICT",
+            "left_source_ref": "document-a#section-4",
+            "right_source_ref": "document-b#section-2",
+            "reviewer": "architecture-reviewer",
+            "reviewed_at": "2026-12-14T10:00:00",
+            "annotation_rationale": "Reviewed.",
+        }
+        with self.assertRaisesRegex(ValueError, "timezone offset"):
+            validate_human_reviewed_corpus({"cases": [case]})
+
     def test_duplicate_case_ids_are_rejected(self):
         case = {
             "case_id": "duplicate",
