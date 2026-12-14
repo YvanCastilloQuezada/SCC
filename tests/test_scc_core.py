@@ -134,9 +134,9 @@ class SCCCoreTests(unittest.TestCase):
 
     def _find_operation_id(self, idempotency_key):
         # Query through the public repository API added below, not private SQL.
-        return self.store.find_operation_id(
+        return self.store.get_operation_by_idempotency_key(
             self.project.project_id, idempotency_key
-        )
+        ).operation_id
 
     def test_cayu_adapter_fails_closed_without_transport(self):
         adapter = CayuRuntimeAdapter()
