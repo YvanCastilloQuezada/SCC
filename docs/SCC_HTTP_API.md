@@ -1,6 +1,6 @@
 # SCC HTTP API — initial service boundary
 
-Status: implemented, local tests NOT_RUN.
+Status: initial service API implemented; Copilot session routes added behind a trusted principal resolver. Deployment wiring and live integration tests remain pending.
 
 ## Purpose
 
@@ -19,6 +19,46 @@ All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
 | GET | `/v1/tasks?project_id=&status=&limit=&offset=` | Query tasks |
 | GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
 | POST | `/v1/operations/dispatch` | Request authorized dispatch |
+
+## Copilot session routes
+
+The Copilot transport reuses the existing SCC WSGI application. It does not
+create a second server or expose the model provider directly.
+
+| Method | Route | Purpose |
+|---|---|---|
+| POST | `/v1/copilot/sessions` | Create a principal-owned session; body: `{"title":"..." }` |
+| GET | `/v1/copilot/sessions?limit=&offset=` | List only the authenticated principal's sessions |
+| POST | `/v1/copilot/sessions/{session_id}/turn` | Submit a user message and persist the exchange |
+| POST | `/v1/copilot/sessions/{session_id}/archive` | Archive an owned session |
+
+Copilot routes require both the existing SCC service bearer token and a
+configured `principal_resolver` callback. The callback receives the WSGI
+environment and must return a stable principal identifier established by
+trusted authentication middleware. SCC does not derive identity from JSON
+fields, query parameters, or client-provided actor labels. Missing identity
+fails closed. Session ownership is checked by the persistent memory store
+before the Copilot model is invoked.
+
+The session API deliberately does not accept `principal_id` or `project_id`
+from the request body. Project association must wait until project-level
+authorization exists; knowing a project identifier is not proof of access.
+
+Example application composition:
+
+```python
+app = create_app(
+    service,
+    bearer_token=service_token,
+    copilot_sessions=session_service,
+    principal_resolver=trusted_authentication_middleware.resolve_principal,
+)
+```
+
+The resolver shown is an integration contract, not an included identity
+provider. Do not implement it by trusting a raw request header. The deployment
+must authenticate the caller and inject the verified principal into the WSGI
+environment before the SCC application is called.
 
 ## Project Director routes
 
@@ -67,7 +107,7 @@ The dispatch route calls SCCService. With the default deny-by-default authorizer
 - `Cache-Control: no-store` on responses.
 - No token persistence in the SQLite database.
 
-This is a first internal service boundary, not a public internet deployment. It has one shared service token, no user sessions, no RBAC/tenant model, no rate limiting, no TLS implementation, and no secret rotation mechanism. Deploy only behind a trusted network/TLS reverse proxy with secrets injected at runtime. Do not expose it directly to the public internet.
+This is a first internal service boundary, not a public internet deployment. The API still has one shared service token and delegates end-user identity to an external trusted resolver; SCC does not yet provide an identity provider, RBAC/tenant policy, rate limiting, TLS termination, or secret rotation. Deploy only behind a trusted network/TLS reverse proxy with secrets injected at runtime. Do not expose it directly to the public internet.
 
 ## WSGI integration
 
