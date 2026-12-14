@@ -56,7 +56,7 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         self.memory.add_memory(
             project_id=self.project.project_id,
             category="FACT",
-            content="El sistema utiliza SQLite local.",
+            content="Dato: El sistema utiliza SQLite local.",
             source_type="DOCUMENT",
             source_ref=source_a.source_ref,
             source_digest=source_a.content_digest,
@@ -65,7 +65,7 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
             project_id=self.project.project_id,
             source_id=source_b.source_id,
             category="FACT",
-            content="El sistema no utiliza SQLite local.",
+            content="Dato: El sistema no utiliza SQLite local.",
         )
 
         first = self.stager.stage_project(project_id=self.project.project_id)
