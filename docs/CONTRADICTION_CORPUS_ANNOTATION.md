@@ -136,3 +136,36 @@ does not verify that source references resolve to authentic documents; that
 remains a source-ingestion and review responsibility. The exported JSON can be
 written by the calling application and evaluated with
 `--require-human-review`.
+
+
+## Detector-to-review staging
+
+`scc_core.project_memory_contradiction_staging.ProjectMemoryContradictionStager`
+connects the read-only detector to the persistent human review queue. It loads
+only current project memories and `PROPOSED` candidates, runs the existing
+detector, resolves each finding to the exact stored statement and its registered
+source reference, then creates a `PENDING_REVIEW` case. Candidate references
+include the candidate ID and, when available, the first
+`document_text_chars` evidence range. Memory references use the registered
+source link when present and otherwise retain the memory item's recorded
+`source_ref`.
+
+Example:
+
+```python
+from scc_core.project_memory_contradiction_staging import (
+    ProjectMemoryContradictionStager,
+)
+
+stager = ProjectMemoryContradictionStager("data/scc.sqlite3")
+result = stager.stage_project(project_id="project-id")
+print(result.findings_count, result.staged_count, result.existing_count)
+```
+
+Staging is read-only with respect to source memory and candidate lifecycle. It
+does not accept/reject candidates, edit memories, infer labels, or run an LLM.
+Repeated sequential runs skip exact previously staged pairs. This check is
+currently performed by reading the queue before inserting; concurrent staging
+workers are not protected by a database-level unique finding key and should not
+run simultaneously for the same project. Source references are preserved
+metadata, not proof that an external document remains available or authentic.
