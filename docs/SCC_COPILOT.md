@@ -81,3 +81,27 @@ publish plans, change tasks, authorize execution, or dispatch runtime work.
 The Project Director store is opened against the same SQLite database used by
 the SCC core store. For in-memory or nonstandard stores, callers may inject an
 explicit `director_store`; otherwise those tools are not exposed.
+
+## Persistent session memory
+
+Module: `scc_core.copilot_memory`.
+
+- `CopilotMemoryStore` persists sessions and user/assistant messages in the
+  same SCC SQLite database.
+- Every session is owned by a `principal_id` supplied by trusted middleware;
+  every read and write checks that owner.
+- Sessions may be associated with an existing SCC project.
+- Messages are append-only and limited to the user/assistant roles. System
+  instructions and tool-call protocol messages are never persisted.
+- History retrieval is capped at 20 messages; session listing is paginated.
+- Message appends support per-session idempotency keys.
+- Sessions can be archived; archived sessions reject further messages.
+- `SCCCopilotSessionService` loads prior history, persists the user turn,
+  invokes Copilot, and persists the assistant response.
+
+This is a persistence primitive, not an authentication system. The principal
+must be established by a trusted caller. The database currently stores message
+content as plaintext; filesystem/database access controls and a formal
+retention/deletion policy remain deployment requirements. A failed model call
+may leave the user's message persisted without an assistant response; a later
+turn can continue from that history.
