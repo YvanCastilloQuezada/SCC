@@ -327,6 +327,21 @@ class ProjectDirectorStore:
             raise NotFoundError(f"Plan revision not found: {plan_id}")
         return self._plan(row)
 
+    def list_plan_revisions(self, objective_id: str, *, limit: int = 100,
+                            offset: int = 0) -> list[PlanRevision]:
+        self._validate_page(limit, offset)
+        with closing(self._connect()) as conn:
+            if conn.execute(
+                "SELECT 1 FROM objectives WHERE objective_id=?", (objective_id,)
+            ).fetchone() is None:
+                raise NotFoundError(f"Objective not found: {objective_id}")
+            rows = conn.execute(
+                """SELECT * FROM plan_revisions WHERE objective_id=?
+                   ORDER BY revision DESC LIMIT ? OFFSET ?""",
+                (objective_id, limit, offset),
+            ).fetchall()
+        return [self._plan(row) for row in rows]
+
     def get_plan_tasks(self, plan_id: str) -> tuple[PlannedTask, ...]:
         with closing(self._connect()) as conn:
             plan = conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=?",
