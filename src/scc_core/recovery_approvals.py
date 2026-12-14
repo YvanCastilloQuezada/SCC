@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import closing\nfrom dataclasses import dataclass
+from contextlib import closing
+from dataclasses import dataclass
 from typing import Iterable
 
 from .errors import AuthorizationError, ConflictError, NotFoundError, ValidationError
