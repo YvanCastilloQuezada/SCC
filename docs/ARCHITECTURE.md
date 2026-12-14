@@ -1,101 +1,39 @@
-# SCC — Architecture
+# SCC — Architecture Overview
 
-## 1. Principio arquitectónico
+Este documento es una vista resumida. La especificación normativa está en [SCC_MASTER_ARCHITECTURE.md](SCC_MASTER_ARCHITECTURE.md), el contrato de runtime en [SCC_RUNTIME_ADAPTER_CONTRACT.md](SCC_RUNTIME_ADAPTER_CONTRACT.md) y el modelo lógico en [SCC_DOMAIN_DATA_MODEL.md](SCC_DOMAIN_DATA_MODEL.md).
 
-SCC es el sistema de autoridad. Los runtimes, modelos y agentes
-externos son proveedores de capacidades.
+## Autoridad
 
-## 2. Componentes
+SCC es la autoridad sobre proyectos, objetivos, tareas, planes, estados, permisos, memoria, decisiones y evidencias. Los proveedores externos ejecutan capacidades delegadas; no redefinen el estado canónico.
 
-### SCC Director
-Interpreta objetivos, crea planes, delega, supervisa y replanifica.
+## Capas
 
-### Execution Runtime
-Administra sesiones, ejecución de agentes, herramientas,
-persistencia y recuperación.
+1. SCC Copilot e interfaces: ChatGPT, UI, CLI, API y MCP.
+2. SCC Core: Director, Project Intelligence, Planning Engine, Agent Factory, Memory & Knowledge, Governance, Model Gateway y Evidence Engine.
+3. SCC Runtime Adapter: contrato estable, traducción, correlación, idempotencia, eventos y recuperación.
+4. Execution Providers: Cayu como runtime seleccionado para la primera integración controlada; modelos y herramientas mediante adaptadores.
+5. Persistent Data: estado canónico y evidencia propiedad de SCC.
 
-### Agent Factory
-Define, configura, versiona y administra agentes especializados.
+## Flujo
 
-### Model Gateway
-Abstrae modelos locales y remotos. Enruta solicitudes según
-capacidad, latencia, coste y recursos disponibles.
+Cliente → API/MCP SCC → Director → contexto y plan → gobernanza → Agent Factory → Runtime Adapter → proveedor de ejecución → verificación SCC → actualización transaccional → resultado.
 
-### Memory & Knowledge
-Administra memoria de sesión, proyecto, decisiones y conocimiento.
+## Responsabilidades no delegables
 
-### Planning Engine
-Mantiene proyectos, objetivos, tareas, dependencias y workflows.
+SCC conserva la identidad de proyectos, decisiones aprobadas, permisos, criterios de aceptación, estado oficial y recibos de evidencia. Un SUCCEEDED del runtime no significa DONE de la tarea SCC.
 
-### Code Factory
-Inventaría, analiza, genera, modifica, refactoriza y repara código.
+## Persistencia
 
-### Git Factory
-Controla ramas, diffs, commits, revisiones y recuperación.
+SQLite es la dirección inicial, con migraciones, transacciones, backup y recuperación probada. PostgreSQL se considerará cuando exista necesidad demostrable. El índice semántico es derivado y nunca la fuente de verdad.
 
-### Browser Agent
-Automatización web mediante Playwright MCP u otro adaptador.
+## Runtime
 
-### Desktop Agent
-Automatización de escritorio mediante adaptadores controlados.
+Cayu 0.27.0 fue seleccionado para la primera integración controlada detrás del adaptador. La calificación local focalizada no equivale a certificación de producción ni a integración SCC terminada.
 
-### Evidence Engine
-Registra eventos, resultados, hashes, verificaciones y recibos.
+## Seguridad
 
-### Security & Governance
-Gestiona identidad, autorización, aprobaciones, aislamiento y secretos.
+Mínimo privilegio, autorización antes del dispatch, aprobación explícita para operaciones sensibles y aislamiento verificable para código no confiable. No se presume que Docker por sí solo constituye sandbox seguro.
 
-### Integration Layer
-Expone API y MCP, además de conectores externos.
+## Evolución
 
-## 3. Flujo lógico
-
-Usuario
-  -> SCC API/MCP
-  -> SCC Director
-  -> Planning Engine
-  -> Agent Factory
-  -> Execution Runtime
-  -> Herramientas / Model Gateway
-  -> Evidence Engine
-  -> Memory & Knowledge
-
-## 4. Fuente de verdad
-
-SCC conserva la autoridad sobre:
-- Identificadores de proyectos.
-- Objetivos y tareas.
-- Estados de ejecución.
-- Permisos y aprobaciones.
-- Memoria y decisiones.
-- Evidencias y auditoría.
-
-Un runtime externo no puede redefinir estos elementos.
-
-## 5. Integraciones
-
-Cada proveedor debe implementarse mediante un adaptador.
-Los contratos deben evitar dependencias directas del núcleo
-respecto de APIs particulares.
-
-## 6. Persistencia
-
-La persistencia inicial puede utilizar SQLite.
-PostgreSQL se evaluará cuando exista una necesidad demostrable
-de concurrencia, operación distribuida o escala.
-
-## 7. Runtime
-
-Cayu es candidato de evaluación, no una dependencia aprobada.
-LangGraph es alternativa para comparar en F0.
-No se integrarán ambos runtimes en paralelo sin justificación.
-
-## 8. Seguridad
-
-La ejecución de código no confiable requiere aislamiento real:
-filesystem, procesos, CPU, RAM, tiempo, red y secretos.
-
-## 9. Evolución
-
-La arquitectura se implementará incrementalmente.
-No se crearán módulos vacíos que aparenten capacidades existentes.
+Implementar vertical slices verificables. No crear carpetas o módulos vacíos que aparenten capacidades existentes.
