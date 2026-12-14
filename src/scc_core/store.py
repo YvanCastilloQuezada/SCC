@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +96,7 @@ class SQLiteStore:
         return conn
 
     def _initialize(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS schema_meta (
                     key TEXT PRIMARY KEY,
@@ -203,6 +204,27 @@ class SQLiteStore:
                                {"project_id": project_id, "title": task.title})
             conn.commit()
         return task
+
+    def get_project(self, project_id: str) -> Project:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM projects WHERE project_id=?", (project_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Project not found: {project_id}")
+        return Project(row["project_id"], row["name"], row["description"],
+                       row["status"], row["created_at"])
+
+    def get_task(self, task_id: str) -> Task:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+        return Task(row["task_id"], row["project_id"], row["title"],
+                    row["description"], TaskStatus(row["status"]),
+                    row["priority"], row["created_at"])
 
     def create_operation(self, request: OperationRequest) -> tuple[Operation, bool]:
         if not request.idempotency_key.strip():
