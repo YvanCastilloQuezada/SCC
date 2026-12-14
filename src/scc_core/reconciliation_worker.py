@@ -6,6 +6,7 @@ It accepts a caller-selected finite set of intent IDs and never dispatches work.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import islice
 from typing import Iterable
 
 from .errors import SCCError, ValidationError
@@ -54,7 +55,11 @@ class CayuReconciliationWorker:
     def run_batch(self, intent_ids: Iterable[str]) -> ReconciliationBatchResult:
         if isinstance(intent_ids, (str, bytes)):
             raise ValidationError("intent_ids must be a finite iterable, not a string")
-        ids = tuple(intent_ids)
+        try:
+            iterator = iter(intent_ids)
+        except TypeError as exc:
+            raise ValidationError("intent_ids must be iterable") from exc
+        ids = tuple(islice(iterator, self.max_batch_size + 1))
         if len(ids) > self.max_batch_size:
             raise ValidationError("Batch exceeds configured max_batch_size")
         if any(not isinstance(item, str) or not item.strip() for item in ids):
