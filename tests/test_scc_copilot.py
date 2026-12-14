@@ -276,7 +276,9 @@ class SCCCopilotTests(unittest.TestCase):
             ),)),
             ModelTurn(content="La consulta global no está disponible."),
         )
-        copilot = SCCCopilot(service=self.service, model=model)
+        copilot = SCCCopilot(
+            service=self.service, model=model, director_store=Mock()
+        )
         response = copilot.respond("Lista proyectos", project_id="project-a")
         exposed = {tool["name"] for tool in model.calls[0][1]}
         self.assertEqual(
