@@ -52,8 +52,9 @@ they must never call Cayu directly.
 ## Next integration steps
 
 1. Configure a real endpoint/model and validate live inference in the deployment environment.
-2. Wire a production trusted identity provider into the principal resolver and validate session isolation.
-3. Validate the Copilot HTTP session routes against a live model endpoint.
+2. Add human identity, membership, roles, and per-project authorization only
+   after the construction-stage project isolation and governance model are stable.
+3. Validate project-scoped Copilot HTTP sessions against a live model endpoint.
 4. Add proposal → authorization → approval → execution flows using SCC governance.
 5. Extend memory with provenance and project-scoped authorization after the project access policy exists.
 
@@ -71,16 +72,22 @@ integration dependencies:
 Routes are documented in `docs/SCC_HTTP_API.md`. The API requires its existing
 service bearer token as well as a principal from the resolver. It rejects
 client-supplied `principal_id` fields and checks session ownership before
-invoking the model. Project IDs are not accepted when creating Copilot sessions
-until project-level authorization is available.
+invoking the model. Copilot sessions may now be bound to an existing SCC project with
+`project_id`. This is project-data isolation for the construction stage,
+not human authorization or an ACL. A session's project binding is persisted
+and cannot be changed by a turn request. Session listing can be filtered by
+`project_id`. A project-bound Copilot exposes only task, operation, and
+objective reads pinned to that project; global project listing and
+objective-ID/plan-ID cross-project lookups are not exposed in that scope.
+Sessions without a project remain supported for backward compatibility.
 
 The resolver is only an integration seam. The shared `AuthenticatedPrincipal`
 type is a verified-claims contract, not a credential verifier or identity
-provider. The HTTP layer rejects untyped strings and requires
-`copilot:use`. A production identity provider, credential/session lifecycle,
-revocation, permission issuance, and tenant/project authorization are not
-implemented by this change. Never populate the principal from an untrusted
-HTTP header or request body.
+provider. The current HTTP implementation still requires this integration
+seam and `copilot:use`; construction-stage project isolation does not remove
+that transport boundary. Human user management, credentials, key lifecycle,
+membership, roles, and project ACLs are deferred. Never populate a principal
+from an untrusted HTTP header or request body.
 
 ## Additional Copilot hardening
 
@@ -124,7 +131,11 @@ Module: `scc_core.copilot_memory`.
   same SCC SQLite database.
 - Every session is owned by a `principal_id` supplied by trusted middleware;
   every read and write checks that owner.
-- Sessions may be associated with an existing SCC project.
+- Sessions may be associated with an existing SCC project; the project ID is
+  validated against the canonical projects table.
+- Project-bound turns receive the persisted project ID, not a client-supplied
+  per-turn value. The Copilot tool surface is reduced to project-scoped reads;
+  attempts to pass another project ID are rejected.
 - Messages are append-only and limited to the user/assistant roles. System
   instructions and tool-call protocol messages are never persisted.
 - History retrieval is capped at 20 messages; session listing is paginated.
