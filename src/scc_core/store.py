@@ -306,6 +306,18 @@ class SQLiteStore:
             conn.commit()
             return self._operation(updated)
 
+    def get_operation_by_idempotency_key(
+        self, project_id: str, idempotency_key: str
+    ) -> Operation:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM operations WHERE project_id=? AND idempotency_key=?",
+                (project_id, idempotency_key),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError("Operation not found for idempotency key")
+        return self._operation(row)
+
     def get_operation(self, operation_id: str) -> Operation:
         with self._connect() as conn:
             row = conn.execute(
