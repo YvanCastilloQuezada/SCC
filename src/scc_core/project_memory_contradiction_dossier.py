@@ -32,7 +32,7 @@ _REQUIRED_TABLES = frozenset({
 
 @dataclass(frozen=True, slots=True)
 class ContradictionDossier:
-    """Immutable result for one contradiction case."""
+    """Frozen result container for one contradiction case."""
 
     project_id: str
     case_id: str
@@ -66,10 +66,6 @@ class ProjectMemoryContradictionDossier:
     @staticmethod
     def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row is not None else None
-
-    @staticmethod
-    def _status(value: str) -> dict[str, str]:
-        return {"status": value}
 
     def get_dossier(self, *, project_id: str, case_id: str) -> ContradictionDossier:
         if not isinstance(project_id, str) or not project_id.strip():
@@ -315,6 +311,7 @@ class ProjectMemoryContradictionDossier:
                         lineage["source_id"] == evidence["source_id"]
                         and lineage["source_digest"] == evidence["content_digest"]
                         and memory is not None
+                        and acceptance_event is not None
                     )
                     side_data["acceptance_status"] = (
                         "RESOLVED" if acceptance_matches else "MISSING"
@@ -341,6 +338,11 @@ class ProjectMemoryContradictionDossier:
                 and all(
                     item["evidence_status"] == "RESOLVED"
                     and item["source_revision_status"] == "RESOLVED"
+                    and item["candidate_status"] == "RESOLVED"
+                    and (
+                        item["ingestion_status"] == "RESOLVED"
+                        or item["acceptance_status"] == "RESOLVED"
+                    )
                     for item in sides
                 )
                 and review_status in {"PENDING_REVIEW", "REVIEWED"}
