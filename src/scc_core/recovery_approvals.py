@@ -50,6 +50,12 @@ class RecoveryApprovalStore:
                     approved_at TEXT NOT NULL,
                     expires_at TEXT NOT NULL
                 );
+                CREATE TRIGGER IF NOT EXISTS recovery_approvals_no_update
+                    BEFORE UPDATE ON recovery_approvals
+                    BEGIN SELECT RAISE(ABORT, 'recovery approvals are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS recovery_approvals_no_delete
+                    BEFORE DELETE ON recovery_approvals
+                    BEGIN SELECT RAISE(ABORT, 'recovery approvals are immutable'); END;
                 CREATE TABLE IF NOT EXISTS recovery_approval_state (
                     approval_id TEXT PRIMARY KEY REFERENCES recovery_approvals(approval_id),
                     state TEXT NOT NULL CHECK(state IN ('ACTIVE','CONSUMED','REVOKED')),
