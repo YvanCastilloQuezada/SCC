@@ -56,7 +56,13 @@ class SCCCoreTests(unittest.TestCase):
             operation_id=new_id("op"), idempotency_key=key,
             project_id=self.project.project_id, task_id=self.task.task_id,
             actor_id="test-actor", action="run_tests", payload=payload,
-            payload_digest=self.store.digest_payload(payload), created_at="",
+            payload_digest=self.store.digest_payload({
+                "project_id": self.project.project_id,
+                "task_id": self.task.task_id,
+                "actor_id": "test-actor",
+                "action": "run_tests",
+                "payload": payload,
+            }), created_at="",
         )
 
     def test_project_and_task_persist_after_new_store_instance(self):
@@ -98,6 +104,8 @@ class SCCCoreTests(unittest.TestCase):
                 idempotency_key="dispatch-1",
             )
         self.assertEqual(runtime.calls, 0)
+        denied = self.store.get_events("project", self.project.project_id)
+        self.assertEqual(denied[-1]["event_type"], "security.authorization_denied")
 
     def test_authorized_dispatch_records_runtime_correlation(self):
         runtime = FakeRuntime()
