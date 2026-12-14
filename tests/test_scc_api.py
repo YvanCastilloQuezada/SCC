@@ -247,9 +247,9 @@ class SCCAPITests(unittest.TestCase):
     def test_authenticated_principal_rejects_invalid_claims(self):
         with self.assertRaises(ValidationError):
             AuthenticatedPrincipal("user-a", {"copilot:use"}, "test-issuer")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValidationError):
             AuthenticatedPrincipal("user-a", frozenset({"bad\\npermission"}), "test-issuer")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValidationError):
             AuthenticatedPrincipal(" " * 2, frozenset(), "test-issuer")
 
     def test_copilot_http_rejects_client_supplied_identity_fields(self):
@@ -262,7 +262,7 @@ class SCCAPITests(unittest.TestCase):
         )
         self.app = create_app(
             self.service, "unit-test-token", copilot_sessions=sessions,
-            principal_resolver=lambda environ: environ.get("scc.authenticated_principal"),
+            principal_resolver=trusted_test_resolver,
         )
         result, body = self.request(
             "POST", "/v1/copilot/sessions",
