@@ -15,6 +15,7 @@ from .copilot_memory import CopilotMemoryStore, SCCCopilotSessionService
 from .identity import AuthenticatedPrincipal
 from .project_director import ProjectDirectorStore
 from .project_memory import ProjectMemoryStore
+from .model_gateway_config import ModelGatewayConfig
 from .service import SCCService
 
 
@@ -69,4 +70,35 @@ def create_copilot_http_app(
         bearer_token,
         copilot_sessions=sessions,
         principal_resolver=principal_resolver,
+    )
+
+
+
+def create_copilot_http_app_from_env(
+    service: SCCService,
+    bearer_token: str,
+    *,
+    principal_resolver: Callable[[dict[str, Any]], AuthenticatedPrincipal | None],
+    memory: CopilotMemoryStore | None = None,
+    director_store: ProjectDirectorStore | None = None,
+    project_memory_store: ProjectMemoryStore | None = None,
+    verify_model: bool = True,
+):
+    """Build the real-model Copilot app from SCC_MODEL_* environment variables.
+
+    When verify_model is true (the default), startup fails closed unless the
+    provider responds to GET /models and advertises the exact configured model.
+    """
+    config = ModelGatewayConfig.from_env()
+    model = config.build_model()
+    if verify_model:
+        model.check_model_available()
+    return create_copilot_http_app(
+        service,
+        bearer_token,
+        model=model,
+        principal_resolver=principal_resolver,
+        memory=memory,
+        director_store=director_store,
+        project_memory_store=project_memory_store,
     )
