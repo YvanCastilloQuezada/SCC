@@ -188,8 +188,10 @@ class SCCCopilot:
     def _run_tool(self, call: CopilotToolCall) -> dict[str, Any]:
         if not isinstance(call, CopilotToolCall):
             raise ValidationError("model returned an invalid tool call")
-        if not call.call_id or len(call.call_id) > 128:
+        if not isinstance(call.call_id, str) or not call.call_id or len(call.call_id) > 128:
             raise ValidationError("tool call ID is invalid")
+        if not isinstance(call.name, str) or not call.name:
+            raise ValidationError("tool name is invalid")
         tool = self._tools.get(call.name)
         if tool is None:
             return {"call_id": call.call_id, "name": call.name, "error": "tool_not_allowed"}
