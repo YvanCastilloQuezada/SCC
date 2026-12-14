@@ -15,15 +15,18 @@ candidate acceptance, or automated decisions.
 
 ## Provenance fields
 
-- `source_ref`: non-secret reference to the source document and location.
-  Do not put credentials, personal data, or confidential source text here.
+- `left_source_ref`, `right_source_ref`: separate non-secret references to the exact
+  source document and location for each statement. Do not put credentials, personal
+  data, or confidential source text here.
+- `source_ref`: optional legacy/general pair reference; it does not replace either
+  per-statement reference for strict human-reviewed admission.
 - `reviewer`: human reviewer identifier or role.
 - `reviewed_at`: review timestamp in ISO 8601 format.
 - `annotation_rationale`: concise explanation of the label and scope.
 
 The evaluator preserves these optional fields in each case result. For a corpus
-to be considered human-reviewed, every case must include all four provenance
-fields. The evaluator currently validates their type and non-empty value when
+to be considered human-reviewed, every case must include both statement references plus the reviewer, timestamp,
+and rationale. The evaluator currently validates their type and non-empty value when
 provided; corpus governance must enforce completeness before publishing a
 reviewed corpus.
 
@@ -59,7 +62,8 @@ Gold labels are independent human judgments.
   "left_category": "FACT",
   "right_category": "FACT",
   "expected": "ABSTAIN",
-  "source_ref": "document-ref#section-or-page",
+  "left_source_ref": "document-a#section-or-page",
+  "right_source_ref": "document-b#section-or-page",
   "reviewer": "reviewer-role",
   "reviewed_at": "2026-12-14T10:00:00Z",
   "annotation_rationale": "Reason for the human label."
@@ -77,8 +81,8 @@ PYTHONPATH=src python -m scc_core.project_memory_contradiction_evaluation \
   path/to/corpus.json --require-human-review
 ```
 
-The strict check requires every case to contain non-empty `source_ref`,
-`reviewer`, `reviewed_at`, and `annotation_rationale`; the review timestamp
+The strict check requires every case to contain non-empty `left_source_ref`,
+`right_source_ref`, `reviewer`, `reviewed_at`, and `annotation_rationale`; the review timestamp
 must parse as ISO 8601. This is a metadata-completeness check only. It does not
 authenticate the reviewer, verify the cited source, or establish label truth.
 
