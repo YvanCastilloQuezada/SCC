@@ -8,12 +8,14 @@ from scc_core.recovery_service import (
     AuthenticatedPrincipal,
     RecoveryGovernanceService,
 )
+from scc_core.recovery_approvals import RecoveryApprovalStore
+from scc_core.recovery_orchestrator import RecoveryOrchestrator
 
 
 class RecoveryGovernanceServiceTests(unittest.TestCase):
     def setUp(self):
-        self.orchestrator = Mock()
-        self.approvals = Mock()
+        self.orchestrator = Mock(spec=RecoveryOrchestrator)
+        self.approvals = Mock(spec=RecoveryApprovalStore)
         self.worker = Mock()
         self.worker.max_batch_size = 10
         self.worker.run_batch = Mock()
