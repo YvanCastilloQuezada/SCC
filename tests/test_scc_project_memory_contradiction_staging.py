@@ -280,16 +280,18 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
             item for item in evidence
             if item.source_id == accepted_source.source.source_id
         )
-        lineage = ProjectMemoryContradictionLineageStore(
-            self.database
-        ).record_memory_acceptance_lineage(
-            project_id=self.project.project_id,
-            evidence_id=memory_evidence.evidence_id,
-            memory_id=accepted_memory.memory_id,
-        )[0]
-        self.assertEqual(lineage.candidate_id, accepted_candidate.candidate_id)
-        self.assertEqual(lineage.memory_id, accepted_memory.memory_id)
-        self.assertEqual(lineage.source_digest, accepted_source.content_digest)
+        with sqlite3.connect(self.database) as conn:
+            lineage = conn.execute(
+                """SELECT candidate_id,memory_id,source_digest
+                   FROM project_contradiction_memory_acceptance_lineage
+                   WHERE project_id=? AND evidence_id=?""",
+                (self.project.project_id, memory_evidence.evidence_id),
+            ).fetchone()
+        self.assertEqual(
+            lineage,
+            (accepted_candidate.candidate_id, accepted_memory.memory_id,
+             accepted_source.content_digest),
+        )
 
     def test_project_scope_does_not_mix_other_project_records(self):
         source = self.register("project-a.md")
