@@ -245,6 +245,52 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         self.assertEqual(lineage[0].extractor_version, "rule-extractor-v1")
         self.assertEqual(lineage[0].rule_id, "fact-explicit-v1")
 
+    def test_staging_links_accepted_memory_to_its_original_candidate(self):
+        ingestion = ProjectMemoryIngestionService(self.sources, self.candidates)
+        accepted_source = ingestion.ingest_text_document(
+            project_id=self.project.project_id,
+            source_ref="docs/accepted-claim.md", title="Accepted claim",
+            content="El sistema utiliza SQLite local.",
+            media_type="text/markdown",
+        )
+        accepted_candidate = accepted_source.candidates[0]
+        accepted_memory = self.candidates.accept(
+            project_id=self.project.project_id,
+            candidate_id=accepted_candidate.candidate_id,
+            review_note="Human verified.",
+        )
+        contrary_source = self.register("docs/contrary-claim.md")
+        self.candidates.propose(
+            project_id=self.project.project_id,
+            source_id=contrary_source.source_id,
+            category="FACT",
+            content="El sistema no utiliza SQLite local.",
+        )
+
+        staged = self.stager.stage_project(project_id=self.project.project_id)
+        self.assertEqual(staged.findings_count, 1)
+        self.assertEqual(staged.staged_count, 1)
+        case_id = staged.case_ids[0]
+        evidence = ProjectMemoryContradictionEvidenceStore(
+            self.database
+        ).list_case_evidence(
+            project_id=self.project.project_id, case_id=case_id,
+        )
+        memory_evidence = next(
+            item for item in evidence
+            if item.source_id == accepted_source.source.source_id
+        )
+        lineage = ProjectMemoryContradictionLineageStore(
+            self.database
+        ).record_memory_acceptance_lineage(
+            project_id=self.project.project_id,
+            evidence_id=memory_evidence.evidence_id,
+            memory_id=accepted_memory.memory_id,
+        )[0]
+        self.assertEqual(lineage.candidate_id, accepted_candidate.candidate_id)
+        self.assertEqual(lineage.memory_id, accepted_memory.memory_id)
+        self.assertEqual(lineage.source_digest, accepted_source.content_digest)
+
     def test_project_scope_does_not_mix_other_project_records(self):
         source = self.register("project-a.md")
         self.memory.add_memory(
