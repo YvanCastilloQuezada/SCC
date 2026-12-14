@@ -1,11 +1,15 @@
-"""Provider-neutral runtime port and explicit Cayu adapter boundary."""
+"""Provider-neutral runtime port and verified Cayu 0.27 HTTP boundary."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Protocol
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 
-from .errors import RuntimeUnavailableError
+from .errors import RuntimeUnavailableError, ValidationError
 from .models import OperationRequest
 
 
@@ -26,20 +30,139 @@ class RuntimeAdapter(Protocol):
 
 
 class CayuTransport(Protocol):
-    """Transport port to be implemented against a verified Cayu API/client."""
+    """Transport port to the verified Cayu task control-plane API."""
 
     def submit_task(self, payload: dict[str, Any]) -> dict[str, Any]: ...
 
     def inspect_task(self, runtime_execution_id: str) -> dict[str, Any]: ...
 
 
-class CayuRuntimeAdapter:
-    """Cayu adapter shell.
+class CayuHTTPTransport:
+    """HTTP transport for Cayu's declared-task API.
 
-    Deliberately requires an injected transport. The concrete Cayu 0.27.0
-    transport must be implemented only after pinning and testing the exact
-    upstream API surface. This prevents guessed endpoint/method integration.
+    Cayu 0.27.0 contract:
+      POST {api_prefix}/tasks
+        {"operation_id": "...", "type": "...", "input": {...}}
+        -> {"task_id": "..."}
+      GET {api_prefix}/tasks/{task_id}
+        -> task detail with id/status.
+
+    The Cayu application must register the configured task type and start its
+    worker. The bearer token must be a full-access operator token. The token is
+    held only in memory and is never included in exception messages.
     """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        bearer_token: str,
+        task_type: str,
+        api_prefix: str = "/api",
+        timeout_seconds: float = 15.0,
+        max_response_bytes: int = 1_048_576,
+    ) -> None:
+        if not base_url.startswith(("http://", "https://")):
+            raise ValidationError("Cayu base_url must use http or https")
+        if not bearer_token.strip():
+            raise ValidationError("Cayu bearer token cannot be empty")
+        if not task_type.strip():
+            raise ValidationError("Cayu task_type cannot be empty")
+        if not api_prefix.startswith("/") or api_prefix.endswith("/"):
+            raise ValidationError("api_prefix must start with '/' and omit trailing '/'")
+        if timeout_seconds <= 0 or max_response_bytes < 1:
+            raise ValidationError("Cayu HTTP limits must be positive")
+        self._base_url = base_url.rstrip("/")
+        self._token = bearer_token
+        self._task_type = task_type
+        self._api_prefix = api_prefix
+        self._timeout = timeout_seconds
+        self._max_response_bytes = max_response_bytes
+
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        encoded = None if body is None else json.dumps(
+            body, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        request = Request(
+            f"{self._base_url}{self._api_prefix}{path}",
+            data=encoded,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Accept": "application/json",
+                **({"Content-Type": "application/json"} if encoded is not None else {}),
+            },
+        )
+        try:
+            with urlopen(request, timeout=self._timeout) as response:
+                raw = response.read(self._max_response_bytes + 1)
+        except HTTPError as exc:
+            # Do not echo response bodies: they can contain user input or secrets.
+            raise RuntimeUnavailableError(
+                f"Cayu API returned HTTP {exc.code} for {method} {path}"
+            ) from None
+        except (URLError, TimeoutError, OSError) as exc:
+            raise RuntimeUnavailableError(
+                f"Cayu API transport failed for {method} {path}: {type(exc).__name__}"
+            ) from None
+        if len(raw) > self._max_response_bytes:
+            raise RuntimeUnavailableError("Cayu API response exceeded configured byte limit")
+        try:
+            decoded = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise RuntimeUnavailableError("Cayu API returned invalid JSON") from None
+        if not isinstance(decoded, dict):
+            raise RuntimeUnavailableError("Cayu API response must be a JSON object")
+        return decoded
+
+    def submit_task(self, payload: dict[str, Any]) -> dict[str, Any]:
+        operation_id = payload.get("operation_id")
+        if not isinstance(operation_id, str) or not operation_id:
+            raise ValidationError("Cayu task submission requires operation_id")
+        task_input = {
+            "scc": {
+                "operation_id": operation_id,
+                "project_id": payload.get("project_id"),
+                "task_id": payload.get("task_id"),
+                "actor_id": payload.get("actor_id"),
+                "action": payload.get("action"),
+                "payload_digest": payload.get("payload_digest"),
+            },
+            "request": payload.get("payload"),
+        }
+        created = self._request("POST", "/tasks", {
+            "operation_id": operation_id,
+            "type": self._task_type,
+            "input": task_input,
+        })
+        task_id = created.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise RuntimeUnavailableError("Cayu task creation response omitted task_id")
+        observed = self.inspect_task(task_id)
+        status = observed.get("status")
+        if not isinstance(status, str) or not status:
+            raise RuntimeUnavailableError("Cayu task detail omitted status")
+        return {"runtime_execution_id": task_id, "status": status}
+
+    def inspect_task(self, runtime_execution_id: str) -> dict[str, Any]:
+        if not runtime_execution_id.strip():
+            raise ValidationError("runtime_execution_id cannot be empty")
+        return self._request("GET", f"/tasks/{quote(runtime_execution_id, safe='')}")
+
+
+class CayuRuntimeAdapter:
+    """Maps Cayu durable task records into SCC's provider-neutral operation model."""
+
+    _STATUS_MAP = {
+        "pending": "QUEUED",
+        "waiting_dependencies": "QUEUED",
+        "waiting_group": "QUEUED",
+        "claimed": "RUNNING",
+        "running": "RUNNING",
+        "completed": "SUCCEEDED",
+        "failed": "FAILED",
+        "cancelled": "CANCELLED",
+    }
 
     def __init__(self, transport: CayuTransport | None = None) -> None:
         self._transport = transport
@@ -65,18 +188,22 @@ class CayuRuntimeAdapter:
             "payload": request.payload,
             "payload_digest": request.payload_digest,
         })
-        execution_id = result.get("runtime_execution_id")
+        execution_id = result.get("runtime_execution_id") or result.get("task_id")
         status = result.get("status")
         if not isinstance(execution_id, str) or not execution_id:
-            raise RuntimeUnavailableError("Cayu response omitted runtime_execution_id")
+            raise RuntimeUnavailableError("Cayu response omitted task identity")
         if not isinstance(status, str) or not status:
             raise RuntimeUnavailableError("Cayu response omitted status")
-        return RuntimeSubmission("cayu", execution_id, status)
+        normalized = self._STATUS_MAP.get(status, "UNKNOWN")
+        return RuntimeSubmission("cayu", execution_id, normalized)
 
     def inspect(self, runtime_execution_id: str) -> dict[str, Any]:
         if not runtime_execution_id.strip():
-            raise ValueError("runtime_execution_id cannot be empty")
+            raise ValidationError("runtime_execution_id cannot be empty")
         result = self._require_transport().inspect_task(runtime_execution_id)
         if not isinstance(result, dict):
             raise RuntimeUnavailableError("Cayu inspect response must be an object")
+        status = result.get("status")
+        if isinstance(status, str):
+            result = {**result, "scc_status": self._STATUS_MAP.get(status, "UNKNOWN")}
         return result
