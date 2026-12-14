@@ -100,5 +100,29 @@ class OpenAICompatibleModelTests(unittest.TestCase):
                                   max_tokens=True)
 
 
+    def test_model_availability_requires_exact_model_id(self):
+        payload = {"data": [{"id": "other-model"}, {"id": "local-model"}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())) as mocked:
+            self.model.check_model_available()
+        request = mocked.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:8080/v1/models")
+        self.assertEqual(request.get_method(), "GET")
+
+    def test_model_availability_rejects_missing_model(self):
+        payload = {"data": [{"id": "different-model"}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "not available"):
+                self.model.check_model_available()
+
+    def test_model_availability_reports_provider_http_errors(self):
+        from urllib.error import HTTPError
+        error = HTTPError("http://localhost/v1/models", 503, "unavailable", {}, None)
+        with patch("scc_core.model_gateway.urlopen", side_effect=error):
+            with self.assertRaisesRegex(ModelGatewayError, "HTTP 503"):
+                self.model.check_model_available()
+
+
 if __name__ == "__main__":
     unittest.main()
