@@ -19,6 +19,8 @@ from .errors import (
     RuntimeUnavailableError, ValidationError,
 )
 from .models import OperationStatus, TaskStatus
+from .planning import PlannedTask
+from .project_director import ProjectDirectorStore
 from .service import SCCService
 
 _MAX_BODY_BYTES = 1_048_576
@@ -42,6 +44,8 @@ def create_app(service: SCCService, bearer_token: str) -> Callable:
     if not bearer_token or not bearer_token.strip():
         raise ValidationError("SCC API bearer token cannot be empty")
 
+    director = ProjectDirectorStore(service.store.database)
+
     def app(environ: dict[str, Any], start_response: Callable):
         method = environ.get("REQUEST_METHOD", "GET").upper()
         path = environ.get("PATH_INFO", "/")
@@ -53,7 +57,7 @@ def create_app(service: SCCService, bearer_token: str) -> Callable:
         try:
             body = _read_json_body(environ) if method in {"POST", "PUT", "PATCH"} else {}
             query = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=False)
-            result, status = _route(service, method, path, query, body)
+            result, status = _route(service, director, method, path, query, body)
             return _respond(start_response, status, result)
         except NotFoundError as exc:
             return _respond(start_response, "404 Not Found", {"error": str(exc)})
@@ -104,7 +108,7 @@ def _int_query(query: dict[str, list[str]], name: str, default: int) -> int:
     return default if not values else int(values[0])
 
 
-def _route(service: SCCService, method: str, path: str,
+def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
            query: dict[str, list[str]], body: dict[str, Any]):
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
@@ -120,6 +124,64 @@ def _route(service: SCCService, method: str, path: str,
             limit=_int_query(query, "limit", 100),
             offset=_int_query(query, "offset", 0),
         ), "200 OK"
+
+
+    if method == "POST" and path == "/v1/objectives":
+        return director.create_objective(
+            str(body.get("project_id", "")), str(body.get("title", "")),
+            str(body.get("description", "")),
+        ), "201 Created"
+
+    if method == "GET" and path == "/v1/objectives":
+        project_id = query.get("project_id", [None])[0]
+        if not project_id:
+            raise ValidationError("project_id query parameter is required")
+        return director.list_objectives(
+            project_id, limit=_int_query(query, "limit", 100),
+            offset=_int_query(query, "offset", 0),
+        ), "200 OK"
+
+    if method == "GET" and path.startswith("/v1/objectives/") and path.endswith("/plans"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 4:
+            return director.list_plan_revisions(
+                parts[2], limit=_int_query(query, "limit", 100),
+                offset=_int_query(query, "offset", 0),
+            ), "200 OK"
+
+    if method == "POST" and path.startswith("/v1/objectives/") and path.endswith("/plans"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 4:
+            raw_tasks = body.get("tasks")
+            if not isinstance(raw_tasks, list):
+                raise ValidationError("tasks must be a JSON array")
+            planned = []
+            for item in raw_tasks:
+                if not isinstance(item, dict):
+                    raise ValidationError("each task entry must be an object")
+                dependencies = item.get("depends_on", [])
+                if not isinstance(dependencies, list) or not all(
+                    isinstance(value, str) for value in dependencies
+                ):
+                    raise ValidationError("depends_on must be an array of task IDs")
+                planned.append(PlannedTask(
+                    task_id=str(item.get("task_id", "")),
+                    depends_on=tuple(dependencies),
+                    priority=int(item.get("priority", 50)),
+                ))
+            return director.create_plan_revision(parts[2], planned), "201 Created"
+
+    if method == "GET" and path.startswith("/v1/plan-revisions/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[2] == "tasks":
+            return director.get_plan_tasks(parts[1]), "200 OK"
+        if len(parts) == 2:
+            return director.get_plan_revision(parts[1]), "200 OK"
+
+    if method == "POST" and path.startswith("/v1/plan-revisions/") and path.endswith("/publish"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 3:
+            return director.publish_plan_revision(parts[1]), "200 OK"
 
     if method == "POST" and path == "/v1/tasks":
         task = service.create_task(
