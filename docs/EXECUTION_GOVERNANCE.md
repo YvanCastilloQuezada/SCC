@@ -144,11 +144,12 @@ represented by new audit events or constrained transitions, not silent rewrites.
 - Every decision and state transition has durable audit evidence.
 - Existing F1 and Project Director tests remain green.
 
-## Implemented first slice (validation pending)
+## Implemented slices (local validation required)
 
-The first code slice is in `src/scc_core/execution_governance.py`:
+The implementation in `src/scc_core/execution_governance.py` currently includes:
 
-- Separate versioned governance schema; existing core schema version is not changed.
+- Separate versioned governance schema, now at version 2, with an additive migration
+  from version 1; the existing core schema is not rewritten.
 - Authorization decisions scoped to a published plan task and project.
 - Deny-by-default intent creation: only active ALLOW decisions can create intents.
 - Authorization expiry and revocation checks.
@@ -156,14 +157,22 @@ The first code slice is in `src/scc_core/execution_governance.py`:
 - Transactional worker claims with bounded leases and monotonically increasing fencing tokens.
 - Submission-start transition that rechecks lease ownership, fencing token, expiry,
   revocation and deadline immediately before the external-I/O boundary.
-- Unit tests in `tests/test_scc_execution_governance.py`.
+- Durable global and per-project concurrency ceilings configured through
+  `set_capacity_limit`.
+- Enforcement of authorization-level `max_concurrency`.
+- Capacity checks and claim acquisition run in the same `BEGIN IMMEDIATE` transaction.
+  Expired CLAIMED leases do not consume capacity; SUBMISSION_STARTED, SUBMITTED,
+  RECONCILING and UNKNOWN intents conservatively retain capacity until reconciled.
+- Governance events record capacity-limit changes.
+- Tests cover project and authorization ceilings plus two simultaneous workers racing
+  for a single project slot.
 
-**Not implemented yet:** runtime submission, concurrency counters, budgets enforcement,
-reconciliation/UNKNOWN transitions, crash recovery after SUBMISSION_STARTED, API routes,
-approval workflow, and worker process. The new tests are NOT_RUN until the user executes
-the repository validation script. The current claim-recovery test simulates an expired
-lease by changing its timestamp directly in the test database; it is not a production
-recovery workflow.
+**Still not implemented:** task-count semantics/enforcement, token and cost reservations
+or metering, wall-clock enforcement after submission, allowed-action enforcement at the
+runtime boundary, reconciliation/UNKNOWN transitions, crash recovery after
+SUBMISSION_STARTED, API routes, approval workflow, and worker process. The current
+expired-lease test still simulates expiry by changing its timestamp directly in the test
+database; it is not a production recovery workflow.
 
 ## Explicit non-goals
 
