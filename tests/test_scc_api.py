@@ -85,13 +85,14 @@ class SCCAPITests(unittest.TestCase):
         result, operation = self.request("POST", "/v1/operations/dispatch", {
             "project_id": project["project_id"],
             "task_id": task["task_id"],
-            "actor_id": "api-user",
+            "actor_id": "untrusted-body-value",
             "action": "run_tests",
             "payload": {"command": "pytest"},
             "idempotency_key": "api-op-001",
         })
         self.assertEqual(result["status"], "202 Accepted")
         self.assertEqual(operation["status"], "QUEUED")
+        self.assertEqual(operation["actor_id"], "scc-api-service")
 
     def test_dispatch_denied_when_authorizer_denies(self):
         self.service.authorizer = DenyAuthorizer()
@@ -101,7 +102,7 @@ class SCCAPITests(unittest.TestCase):
         })
         result, body = self.request("POST", "/v1/operations/dispatch", {
             "project_id": project["project_id"], "task_id": task["task_id"],
-            "actor_id": "api-user", "action": "execute",
+            "actor_id": "untrusted-body-value", "action": "execute",
             "payload": {}, "idempotency_key": "denied-1",
         })
         self.assertEqual(result["status"], "403 Forbidden")
