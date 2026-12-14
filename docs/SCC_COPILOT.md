@@ -150,3 +150,20 @@ content as plaintext; filesystem/database access controls and a formal
 retention/deletion policy remain deployment requirements. A failed model call
 may leave the user's message persisted without an assistant response; a later
 turn can continue from that history.
+
+## Structured project memory — first implementation
+
+Module: `scc_core.project_memory`.
+
+- `ProjectMemoryStore` stores project-scoped knowledge records in the canonical SCC SQLite database.
+- Supported categories: `DECISION`, `FACT`, `CONSTRAINT`, and `NOTE`.
+- Every record requires a source type and source reference. Optional source digests are validated as lowercase SHA-256.
+- Records are append-only. A newer record may supersede one prior record in the same project; the original remains retrievable by ID.
+- Search is deterministic lexical matching within one explicit project scope. Superseded records are excluded from normal search results.
+- Supported source types: `DOCUMENT`, `CONVERSATION`, `TASK`, `OPERATION`, and `MANUAL`.
+- No embeddings, vector database, automatic extraction, model-generated facts, or Copilot retrieval integration are included in this first implementation.
+
+The module is a storage/retrieval primitive. It does not claim that a stored
+statement is true: callers remain responsible for validating content and
+provenance before recording it. Document bytes are not copied into this table;
+`source_ref` identifies the originating artifact.
