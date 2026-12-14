@@ -226,7 +226,19 @@ class SQLiteStore:
                     row["description"], TaskStatus(row["status"]),
                     row["priority"], row["created_at"])
 
+    @classmethod
+    def digest_operation_request(cls, request: OperationRequest) -> str:
+        return cls.digest_payload({
+            "project_id": request.project_id,
+            "task_id": request.task_id,
+            "actor_id": request.actor_id,
+            "action": request.action,
+            "payload": request.payload,
+        })
+
     def create_operation(self, request: OperationRequest) -> tuple[Operation, bool]:
+        if request.payload_digest != self.digest_operation_request(request):
+            raise ValidationError("Operation payload digest does not match request content")
         if not request.idempotency_key.strip():
             raise ValidationError("idempotency_key cannot be empty")
         if not request.actor_id.strip():
@@ -326,6 +338,15 @@ class SQLiteStore:
         if row is None:
             raise NotFoundError(f"Operation not found: {operation_id}")
         return self._operation(row)
+
+    def record_event(
+        self, aggregate_type: str, aggregate_id: str,
+        event_type: str, payload: dict[str, Any]
+    ) -> None:
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._insert_event(conn, aggregate_type, aggregate_id, event_type, payload)
+            conn.commit()
 
     def get_events(self, aggregate_type: str, aggregate_id: str) -> list[dict[str, Any]]:
         with closing(self._connect()) as conn:
