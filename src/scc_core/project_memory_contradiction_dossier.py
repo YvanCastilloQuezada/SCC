@@ -6,6 +6,7 @@ inconsistent links are exposed as statuses; no lineage is inferred or written.
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,7 @@ class ContradictionDossier:
     case: dict[str, Any]
     sides: tuple[dict[str, Any], ...]
     review_events: tuple[dict[str, Any], ...]
+    timeline: tuple[dict[str, Any], ...]
     review_status: str
     completeness: str
 
@@ -350,12 +352,71 @@ class ProjectMemoryContradictionDossier:
             completeness = "RESOLVED" if required_ok else "PARTIAL"
             conn.commit()
 
+        timeline: list[dict[str, Any]] = []
+        for event in events:
+            timeline.append({
+                "event_type": event["event_type"],
+                "occurred_at": event["occurred_at"],
+                "side": None,
+                "details": {
+                    "expected_label": event["expected_label"],
+                    "reviewer": event["reviewer"],
+                    "annotation_rationale": event["annotation_rationale"],
+                },
+            })
+        for side in sides:
+            side_name = side["side"]
+            candidate = side.get("candidate")
+            if candidate and candidate.get("created_at"):
+                timeline.append({
+                    "event_type": "CANDIDATE_RECORDED",
+                    "occurred_at": candidate["created_at"],
+                    "side": side_name,
+                    "details": {"candidate_id": candidate.get("candidate_id")},
+                })
+            ingestion = side.get("ingestion")
+            if ingestion and ingestion.get("completed_at"):
+                timeline.append({
+                    "event_type": "INGESTION_COMPLETED",
+                    "occurred_at": ingestion["completed_at"],
+                    "side": side_name,
+                    "details": {
+                        "ingestion_id": ingestion.get("ingestion_id"),
+                        "pipeline_version": ingestion.get("pipeline_version"),
+                    },
+                })
+            acceptance = side.get("acceptance")
+            if acceptance and acceptance.get("accepted_at"):
+                timeline.append({
+                    "event_type": "MEMORY_ACCEPTED",
+                    "occurred_at": acceptance["accepted_at"],
+                    "side": side_name,
+                    "details": {
+                        "memory_id": acceptance.get("memory_id"),
+                        "candidate_id": acceptance.get("candidate_id"),
+                    },
+                })
+
+        def timeline_key(item: dict[str, Any]):
+            raw = item["occurred_at"]
+            try:
+                parsed = datetime.fromisoformat(
+                    raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+                )
+                if parsed.tzinfo is None or parsed.utcoffset() is None:
+                    raise ValueError("timezone offset required")
+                return (parsed.astimezone(timezone.utc), item["event_type"], item["side"] or "")
+            except (TypeError, ValueError):
+                return (datetime.max.replace(tzinfo=timezone.utc), item["event_type"], item["side"] or "")
+
+        timeline.sort(key=timeline_key)
         return ContradictionDossier(
             project_id=project,
             case_id=case_key,
             case=dict(case_row),
             sides=tuple(sides),
             review_events=events,
+            timeline=tuple(timeline),
             review_status=review_status,
             completeness=completeness,
         )
