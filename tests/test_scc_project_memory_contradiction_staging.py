@@ -162,36 +162,43 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         self.assertEqual(left.evidence_text, candidate_text)
         self.assertEqual(right.provenance_status, "LEGACY_UNRESOLVED")
 
-    def test_repeated_staging_repairs_missing_evidence_without_duplicate_case(self):
-        source_a = self.register("repair-memory.md")
-        source_b = self.register("repair-candidate.md")
-        self.memory.add_memory(
+    def test_staging_enriches_existing_legacy_case_without_duplicate(self):
+        source_a = self.register("legacy-memory.md")
+        source_b = self.register("legacy-candidate.md")
+        memory = self.memory.add_memory(
             project_id=self.project.project_id, category="FACT",
             content="El sistema utiliza SQLite local.", source_type="DOCUMENT",
             source_ref=source_a.source_ref, source_digest=source_a.content_digest,
         )
-        self.candidates.propose(
+        candidate = self.candidates.propose(
             project_id=self.project.project_id, source_id=source_b.source_id,
             category="FACT", content="El sistema no utiliza SQLite local.",
         )
-        first = self.stager.stage_project(project_id=self.project.project_id)
-        case_id = first.case_ids[0]
-        evidence_store = ProjectMemoryContradictionEvidenceStore(self.database)
-        with sqlite3.connect(self.database) as conn:
-            conn.execute(
-                "DELETE FROM project_contradiction_case_evidence WHERE project_id=? AND case_id=?",
-                (self.project.project_id, case_id),
-            )
-        # The evidence table is append-only; simulate an interrupted legacy state
-        # using a separate case created before the evidence store was initialized.
-        # Re-stage must restore the absent evidence for the existing pair.
-        second = self.stager.stage_project(project_id=self.project.project_id)
-        self.assertEqual(second.staged_count, 0)
-        self.assertEqual(second.existing_count, 1)
+        legacy_case = self.stager.review_queue.create_case(
+            project_id=self.project.project_id,
+            left_content=candidate.content, right_content=memory.content,
+            left_category=candidate.category, right_category=memory.category,
+            left_source_ref=f"{source_b.source_ref}::scc-candidate:{candidate.candidate_id}",
+            right_source_ref=source_a.source_ref,
+        )
+
+        result = self.stager.stage_project(project_id=self.project.project_id)
+        self.assertEqual(result.staged_count, 0)
+        self.assertEqual(result.existing_count, 1)
+        self.assertEqual(result.case_ids, ())
+        evidence = ProjectMemoryContradictionEvidenceStore(
+            self.database
+        ).list_case_evidence(
+            project_id=self.project.project_id, case_id=legacy_case.case_id,
+        )
+        self.assertEqual({item.side for item in evidence}, {"LEFT", "RIGHT"})
         self.assertEqual(
-            len(evidence_store.list_case_evidence(
-                project_id=self.project.project_id, case_id=case_id
-            )), 2
+            next(item for item in evidence if item.side == "LEFT").source_id,
+            source_b.source_id,
+        )
+        self.assertEqual(
+            next(item for item in evidence if item.side == "RIGHT").source_id,
+            source_a.source_id,
         )
 
     def test_project_scope_does_not_mix_other_project_records(self):
