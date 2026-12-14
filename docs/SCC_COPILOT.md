@@ -58,6 +58,49 @@ they must never call Cayu directly.
 4. Add proposal → authorization → approval → execution flows using SCC governance.
 5. Extend memory with provenance and project-scoped authorization after the project access policy exists.
 
+## Application composition factory
+
+Module: `scc_core.copilot_http`.
+
+`create_copilot_http_app()` composes the existing SCC service, model adapter,
+principal resolver, persistent Copilot memory, session service, and WSGI API.
+It is the single construction point for a deployment that wants to expose the
+Copilot HTTP routes without manually wiring those components.
+
+The factory requires a file-backed SQLite database and uses the same canonical
+database for Copilot sessions. If a memory store is injected, its resolved
+database path must match the SCC store path. This prevents a deployment from
+silently persisting chat history in a second, unrelated database.
+
+The factory does not authenticate credentials. The supplied
+`principal_resolver` remains a trusted middleware seam and must return an
+`AuthenticatedPrincipal` only after successful credential verification.
+The existing shared service bearer token is still required. No project ACL,
+identity provider, rate limiting, token rotation, or production deployment
+configuration is introduced by this factory.
+
+Example construction:
+
+```python
+from scc_core.copilot_http import create_copilot_http_app
+from scc_core.model_gateway import OpenAICompatibleModel
+
+model = OpenAICompatibleModel(
+    base_url="http://127.0.0.1:8080/v1",
+    model="your-configured-model-id",
+)
+
+app = create_copilot_http_app(
+    service,
+    bearer_token,
+    model=model,
+    principal_resolver=trusted_principal_resolver,
+)
+```
+
+The factory only exposes the existing read-only Copilot tool surface. It does
+not add memory writes, approvals, operation dispatch, or Cayu access.
+
 ## HTTP session integration
 
 The existing `scc_core.api.create_app()` accepts two optional Copilot
