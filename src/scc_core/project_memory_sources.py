@@ -218,6 +218,14 @@ class ProjectMemorySourceStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError("Project memory item or source not found in project")
+            existing = conn.execute(
+                """SELECT * FROM project_memory_source_links
+                   WHERE project_id=? AND memory_id=?""",
+                (project, memory),
+            ).fetchone()
+            if existing is not None and existing["source_id"] != source:
+                raise ConflictError("memory item already has a different primary source")
+
             if (
                 row["source_type"] != row["registered_type"]
                 or row["source_ref"] != row["registered_ref"]
@@ -227,14 +235,7 @@ class ProjectMemorySourceStore:
                     "memory provenance does not match the registered source revision"
                 )
 
-            existing = conn.execute(
-                """SELECT * FROM project_memory_source_links
-                   WHERE project_id=? AND memory_id=?""",
-                (project, memory),
-            ).fetchone()
             if existing is not None:
-                if existing["source_id"] != source:
-                    raise ConflictError("memory item already has a different primary source")
                 conn.commit()
                 return self._link(existing)
 
