@@ -213,11 +213,69 @@ class ProjectMemoryIngestionService:
             decoded = raw.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             raise ValidationError("document must be UTF-8 encoded") from exc
-
         excerpts = self._extract_paragraphs(decoded)
         if not excerpts:
             raise ValidationError("document contains no non-empty paragraphs")
+        return self._ingest_prepared_document(
+            project=project, ref=ref, clean_title=clean_title,
+            normalized_type=normalized_type, raw=raw, digest=digest,
+            excerpts=excerpts, pipeline_version=_PIPELINE_VERSION,
+        )
 
+    def ingest_document(
+        self,
+        *,
+        project_id: str,
+        source_ref: str,
+        title: str,
+        content: bytes,
+        media_type: str,
+    ) -> ProjectMemoryIngestionResult:
+        """Extract and stage PDF/DOCX bytes; never accepts paths or URLs."""
+        from .document_readers import (
+            DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE, ProjectMemoryDocumentReader,
+        )
+        project, ref, clean_title = self._validate_common_metadata(
+            project_id=project_id, source_ref=source_ref, title=title,
+        )
+        normalized_type = (
+            media_type.split(";", 1)[0].strip().lower()
+            if isinstance(media_type, str) else ""
+        )
+        if normalized_type not in {DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE}:
+            raise ValidationError("supported binary documents are PDF and DOCX")
+        extracted = ProjectMemoryDocumentReader().read(
+            content, media_type=normalized_type,
+        )
+        raw = content
+        digest = extracted.content_digest
+        excerpts = self._extract_paragraphs(extracted.text)
+        if not excerpts:
+            raise ValidationError("document contains no non-empty extractable paragraphs")
+        return self._ingest_prepared_document(
+            project=project, ref=ref, clean_title=clean_title,
+            normalized_type=normalized_type, raw=raw, digest=digest,
+            excerpts=excerpts,
+            pipeline_version=f"paragraph-note-v2-{extracted.parser_version}",
+        )
+
+    @staticmethod
+    def _validate_common_metadata(
+        *, project_id: str, source_ref: str, title: str,
+    ) -> tuple[str, str, str]:
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValidationError("project_id must be a non-empty string")
+        if not isinstance(source_ref, str) or not source_ref.strip() or len(source_ref) > _MAX_REF:
+            raise ValidationError("source_ref must contain 1..2048 characters")
+        if not isinstance(title, str) or not title.strip() or len(title) > _MAX_TITLE:
+            raise ValidationError("title must contain 1..512 characters")
+        return project_id.strip(), source_ref.strip(), title.strip()
+
+    def _ingest_prepared_document(
+        self, *, project: str, ref: str, clean_title: str,
+        normalized_type: str, raw: bytes, digest: str,
+        excerpts: list[str], pipeline_version: str,
+    ) -> ProjectMemoryIngestionResult:
         now = utc_now()
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -226,7 +284,7 @@ class ProjectMemoryIngestionService:
                 """SELECT * FROM project_memory_ingestion_runs
                    WHERE project_id=? AND source_ref=? AND content_digest=?
                      AND media_type=? AND pipeline_version=?""",
-                (project, ref, digest, normalized_type, _PIPELINE_VERSION),
+                (project, ref, digest, normalized_type, pipeline_version),
             ).fetchone()
 
             if existing_run is not None:
@@ -329,7 +387,7 @@ class ProjectMemoryIngestionService:
                     media_type,pipeline_version,candidate_ids_json,completed_at)
                    VALUES(?,?,?,?,?,?,?,?,?)""",
                 (ingestion_id, project, source.source_id, ref, digest,
-                 normalized_type, _PIPELINE_VERSION,
+                 normalized_type, pipeline_version,
                  json.dumps([item.candidate_id for item in staged]),
                  now),
             )
