@@ -286,15 +286,14 @@ class ExecutionGovernanceTests(unittest.TestCase):
         self.governance.mark_submission_started(
             intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
         )
-        self.governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-789", status="UNKNOWN",
-        )
-        # A durable external ID is mandatory; this test verifies malformed
-        # identities cannot be recorded in the first place.
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE dispatch_intents SET state='UNKNOWN' WHERE intent_id=?",
+                (intent.intent_id,),
+            )
         with self.assertRaises(ConflictError):
             self.governance.claim_reconciliation(
-                "missing-intent", worker_id="reconciler"
+                intent.intent_id, worker_id="reconciler"
             )
 
     def test_schema_v1_is_migrated_additively_to_v3(self):
