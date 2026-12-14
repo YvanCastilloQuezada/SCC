@@ -167,6 +167,7 @@ class ProjectMemoryCandidateStore:
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute("DROP TRIGGER IF EXISTS project_memory_candidate_evidence_no_update")
                 conn.execute("DROP TRIGGER IF EXISTS project_memory_candidate_evidence_no_delete")
+                conn.execute("DROP INDEX IF EXISTS idx_project_memory_candidate_evidence")
                 conn.execute(
                     "ALTER TABLE project_memory_candidate_evidence "
                     "RENAME TO project_memory_candidate_evidence_legacy"
