@@ -29,6 +29,8 @@ La primera base ejecutable vive en `src/scc_core`:
 - `CayuRuntimeAdapter`: traducción de estados Cayu → SCC.
 - `CayuHTTPTransport`: integración con `GET /api/task-types`, `POST /api/tasks` y `GET /api/tasks/{id}` del contrato Cayu 0.27.0.
 - `api.py`: API WSGI autenticada para proyectos, tareas y operaciones; los clientes hablan con SCC, nunca directamente con Cayu.
+- `copilot.py`: primera capa conversacional conectada al Core mediante herramientas SCC de solo lectura; no ejecuta ni modifica estado.
+- [Fundación SCC Copilot](docs/SCC_COPILOT.md): contrato de modelo, herramientas permitidas y límites de seguridad.
 - `list_projects/list_tasks/list_operations`: consultas paginadas y acotadas.
 - [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): tipos declarados, autenticación y límites.
 - [API HTTP SCC](docs/SCC_HTTP_API.md): rutas, identidad de servicio y límites de seguridad.
