@@ -105,6 +105,39 @@ class SCCCoreTests(unittest.TestCase):
         self.assertEqual(operation.runtime_execution_id, "fake-exec-001")
         self.assertEqual(runtime.calls, 1)
 
+    def test_repeated_dispatch_does_not_submit_twice(self):
+        runtime = FakeRuntime()
+        service = SCCService(self.store, runtime, AllowAuthorizer())
+        kwargs = dict(
+            project_id=self.project.project_id, task_id=self.task.task_id,
+            actor_id="test-actor", action="run_tests",
+            payload={"command": "pytest"}, idempotency_key="dispatch-repeat",
+        )
+        first = service.dispatch(**kwargs)
+        second = service.dispatch(**kwargs)
+        self.assertEqual(first.operation_id, second.operation_id)
+        self.assertEqual(runtime.calls, 1)
+
+    def test_uncertain_runtime_submit_is_persisted_as_unknown(self):
+        runtime = FailingRuntime()
+        service = SCCService(self.store, runtime, AllowAuthorizer())
+        with self.assertRaises(TimeoutError):
+            service.dispatch(
+                project_id=self.project.project_id, task_id=self.task.task_id,
+                actor_id="test-actor", action="run_tests", payload={"command": "pytest"},
+                idempotency_key="dispatch-timeout",
+            )
+        events = self.store.get_events("operation", self.store.get_operation(
+            self._find_operation_id("dispatch-timeout")
+        ).operation_id)
+        self.assertEqual(events[-1]["payload"]["to"], "UNKNOWN")
+
+    def _find_operation_id(self, idempotency_key):
+        # Query through the public repository API added below, not private SQL.
+        return self.store.find_operation_id(
+            self.project.project_id, idempotency_key
+        )
+
     def test_cayu_adapter_fails_closed_without_transport(self):
         adapter = CayuRuntimeAdapter()
         with self.assertRaises(RuntimeUnavailableError):
