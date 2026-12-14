@@ -153,6 +153,65 @@ class ExecutionGovernanceTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self._authorize(expires=(datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat())
 
+    def test_project_concurrency_limit_is_enforced_across_intents(self):
+        auth = self._authorize(limits={})
+        first, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="project-cap-1", request_digest="r1"
+        )
+        second, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="project-cap-2", request_digest="r2"
+        )
+        self.governance.set_capacity_limit(
+            project_id=self.project.project_id, max_concurrency=1
+        )
+        self.governance.claim_intent(first.intent_id, worker_id="worker-a")
+        with self.assertRaisesRegex(ConflictError, "Project concurrency limit"):
+            self.governance.claim_intent(second.intent_id, worker_id="worker-b")
+
+    def test_authorization_concurrency_limit_is_enforced(self):
+        auth = self._authorize(limits={"max_concurrency": 1})
+        first, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="auth-cap-1", request_digest="r1"
+        )
+        second, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="auth-cap-2", request_digest="r2"
+        )
+        self.governance.claim_intent(first.intent_id, worker_id="worker-a")
+        with self.assertRaisesRegex(ConflictError, "Authorization concurrency limit"):
+            self.governance.claim_intent(second.intent_id, worker_id="worker-b")
+
+    def test_concurrent_workers_cannot_exceed_project_capacity(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        auth = self._authorize(limits={})
+        intents = [
+            self.governance.create_intent(
+                auth.authorization_id,
+                idempotency_key=f"race-cap-{index}",
+                request_digest=f"race-{index}",
+            )[0]
+            for index in range(2)
+        ]
+        self.governance.set_capacity_limit(
+            project_id=self.project.project_id, max_concurrency=1
+        )
+        barrier = Barrier(2)
+
+        def attempt(index):
+            barrier.wait()
+            try:
+                self.governance.claim_intent(
+                    intents[index].intent_id, worker_id=f"worker-{index}"
+                )
+                return "CLAIMED"
+            except ConflictError:
+                return "BLOCKED"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(attempt, range(2)))
+        self.assertCountEqual(outcomes, ["CLAIMED", "BLOCKED"])
+
 
 if __name__ == "__main__":
     unittest.main()
