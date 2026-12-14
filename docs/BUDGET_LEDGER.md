@@ -38,15 +38,21 @@ of that budget.
 - `mark_unknown(intent_id, reason)`
 - `get(intent_id)`
 
-This is a persistence/accounting primitive. It is not yet wired into
-`mark_submission_started`, the HTTP API, a Cayu callback, or a worker.
-No real provider usage has been measured. A caller must not submit to Cayu
-unless it has successfully reserved all applicable budget dimensions.
+The execution-governance transition `mark_submission_started` now checks,
+inside the same SQLite transaction, that an authorization with token/cost
+ceilings has a matching active reservation covering every configured
+dimension. Missing ledger schema, missing reservation, UNKNOWN, or SETTLED
+reservation fails closed. Exact reservation retries remain idempotent after
+the dispatch intent advances; they cannot create or enlarge a hold.
+
+The ledger is not yet exposed through the HTTP API and is not connected to a
+Cayu callback or worker. No real provider usage has been measured. The caller
+must settle only from a trusted usage receipt; uncertain outcomes must retain
+their reservation as UNKNOWN.
 
 ## Not yet implemented
 
 - API endpoints and principal authorization for budget administration.
-- Reservation enforcement as a mandatory precondition of submission.
 - Provider/runtime receipt verification and trusted usage normalization.
 - Reconciliation of UNKNOWN reservations.
 - Wall-clock runtime enforcement and hard cancellation.
