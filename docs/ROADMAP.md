@@ -27,6 +27,10 @@ Estado: fundación inicial de código en PR de implementación; NOT_RUN en prueb
 Salida: tarea autorizada ejecutada mediante Cayu y reconciliada por SCC con evidencia persistente.
 
 ## F2 — SCC Core y modelo canónico
+- [x] Planificador DAG determinista en memoria: orden topológico, ondas paralelas y readiness.
+- [x] Rechazo de dependencias ausentes, duplicadas, autorreferencias y ciclos.
+- [ ] Persistir objetivos, revisiones de planes y dependencias.
+- [ ] API de planificación y scheduler durable.
 - Proyectos, objetivos, planes, tareas y dependencias.
 - Actores, permisos y aprobaciones persistentes.
 - Estado canónico y transiciones.
