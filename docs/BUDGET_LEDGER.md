@@ -36,6 +36,8 @@ of that budget.
 - `reserve(intent_id, reserved_tokens, reserved_cost_microunits)`
 - `settle(intent_id, actual_tokens, actual_cost_microunits, usage_digest)`
 - `mark_unknown(intent_id, reason)`
+- `reconcile_unknown(...)` — legacy single-ledger settlement; caller must verify evidence.
+- `reconcile_execution(...)` — atomically closes a fenced RECONCILING dispatch intent and its UNKNOWN budget reservation in one SQLite transaction.
 - `get(intent_id)`
 
 The execution-governance transition `mark_submission_started` now checks,
@@ -45,20 +47,26 @@ dimension. Missing ledger schema, missing reservation, UNKNOWN, or SETTLED
 reservation fails closed. Exact reservation retries remain idempotent after
 the dispatch intent advances; they cannot create or enlarge a hold.
 
-The ledger is not yet exposed through the HTTP API and is not connected to a
-Cayu callback or worker. No real provider usage has been measured. The caller
-must settle only from a trusted usage receipt; uncertain outcomes must retain
-their reservation as UNKNOWN.
+`reconcile_execution` checks the persisted runtime name and execution ID,
+reconciliation worker, current fencing token, unexpired lease, terminal status,
+and complete reserved usage dimensions. It updates `dispatch_intents`,
+`budget_reservations`, and both append-only event streams in one SQLite
+transaction. A mismatched identity or stale lease rolls back the whole
+operation. Exact post-commit retries are idempotent only when terminal state,
+identity, evidence digest, usage digest, and actual values all match.
+
+This closes the cross-ledger partial-commit gap, but does not authenticate
+Cayu responses or provider receipts. The caller must verify the remote evidence
+before invoking this method. The method is not exposed through the HTTP API and
+is not connected to a worker; no live Cayu reconciliation or provider usage
+has been measured.
 
 ## Not yet implemented
 
 - API endpoints and principal authorization for budget administration.
 - Provider/runtime receipt verification and trusted usage normalization.
-- The explicit `reconcile_unknown` path now settles an UNKNOWN reservation
-  only when the caller supplies a confirmed terminal runtime status, complete
-  actual usage for every reserved dimension, a usage receipt digest, and an
-  evidence digest. This records the evidence reference but does not itself
-  authenticate Cayu/provider responses; the caller must verify the source.
+- Cryptographic authentication and provenance verification of Cayu/runtime
+  evidence and provider usage receipts remain external prerequisites.
 - Wall-clock runtime enforcement and hard cancellation.
 - Provider pricing conversion and versioned price books.
 - Task-count budget semantics.
