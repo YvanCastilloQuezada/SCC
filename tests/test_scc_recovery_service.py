@@ -93,6 +93,9 @@ class RecoveryGovernanceServiceTests(unittest.TestCase):
             approval_id="rap-1",
         )
         self.assertIs(result, expected)
+        self.approvals.record_execution_request.assert_called_once_with(
+            "rap-1", executor_id="operator-17"
+        )
         self.orchestrator.execute_with_approval.assert_called_once_with(
             plan,
             approval_id="rap-1",
