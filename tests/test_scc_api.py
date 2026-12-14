@@ -42,12 +42,12 @@ class SCCAPITests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def request(self, method="GET", path="/health", body=None, token="unit-test-token"):
+    def request(self, method="GET", path="/health", body=None, token="unit-test-token", query=""):
         raw = b"" if body is None else json.dumps(body).encode("utf-8")
         environ = {
             "REQUEST_METHOD": method,
             "PATH_INFO": path,
-            "QUERY_STRING": "",
+            "QUERY_STRING": query,
             "CONTENT_LENGTH": str(len(raw)),
             "wsgi.input": io.BytesIO(raw),
             "HTTP_AUTHORIZATION": f"Bearer {token}" if token else "",
@@ -107,6 +107,59 @@ class SCCAPITests(unittest.TestCase):
         })
         self.assertEqual(result["status"], "403 Forbidden")
         self.assertEqual(body["error"], "forbidden")
+
+
+    def test_project_director_objective_and_plan_api_lifecycle(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "Director API"})
+        result, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Deliver milestone",
+            "description": "API lifecycle test",
+        })
+        self.assertEqual(result["status"], "201 Created")
+        _, task_a = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Foundation"
+        })
+        _, task_b = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Integration"
+        })
+        result, revision = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [
+                {"task_id": task_a["task_id"], "priority": 80},
+                {"task_id": task_b["task_id"], "depends_on": [task_a["task_id"]]},
+            ]},
+        )
+        self.assertEqual(result["status"], "201 Created")
+        self.assertEqual(revision["status"], "DRAFT")
+        self.assertEqual(revision["waves"], [[task_a["task_id"]], [task_b["task_id"]]])
+        result, listed = self.request("GET", f"/v1/objectives/{objective['objective_id']}/plans")
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(len(listed), 1)
+        result, plan_tasks = self.request(
+            "GET", f"/v1/plan-revisions/{revision['plan_id']}/tasks"
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(len(plan_tasks), 2)
+        result, published = self.request(
+            "POST", f"/v1/plan-revisions/{revision['plan_id']}/publish", {}
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(published["status"], "PUBLISHED")
+
+    def test_project_director_requires_project_id_and_valid_task_array(self):
+        result, body = self.request("GET", "/v1/objectives")
+        self.assertEqual(result["status"], "400 Bad Request")
+        self.assertIn("project_id", body["error"])
+        _, project = self.request("POST", "/v1/projects", {"name": "Bad plan"})
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Objective"
+        })
+        result, body = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": "invalid"},
+        )
+        self.assertEqual(result["status"], "400 Bad Request")
+        self.assertIn("tasks", body["error"])
 
     def test_oversized_body_is_rejected(self):
         raw = b"x" * (1_048_577)
