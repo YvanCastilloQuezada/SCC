@@ -149,7 +149,7 @@ class ProjectMemoryIngestionService:
             raise ValidationError("document content cannot be empty")
         if len(raw) > _MAX_DOCUMENT_BYTES:
             raise ValidationError("document exceeds the 1,000,000-byte limit")
-        if b"\\x00" in raw:
+        if b"\x00" in raw:
             raise ValidationError("binary or NUL-containing documents are not supported")
         return raw
 
@@ -157,7 +157,7 @@ class ProjectMemoryIngestionService:
     def _extract_paragraphs(text: str) -> list[str]:
         paragraphs = [
             part.strip()
-            for part in text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n\\n")
+            for part in text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n")
         ]
         chunks: list[str] = []
         for paragraph in (part for part in paragraphs if part):
