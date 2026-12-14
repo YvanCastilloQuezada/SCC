@@ -35,6 +35,20 @@ class ProjectMemoryCandidateEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectMemoryCandidateAcceptanceLineage:
+    lineage_id: str
+    project_id: str
+    candidate_id: str
+    memory_id: str
+    source_id: str
+    source_type: str
+    source_ref: str
+    source_digest: str
+    acceptance_event_seq: int
+    accepted_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class ProjectMemoryCandidate:
     candidate_id: str
     project_id: str
@@ -148,6 +162,44 @@ class ProjectMemoryCandidateStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_project_memory_candidate_events
                     ON project_memory_candidate_events(project_id, candidate_id, event_seq);
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_project_memory_candidate_event_scope_seq
+                    ON project_memory_candidate_events(project_id, candidate_id, event_seq);
+                CREATE TABLE IF NOT EXISTS project_memory_candidate_acceptance_lineage (
+                    lineage_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    candidate_id TEXT NOT NULL,
+                    memory_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    source_digest TEXT NOT NULL,
+                    acceptance_event_seq INTEGER NOT NULL,
+                    accepted_at TEXT NOT NULL,
+                    UNIQUE(project_id, candidate_id),
+                    UNIQUE(project_id, memory_id),
+                    FOREIGN KEY(project_id, candidate_id)
+                        REFERENCES project_memory_candidates(project_id, candidate_id),
+                    FOREIGN KEY(project_id, memory_id)
+                        REFERENCES project_memory_items(project_id, memory_id),
+                    FOREIGN KEY(project_id, source_id)
+                        REFERENCES project_memory_sources(project_id, source_id),
+                    FOREIGN KEY(project_id, memory_id)
+                        REFERENCES project_memory_source_links(project_id, memory_id),
+                    FOREIGN KEY(project_id, candidate_id, acceptance_event_seq)
+                        REFERENCES project_memory_candidate_events(
+                            project_id, candidate_id, event_seq
+                        )
+                );
+                CREATE INDEX IF NOT EXISTS idx_candidate_acceptance_lineage_memory
+                    ON project_memory_candidate_acceptance_lineage(project_id, memory_id);
+                CREATE TRIGGER IF NOT EXISTS candidate_acceptance_lineage_no_update
+                BEFORE UPDATE ON project_memory_candidate_acceptance_lineage BEGIN
+                    SELECT RAISE(ABORT, 'Candidate acceptance lineage is append-only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS candidate_acceptance_lineage_no_delete
+                BEFORE DELETE ON project_memory_candidate_acceptance_lineage BEGIN
+                    SELECT RAISE(ABORT, 'Candidate acceptance lineage is append-only');
+                END;
                 CREATE TRIGGER IF NOT EXISTS project_memory_candidate_events_no_update
                 BEFORE UPDATE ON project_memory_candidate_events BEGIN
                     SELECT RAISE(ABORT, 'Candidate events are append-only');
@@ -364,6 +416,30 @@ class ProjectMemoryCandidateStore:
         )
         return self.get_candidate(project_id=project_id, candidate_id=candidate_id)
 
+    def get_acceptance_lineage(
+        self, *, project_id: str, candidate_id: str,
+    ) -> ProjectMemoryCandidateAcceptanceLineage:
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValidationError("project_id must be a non-empty string")
+        if not isinstance(candidate_id, str) or not candidate_id.strip():
+            raise ValidationError("candidate_id must be a non-empty string")
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                """SELECT * FROM project_memory_candidate_acceptance_lineage
+                   WHERE project_id=? AND candidate_id=?""",
+                (project_id.strip(), candidate_id.strip()),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError("Candidate acceptance lineage not found")
+        return ProjectMemoryCandidateAcceptanceLineage(
+            lineage_id=row["lineage_id"], project_id=row["project_id"],
+            candidate_id=row["candidate_id"], memory_id=row["memory_id"],
+            source_id=row["source_id"], source_type=row["source_type"],
+            source_ref=row["source_ref"], source_digest=row["source_digest"],
+            acceptance_event_seq=row["acceptance_event_seq"],
+            accepted_at=row["accepted_at"],
+        )
+
     def _review(
         self, *, project_id: str, candidate_id: str,
         decision: str, review_note: str | None,
@@ -429,12 +505,35 @@ class ProjectMemoryCandidateStore:
                        (project_id,memory_id,source_id,linked_at) VALUES(?,?,?,?)""",
                     (project, memory_id, row["source_id"], now),
                 )
-            conn.execute(
+            event_cursor = conn.execute(
                 """INSERT INTO project_memory_candidate_events
                    (project_id,candidate_id,event_type,occurred_at,memory_id,review_note)
                    VALUES(?,?,?,?,?,?)""",
                 (project, row["candidate_id"], decision, now, memory_id,
                  review_note.strip() if review_note else None),
             )
+            if decision == "ACCEPTED":
+                event_seq = int(event_cursor.lastrowid)
+                # The source link must point to the same source revision captured
+                # from the candidate's registered source, not merely the same memory.
+                link = conn.execute(
+                    """SELECT source_id FROM project_memory_source_links
+                       WHERE project_id=? AND memory_id=?""",
+                    (project, memory_id),
+                ).fetchone()
+                if link is None or link["source_id"] != row["source_id"]:
+                    raise ConflictError(
+                        "Accepted memory is not linked to the candidate's exact source"
+                    )
+                lineage_id = new_id("accl")
+                conn.execute(
+                    """INSERT INTO project_memory_candidate_acceptance_lineage
+                       (lineage_id,project_id,candidate_id,memory_id,source_id,
+                        source_type,source_ref,source_digest,acceptance_event_seq,accepted_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (lineage_id, project, row["candidate_id"], memory_id,
+                     row["source_id"], source["source_type"], source["source_ref"],
+                     source["content_digest"], event_seq, now),
+                )
             conn.commit()
             return item
