@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scc_core.errors import ValidationError
+from scc_core.errors import NotFoundError, ValidationError
 from scc_core.project_memory import ProjectMemoryStore
 from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
@@ -98,7 +98,7 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
         self.assertTrue(all(len(item.content) <= 20_000 for item in result.candidates))
 
     def test_invalid_project_does_not_register_a_source(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(NotFoundError):
             self.ingest(project_id="missing-project")
         self.assertEqual(self.sources.list_sources(project_id=self.project.project_id), [])
 
