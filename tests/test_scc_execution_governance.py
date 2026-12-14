@@ -212,6 +212,36 @@ class ExecutionGovernanceTests(unittest.TestCase):
             outcomes = list(pool.map(attempt, range(2)))
         self.assertCountEqual(outcomes, ["CLAIMED", "BLOCKED"])
 
+    def test_global_concurrency_limit_is_enforced(self):
+        auth = self._authorize(limits={})
+        first, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="global-cap-1", request_digest="r1"
+        )
+        second, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="global-cap-2", request_digest="r2"
+        )
+        self.governance.set_capacity_limit(max_concurrency=1)
+        self.governance.claim_intent(first.intent_id, worker_id="worker-a")
+        with self.assertRaisesRegex(ConflictError, "Global concurrency limit"):
+            self.governance.claim_intent(second.intent_id, worker_id="worker-b")
+
+    def test_schema_v1_is_migrated_additively_to_v2(self):
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE governance_meta SET value='1' WHERE key='schema_version'"
+            )
+        migrated = ExecutionGovernanceStore(self.database)
+        with sqlite3.connect(self.database) as conn:
+            version = conn.execute(
+                "SELECT value FROM governance_meta WHERE key='schema_version'"
+            ).fetchone()[0]
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_capacity_limits'"
+            ).fetchone()
+        self.assertEqual(version, "2")
+        self.assertIsNotNone(table)
+        self.assertIsNotNone(migrated)
+
 
 if __name__ == "__main__":
     unittest.main()
