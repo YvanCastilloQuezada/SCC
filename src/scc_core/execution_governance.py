@@ -688,11 +688,12 @@ class ExecutionGovernanceStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
-            if row["state"] != "UNKNOWN":
-                raise ConflictError("Only UNKNOWN executions can be reconciled")
+            if row["state"] not in {"UNKNOWN", "RECONCILING"}:
+                raise ConflictError("Only UNKNOWN or expired RECONCILING executions can be claimed")
             if not row["runtime_name"] or not row["runtime_execution_id"]:
                 raise ConflictError("External runtime identity is required for reconciliation")
-            if row["claim_expires_at"] and _timestamp(row["claim_expires_at"]) > now:
+            if (row["state"] == "RECONCILING" and row["claim_expires_at"]
+                    and _timestamp(row["claim_expires_at"]) > now):
                 raise ConflictError("Reconciliation is already claimed")
             token = row["fencing_token"] + 1
             lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
