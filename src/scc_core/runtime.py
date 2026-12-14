@@ -130,6 +130,17 @@ class CayuHTTPTransport:
             },
             "request": payload.get("payload"),
         }
+        catalog = self._request("GET", "/task-types")
+        declarations = catalog.get("task_types")
+        if not isinstance(declarations, list):
+            raise RuntimeUnavailableError("Cayu task-type catalog has an invalid shape")
+        if not any(
+            isinstance(item, dict) and item.get("name") == self._task_type
+            for item in declarations
+        ):
+            raise ValidationError(
+                f"Configured Cayu task type is not declared: {self._task_type}"
+            )
         created = self._request("POST", "/tasks", {
             "operation_id": operation_id,
             "type": self._task_type,
