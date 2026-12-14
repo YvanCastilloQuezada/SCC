@@ -70,13 +70,21 @@ class RecoveryApprovalStore:
             raise ValidationError("plan must be a RecoveryPlan")
         payload = {
             "discovered": plan.discovered,
+            "eligible": plan.eligible,
             "eligible_intent_ids": list(plan.eligible_intent_ids),
             "blocked": plan.blocked,
             "counts": dict(sorted(plan.counts.items())),
             "assessments": [
                 {
                     "intent_id": item.intent_id,
+                    "intent_state": item.intent_state,
+                    "budget_state": item.budget_state,
                     "classification": item.classification,
+                    "recommended_action": item.recommended_action,
+                    "runtime_name": item.runtime_name,
+                    "runtime_execution_id": item.runtime_execution_id,
+                    "claim_owner": item.claim_owner,
+                    "claim_expires_at": item.claim_expires_at,
                 }
                 for item in plan.assessments
             ],
@@ -113,6 +121,7 @@ class RecoveryApprovalStore:
         reason: str,
         expires_at: str,
     ) -> RecoveryApproval:
+        self._plan_digest(plan)
         ids = self._ids(approved_intent_ids)
         if not isinstance(approver_id, str) or not approver_id.strip():
             raise ValidationError("approver_id is required")
