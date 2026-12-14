@@ -29,7 +29,9 @@ _ALLOWED_OPERATION_TRANSITIONS: dict[OperationStatus, set[OperationStatus]] = {
     OperationStatus.ACCEPTED: {
         OperationStatus.QUEUED, OperationStatus.RUNNING,
         OperationStatus.WAITING_APPROVAL, OperationStatus.WAITING_INPUT,
-        OperationStatus.FAILED, OperationStatus.UNKNOWN,
+        OperationStatus.SUCCEEDED, OperationStatus.FAILED,
+        OperationStatus.TIMED_OUT, OperationStatus.INTERRUPTED,
+        OperationStatus.CANCELLED, OperationStatus.UNKNOWN,
     },
     OperationStatus.QUEUED: {
         OperationStatus.RUNNING, OperationStatus.CANCEL_REQUESTED,
