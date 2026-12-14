@@ -284,6 +284,16 @@ class ProjectMemoryContradictionDossier:
                         (project, lineage["memory_id"]),
                     ).fetchone()
                     side_data["memory"] = self._dict(memory)
+                    extraction = conn.execute(
+                        """SELECT evidence_id,rule_id,extractor_version,
+                                  coordinate_space,start_offset,end_offset,
+                                  evidence_text,created_at
+                           FROM project_memory_candidate_evidence
+                           WHERE project_id=? AND candidate_id=?
+                           ORDER BY created_at,evidence_id""",
+                        (project, lineage["candidate_id"]),
+                    ).fetchall()
+                    side_data["extraction_evidence"] = [dict(row) for row in extraction]
                     acceptance_event = conn.execute(
                         """SELECT event_seq,event_type,occurred_at,memory_id,review_note
                            FROM project_memory_candidate_events
