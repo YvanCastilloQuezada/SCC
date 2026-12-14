@@ -1,4 +1,4 @@
-"""Immutable links from contradiction evidence to ingestion and extraction records."""
+"""Immutable links from contradiction evidence to ingestion and candidate acceptance."""
 from __future__ import annotations
 
 import json
