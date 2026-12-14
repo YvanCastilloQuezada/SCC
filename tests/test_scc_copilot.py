@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
 from scc_core.copilot import (
     CopilotMessage, CopilotToolCall, ModelTurn, SCCCopilot,
 )
 from scc_core.errors import ValidationError
+from scc_core.planning import PlannedTask
+from scc_core.project_director import ProjectDirectorStore
+from scc_core.store import SQLiteStore
 
 
 class FakeModel:
@@ -148,6 +153,74 @@ class SCCCopilotTests(unittest.TestCase):
         self.service.store.list_projects.assert_not_called()
         self.assertEqual(response.tool_results[0]["error"],
                          "argument_above_maximum:limit")
+
+    def test_project_director_tools_read_objectives_revisions_and_ordered_tasks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "scc.sqlite3"
+            store = SQLiteStore(database)
+            project = store.create_project("Project Intelligence")
+            task_a = store.create_task(project.project_id, "Foundation", priority=90)
+            task_b = store.create_task(project.project_id, "Copilot", priority=80)
+            director = ProjectDirectorStore(database)
+            objective = director.create_objective(project.project_id, "Integrate Copilot")
+            plan = director.create_plan_revision(
+                objective.objective_id,
+                [
+                    PlannedTask(task_a.task_id, priority=90),
+                    PlannedTask(task_b.task_id, depends_on=(task_a.task_id,), priority=80),
+                ],
+            )
+            director.publish_plan_revision(plan.plan_id)
+
+            service = Mock()
+            service.store = store
+            model = FakeModel(
+                ModelTurn(tool_calls=(CopilotToolCall(
+                    "c1", "scc.list_objectives", {"project_id": project.project_id}
+                ),)),
+                ModelTurn(tool_calls=(CopilotToolCall(
+                    "c2", "scc.list_plan_revisions", {"objective_id": objective.objective_id}
+                ),)),
+                ModelTurn(tool_calls=(CopilotToolCall(
+                    "c3", "scc.get_plan_tasks", {"plan_id": plan.plan_id}
+                ),)),
+                ModelTurn(content="Objetivo, revisión y dependencias consultados."),
+            )
+            response = SCCCopilot(service=service, model=model).respond(
+                "Analiza el objetivo y su plan"
+            )
+
+            self.assertEqual(response.turns, 4)
+            self.assertEqual(len(response.tool_results), 3)
+            self.assertEqual(
+                response.tool_results[0]["result"][0].objective_id,
+                objective.objective_id,
+            )
+            self.assertEqual(
+                response.tool_results[1]["result"][0].plan_id,
+                plan.plan_id,
+            )
+            ordered = response.tool_results[2]["result"]
+            self.assertEqual([item.task_id for item in ordered],
+                             [task_a.task_id, task_b.task_id])
+            self.assertEqual(ordered[1].depends_on, (task_a.task_id,))
+
+    def test_required_project_director_arguments_are_enforced(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "scc.sqlite3"
+            store = SQLiteStore(database)
+            store.create_project("Required arguments")
+            service = Mock()
+            service.store = store
+            model = FakeModel(
+                ModelTurn(tool_calls=(CopilotToolCall(
+                    "c1", "scc.list_objectives", {}
+                ),)),
+                ModelTurn(content="Falta project_id."),
+            )
+            response = SCCCopilot(service=service, model=model).respond("Lista objetivos")
+            self.assertEqual(response.tool_results[0]["error"],
+                             "missing_required_arguments")
 
 
 if __name__ == "__main__":
