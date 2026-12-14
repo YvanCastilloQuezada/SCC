@@ -414,6 +414,60 @@ class ExecutionGovernanceStore:
             conn.commit()
         return self._intent(updated)
 
+    def mark_submission_started(
+        self, intent_id: str, *, worker_id: str, fencing_token: int,
+    ) -> DispatchIntent:
+        """Atomically validate the live lease and authorization before external I/O.
+
+        The caller must invoke this immediately before contacting the runtime.
+        A successful transition is a one-way safety boundary: after it, an
+        uncertain outcome must be reconciled, never blindly resubmitted.
+        """
+        if not worker_id or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
+        now = _now()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT i.*,a.decision,a.expires_at,a.revoked_at,a.limits_json
+                   FROM dispatch_intents i JOIN execution_authorizations a
+                   ON a.authorization_id=i.authorization_id WHERE i.intent_id=?""",
+                (intent_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "CLAIMED":
+                raise ConflictError("Only a claimed intent can start submission")
+            if row["claim_owner"] != worker_id.strip() or row["fencing_token"] != fencing_token:
+                raise ConflictError("Worker claim is stale or owned by another worker")
+            if not row["claim_expires_at"] or _timestamp(row["claim_expires_at"]) <= now:
+                raise ConflictError("Worker claim lease has expired")
+            if row["decision"] != "ALLOW" or row["revoked_at"] is not None:
+                raise AuthorizationError("Execution authorization is not active")
+            if _timestamp(row["expires_at"]) <= now:
+                raise AuthorizationError("Execution authorization has expired")
+            limits = json.loads(row["limits_json"])
+            if "deadline_at" in limits and _timestamp(limits["deadline_at"]) <= now:
+                raise AuthorizationError("Execution deadline has expired")
+            now_text = now.isoformat(timespec="microseconds")
+            conn.execute(
+                """UPDATE dispatch_intents SET state='SUBMISSION_STARTED',
+                   updated_at=? WHERE intent_id=?""",
+                (now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.submission_started", {
+                            "worker_id": worker_id.strip(),
+                            "fencing_token": fencing_token,
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
     def get_intent(self, intent_id: str) -> DispatchIntent:
         with closing(self._connect()) as conn:
             row = conn.execute(
