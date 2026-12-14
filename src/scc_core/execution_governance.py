@@ -71,7 +71,7 @@ class DispatchIntent:
 class ExecutionGovernanceStore:
     """SQLite persistence for authorization decisions and safe worker claims."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
     ALLOWED_LIMITS = {
         "max_concurrency", "max_task_count", "deadline_at",
         "max_wall_seconds", "max_tokens", "max_cost_microunits",
@@ -154,6 +154,15 @@ class ExecutionGovernanceStore:
                     occurred_at TEXT NOT NULL,
                     payload_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS governance_capacity_limits (
+                    scope_type TEXT NOT NULL CHECK(scope_type IN ('GLOBAL','PROJECT')),
+                    scope_id TEXT NOT NULL,
+                    max_concurrency INTEGER NOT NULL CHECK(max_concurrency > 0),
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(scope_type,scope_id),
+                    CHECK((scope_type='GLOBAL' AND scope_id='global') OR
+                          (scope_type='PROJECT' AND length(scope_id)>0))
+                );
                 CREATE TRIGGER IF NOT EXISTS governance_events_no_update
                     BEFORE UPDATE ON governance_events
                     BEGIN SELECT RAISE(ABORT, 'governance evidence is append-only'); END;
@@ -168,9 +177,14 @@ class ExecutionGovernanceStore:
             version = int(conn.execute(
                 "SELECT value FROM governance_meta WHERE key='schema_version'"
             ).fetchone()["value"])
-            if version != self.SCHEMA_VERSION:
+            if version not in {1, self.SCHEMA_VERSION}:
                 raise RuntimeError(
-                    f"Unsupported governance schema {version}; expected {self.SCHEMA_VERSION}"
+                    f"Unsupported governance schema {version}; expected 1 or {self.SCHEMA_VERSION}"
+                )
+            if version == 1:
+                conn.execute(
+                    "UPDATE governance_meta SET value=? WHERE key='schema_version'",
+                    (str(self.SCHEMA_VERSION),),
                 )
 
     @staticmethod
@@ -375,6 +389,65 @@ class ExecutionGovernanceStore:
             conn.commit()
             return self._intent(row), True
 
+    def set_capacity_limit(
+        self, *, max_concurrency: int, project_id: str | None = None,
+    ) -> None:
+        """Set a durable global or per-project active-execution ceiling.
+
+        A missing row means no additional ceiling at that scope. The
+        authorization's own max_concurrency remains an independent ceiling.
+        """
+        if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int) or max_concurrency < 1:
+            raise ValidationError("max_concurrency must be a positive integer")
+        scope_type = "GLOBAL" if project_id is None else "PROJECT"
+        scope_id = "global" if project_id is None else project_id.strip()
+        if not scope_id:
+            raise ValidationError("project_id is required")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if project_id is not None:
+                exists = conn.execute(
+                    "SELECT 1 FROM projects WHERE project_id=?", (project_id,)
+                ).fetchone()
+                if exists is None:
+                    raise NotFoundError(f"Project not found: {project_id}")
+            conn.execute(
+                """INSERT INTO governance_capacity_limits(
+                    scope_type,scope_id,max_concurrency,updated_at
+                ) VALUES(?,?,?,?)
+                ON CONFLICT(scope_type,scope_id) DO UPDATE SET
+                    max_concurrency=excluded.max_concurrency,
+                    updated_at=excluded.updated_at""",
+                (scope_type, scope_id, max_concurrency, utc_now()),
+            )
+            self._event(conn, "capacity_limit", f"{scope_type}:{scope_id}",
+                        "execution.capacity_limit_set", {
+                            "scope_type": scope_type, "scope_id": scope_id,
+                            "max_concurrency": max_concurrency,
+                        })
+            conn.commit()
+
+    @staticmethod
+    def _active_count(
+        conn: sqlite3.Connection, *, now_text: str,
+        project_id: str | None = None, authorization_id: str | None = None,
+    ) -> int:
+        clauses = [
+            """(i.state IN ('SUBMISSION_STARTED','SUBMITTED','RECONCILING','UNKNOWN')
+                OR (i.state='CLAIMED' AND i.claim_expires_at>?))"""
+        ]
+        params: list[Any] = [now_text]
+        if project_id is not None:
+            clauses.append("i.project_id=?")
+            params.append(project_id)
+        if authorization_id is not None:
+            clauses.append("i.authorization_id=?")
+            params.append(authorization_id)
+        return int(conn.execute(
+            "SELECT COUNT(*) FROM dispatch_intents i WHERE " + " AND ".join(clauses),
+            tuple(params),
+        ).fetchone()[0])
+
     def claim_intent(
         self, intent_id: str, *, worker_id: str, lease_seconds: int = 60,
     ) -> DispatchIntent:
@@ -406,6 +479,32 @@ class ExecutionGovernanceStore:
                 raise ConflictError("Dispatch intent already has an active claim")
             if row["state"] not in {"PREPARED", "CLAIMED"}:
                 raise ConflictError("Dispatch intent is not claimable in its current state")
+
+            # All capacity checks and the claim update run under BEGIN IMMEDIATE.
+            # Active UNKNOWN work retains its slot until explicit reconciliation.
+            active_project = self._active_count(
+                conn, now_text=now_text, project_id=row["project_id"]
+            )
+            active_authorization = self._active_count(
+                conn, now_text=now_text, authorization_id=row["authorization_id"]
+            )
+            project_limit = conn.execute(
+                """SELECT max_concurrency FROM governance_capacity_limits
+                   WHERE scope_type='PROJECT' AND scope_id=?""",
+                (row["project_id"],),
+            ).fetchone()
+            global_limit = conn.execute(
+                """SELECT max_concurrency FROM governance_capacity_limits
+                   WHERE scope_type='GLOBAL' AND scope_id='global'"""
+            ).fetchone()
+            if "max_concurrency" in limits and active_authorization >= limits["max_concurrency"]:
+                raise ConflictError("Authorization concurrency limit reached")
+            if project_limit is not None and active_project >= project_limit["max_concurrency"]:
+                raise ConflictError("Project concurrency limit reached")
+            active_global = self._active_count(conn, now_text=now_text)
+            if global_limit is not None and active_global >= global_limit["max_concurrency"]:
+                raise ConflictError("Global concurrency limit reached")
+
             token = row["fencing_token"] + 1
             conn.execute(
                 """UPDATE dispatch_intents SET state='CLAIMED',claim_owner=?,
