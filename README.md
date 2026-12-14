@@ -45,8 +45,10 @@ Requiere Python 3.11 o superior. El núcleo usa biblioteca estándar.
 ```bash
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install -e .
-python -m unittest discover -s tests -v
+bash scripts/verify_f1.sh
+
+# Or run only the unit suite:
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
 La licencia de distribución continúa pendiente de decisión formal.
