@@ -60,6 +60,36 @@ class OpenAICompatibleModel:
         self._timeout = float(timeout_seconds)
         self._max_tokens = max_tokens
 
+    def check_model_available(self) -> None:
+        """Verify provider connectivity and exact model availability via GET /models."""
+        endpoint = self._endpoint.rsplit("/", 1)[0] + "/models"
+        headers = {"Accept": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = "Bearer " + self._api_key
+        request = Request(endpoint, headers=headers, method="GET")
+        try:
+            with urlopen(request, timeout=self._timeout) as response:
+                raw = response.read(_MAX_RESPONSE_BYTES + 1)
+        except HTTPError as exc:
+            raise ModelGatewayError(f"model provider returned HTTP {exc.code} during model check") from None
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ModelGatewayError(
+                f"model provider connectivity check failed: {type(exc).__name__}"
+            ) from None
+        if len(raw) > _MAX_RESPONSE_BYTES:
+            raise ModelGatewayError("model provider model list exceeds the 1 MiB limit")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+            models = payload["data"]
+            identifiers = {
+                item["id"] for item in models
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
+        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
+            raise ModelGatewayError("model provider returned an invalid model list") from None
+        if self._model not in identifiers:
+            raise ModelGatewayError("configured model is not available from the provider")
+
     def complete(
         self,
         *,
