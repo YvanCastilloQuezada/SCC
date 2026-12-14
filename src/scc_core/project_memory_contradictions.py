@@ -18,9 +18,12 @@ from .project_memory_candidates import ProjectMemoryCandidate
 
 _MAX_RECORDS = 2_000
 _NEGATION_MARKERS = (
-    re.compile(r"\bno\s+(?P<claim>.+)", re.IGNORECASE),
-    re.compile(r"\bnot\s+(?P<claim>.+)", re.IGNORECASE),
-    re.compile(r"\bnever\s+(?P<claim>.+)", re.IGNORECASE),
+    re.compile(r"^(?P<prefix>.*?)\bno\s+(?P<claim>.+)$", re.IGNORECASE),
+    re.compile(r"^(?P<prefix>.*?)\bdoes\s+not\s+(?P<claim>.+)$", re.IGNORECASE),
+    re.compile(r"^(?P<prefix>.*?)\bdo\s+not\s+(?P<claim>.+)$", re.IGNORECASE),
+    re.compile(r"^(?P<prefix>.*?)\bis\s+not\s+(?P<claim>.+)$", re.IGNORECASE),
+    re.compile(r"^(?P<prefix>.*?)\bnot\s+(?P<claim>.+)$", re.IGNORECASE),
+    re.compile(r"^(?P<prefix>.*?)\bnever\s+(?P<claim>.+)$", re.IGNORECASE),
 )
 # These terms can make two statements contextually different. The first
 # release abstains instead of guessing whether their scopes overlap.
@@ -72,7 +75,9 @@ class ProjectMemoryContradictionDetector:
             return None
         if matches:
             match = matches[0]
-            proposition = cls._normalize(match.group("claim"))
+            proposition = cls._normalize(
+                f"{match.group('prefix')} {match.group('claim')}"
+            )
             if not proposition:
                 return None
             return proposition, True
