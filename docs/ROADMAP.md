@@ -1,84 +1,69 @@
-# SCC — Roadmap F0–F8
+# SCC — Roadmap
 
-## F0 — Auditoría y adopción
+## F0 — Arquitectura y calificación tecnológica
+- Congelar autoridad y límites del dominio SCC.
+- Documentar contratos, datos y aceptación.
+- Calificar Cayu y sus dependencias.
+- Delimitar riesgos de aislamiento y operación.
+- Cerrar decisión tecnológica con evidencia.
+Salida: arquitectura aprobada y runtime seleccionado con límites explícitos.
 
-- Inspeccionar repositorios candidatos.
-- Fijar commits y licencias.
-- Analizar dependencias.
-- Evaluar runtime y persistencia.
-- Probar sesiones y recuperación.
-- Evaluar seguridad y sandbox.
-- Comparar Cayu y LangGraph.
-- Emitir decisión documentada.
+## F1 — Runtime Adapter y primer vertical slice
+- Contrato y adaptador Cayu.
+- Identidad/correlación de operaciones.
+- Submit, status, eventos, cancelación y recuperación soportada.
+- Idempotencia, reconciliación y errores normalizados.
+- Primer flujo real de tarea autorizada y recibo SCC.
+Salida: pruebas de conformidad y persistencia después de reinicio.
 
-Criterio de salida: matriz de adopción con evidencia y ADR aprobado.
+## F2 — SCC Core y modelo canónico
+- Proyectos, objetivos, planes, tareas y dependencias.
+- Actores, permisos y aprobaciones.
+- Estado canónico y transiciones.
+- Eventos y auditoría transaccional.
+Salida: operaciones de dominio persistentes y aisladas.
 
-## F1 — Runtime
+## F3 — Memory & Planning
+- Memoria global y por proyecto.
+- Procedencia, revisión y decisiones.
+- Recuperación contextual.
+- Planes versionados y replanificación.
+Salida: recuperar contexto correcto desde proceso nuevo.
 
-- Adaptador de runtime.
-- Sesiones persistentes.
-- Agentes y herramientas.
-- Recuperación.
-- Gestión de errores.
+## F4 — SCC Director y Agent Factory
+- Interpretación de objetivos.
+- Descomposición y priorización.
+- Selección/creación de perfiles.
+- Asignación, supervisión y bloqueo.
+Salida: dirección de tareas con políticas y aceptación explícitas.
 
-## F2 — Comunicación
+## F5 — Model Gateway y fábricas de ingeniería
+- Enrutamiento de modelos/proveedores.
+- Code Factory y Git Factory.
+- Workspace y herramientas controladas.
+- Pruebas y revisión independiente.
+Salida: cambio de software verificable.
 
-- API SCC.
-- MCP server.
-- Correlación de solicitudes.
-- Idempotencia.
-- Estados y errores normalizados.
+## F6 — Browser y Desktop Agents
+- Playwright MCP.
+- Adaptador de escritorio Linux.
+- Permisos, límites y evidencias de acciones.
+Salida: automatización web/escritorio controlada.
 
-## F3 — Memoria y planificación
+## F7 — Evidence, Security y Recovery
+- Recibos, hashes y auditoría.
+- Sandbox y límites comprobados.
+- Aprobaciones y revocación.
+- Pruebas de fallo, reinicio y recuperación.
+Salida: criterios de seguridad y evidencia superados.
 
-- Memoria de sesión.
-- Memoria por proyecto.
-- Decisiones persistentes.
-- Objetivos y tareas.
-- Dependencias y replanificación.
-
-## F4 — Code Factory y Git Factory
-
-- Inventario de repositorios.
-- Análisis de código.
-- Cambios controlados.
-- Diff y revisión.
-- Pruebas.
-- Commits verificables.
-
-## F5 — Browser Agent
-
-- Integración Playwright MCP.
-- Sesiones controladas.
-- Evidencias.
-- Permisos.
-
-## F6 — Desktop Agent
-
-- Adaptador de escritorio.
-- Control de acciones.
-- Registro de eventos.
-- Parada de emergencia.
-
-## F7 — Evidencia y seguridad
-
-- Recibos de ejecución.
-- Hashes.
-- Auditoría.
-- Sandbox.
-- Aprobaciones.
-- Pruebas de políticas.
-- Recuperación ante fallos.
-
-## F8 — Director y Dashboard
-
-- Dirección autónoma.
-- Delegación dinámica.
-- Supervisión.
-- Replanificación.
-- Visualización del estado real.
+## F8 — Copilot, API/MCP y Dashboard operativo
+- Integración bidireccional con clientes.
+- Contexto y herramientas del Copilot.
+- Dashboard de estado real.
+- Operación autónoma supervisada.
+Salida: ciclo integral repetible desde interfaz externa.
 
 ## Regla de avance
 
-Una fase no se considera terminada por haber creado sus carpetas
-o documentos. Requiere implementación, pruebas y evidencia.
+Una fase no se considera terminada por crear documentos, carpetas o mocks. Requiere implementación, pruebas y evidencia reproducible. La secuencia puede ejecutar trabajo documental en paralelo, pero no declarar dependencias satisfechas sin pruebas.
