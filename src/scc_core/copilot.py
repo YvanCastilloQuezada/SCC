@@ -315,10 +315,10 @@ class SCCCopilot:
             )
             if not isinstance(turn, ModelTurn):
                 raise ValidationError("model adapter must return ModelTurn")
-            if turn.content is not None and (
-                not isinstance(turn.content, str) or len(turn.content) > _MAX_MESSAGE_CHARS
-            ):
-                raise ValidationError("model content is invalid or exceeds the 12000 character limit")
+            if turn.content is not None and not isinstance(turn.content, str):
+                raise ValidationError("model content must be text")
+            if turn.content is not None and len(turn.content) > _MAX_MESSAGE_CHARS:
+                raise ValidationError("model content exceeds the 12000 character limit")
             if not isinstance(turn.tool_calls, tuple):
                 raise ValidationError("model tool_calls must be a tuple")
             if not turn.tool_calls:
