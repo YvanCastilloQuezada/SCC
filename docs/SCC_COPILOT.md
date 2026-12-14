@@ -32,10 +32,9 @@ Modules: `scc_core.copilot`, `scc_core.model_gateway`
 ## Not yet implemented
 
 - Provider-specific extensions beyond the OpenAI-compatible chat-completions contract.
-- Persistent conversation/session memory.
-- Trusted user authentication and per-user permission mapping.
+- Production trusted authentication provider and per-user/project permission mapping.
 - Write-capable tools and approval UX.
-- HTTP, ChatGPT, CLI, or MCP transport integration.
+- ChatGPT, CLI, or MCP transport integration.
 - Streaming, cancellation, token/cost accounting, and model selection policy.
 
 ## Security boundary
@@ -53,10 +52,10 @@ they must never call Cayu directly.
 ## Next integration steps
 
 1. Configure a real endpoint/model and validate live inference in the deployment environment.
-2. Add a trusted identity/session boundary.
-3. Connect the Copilot to the SCC API/CLI transport.
+2. Wire a production trusted identity provider into the principal resolver and validate session isolation.
+3. Validate the Copilot HTTP session routes against a live model endpoint.
 4. Add proposal → authorization → approval → execution flows using SCC governance.
-5. Add persistent conversation memory with provenance and project scoping.
+5. Extend memory with provenance and project-scoped authorization after the project access policy exists.
 
 ## HTTP session integration
 
