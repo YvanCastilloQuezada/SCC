@@ -277,6 +277,40 @@ class ExecutionGovernanceTests(unittest.TestCase):
         )
         self.assertEqual(done.state, "SUCCEEDED")
 
+    def test_expired_reconciliation_lease_is_reclaimed_with_new_fence(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="reconcile-reclaim-1", request_digest="r1"
+        )
+        submit_claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter",
+            fencing_token=submit_claim.fencing_token,
+        )
+        self.governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-reclaim", status="UNKNOWN",
+        )
+        first = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler-a", lease_seconds=30
+        )
+        with sqlite3.connect(self.database) as conn:
+            expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            conn.execute(
+                "UPDATE dispatch_intents SET claim_expires_at=? WHERE intent_id=?",
+                (expired, intent.intent_id),
+            )
+        second = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler-b", lease_seconds=30
+        )
+        self.assertGreater(second.fencing_token, first.fencing_token)
+        with self.assertRaises(ConflictError):
+            self.governance.complete_reconciliation(
+                intent.intent_id, worker_id="reconciler-a",
+                fencing_token=first.fencing_token, terminal_status="FAILED",
+                evidence_digest="stale-evidence",
+            )
+
     def test_unknown_without_external_identity_cannot_be_reconciled(self):
         auth = self._authorize(limits={})
         intent, _ = self.governance.create_intent(
