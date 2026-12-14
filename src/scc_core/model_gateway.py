@@ -97,7 +97,7 @@ class OpenAICompatibleModel:
         try:
             data = json.loads(raw.decode("utf-8"))
             message = data["choices"][0]["message"]
-        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError):
+        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError):
             raise ModelGatewayError("model provider returned an invalid chat completion") from None
         content = message.get("content")
         if content is not None and not isinstance(content, str):
