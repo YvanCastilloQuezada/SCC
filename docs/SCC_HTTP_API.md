@@ -20,6 +20,26 @@ All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
 | GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
 | POST | `/v1/operations/dispatch` | Request authorized dispatch |
 
+## Project Director routes
+
+| Method | Route | Purpose |
+|---|---|---|
+| POST | `/v1/objectives` | Create objective |
+| GET | `/v1/objectives?project_id=&limit=&offset=` | List project objectives |
+| POST | `/v1/objectives/{objective_id}/plans` | Create draft plan revision |
+| GET | `/v1/objectives/{objective_id}/plans?limit=&offset=` | List revisions, newest first |
+| GET | `/v1/plan-revisions/{plan_id}` | Read revision |
+| GET | `/v1/plan-revisions/{plan_id}/tasks` | Read task dependencies |
+| POST | `/v1/plan-revisions/{plan_id}/publish` | Publish immutable revision |
+
+Plan creation body:
+
+```json
+{"tasks":[{"task_id":"tsk_...","priority":80,"depends_on":[]},{"task_id":"tsk_...","priority":60,"depends_on":["tsk_..."]}]}
+```
+
+All task IDs must exist in the objective's project. Plan endpoints persist and expose planning data only; they do not schedule or execute task waves.
+
 ## Dispatch example
 
 ```json
