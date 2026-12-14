@@ -122,6 +122,43 @@ class ProjectMemoryContradictionDetectorTests(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
+    def test_quoted_negation_is_not_treated_as_asserted_polarity(self):
+        findings = self.detector.detect(
+            project_id="project-a",
+            candidates=[candidate(
+                "cand-quoted",
+                'El sistema registra la frase "no utiliza SQLite local".',
+            )],
+            memories=[memory(
+                "mem-quoted",
+                'El sistema registra la frase "utiliza SQLite local".',
+            )],
+        )
+        self.assertEqual(findings, [])
+
+    def test_spanish_double_negation_is_not_interpreted_as_negative_claim(self):
+        findings = self.detector.detect(
+            project_id="project-a",
+            candidates=[candidate(
+                "cand-double", "El sistema no deja de utilizar SQLite local."
+            )],
+            memories=[memory(
+                "mem-double", "El sistema deja de utilizar SQLite local."
+            )],
+        )
+        self.assertEqual(findings, [])
+
+    def test_english_litotes_is_not_interpreted_as_negative_claim(self):
+        findings = self.detector.detect(
+            project_id="project-a",
+            candidates=[candidate(
+                "cand-litotes", "The service is not uncommon in production."
+            )],
+            memories=[memory(
+                "mem-litotes", "The service is uncommon in production."
+            )],
+        )
+        self.assertEqual(findings, [])
     def test_record_limit_and_project_validation(self):
         with self.assertRaises(ValidationError):
             self.detector.detect(project_id=" ")
