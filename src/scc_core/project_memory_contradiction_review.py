@@ -214,7 +214,7 @@ class ProjectMemoryContradictionReviewQueue:
     ) -> list[ContradictionReviewCase]:
         if not isinstance(project_id, str) or not project_id.strip():
             raise ValidationError("project_id must be a non-empty string")
-        if status is not None and status not in {"PENDING_REVIEW", "REVIEWED"}:
+        if status is not None and (not isinstance(status, str) or status not in {"PENDING_REVIEW", "REVIEWED"}):
             raise ValidationError("unsupported contradiction review status")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _MAX_PAGE:
             raise ValidationError("limit must be between 1 and 100")
@@ -235,14 +235,14 @@ class ProjectMemoryContradictionReviewQueue:
         self, *, project_id: str, case_id: str, expected: str,
         reviewer: str, annotation_rationale: str, reviewed_at: str | None = None,
     ) -> ContradictionReviewCase:
-        if expected not in _LABELS:
+        if not isinstance(expected, str) or expected not in _LABELS:
             raise ValidationError("expected must be CONFLICT, NO_CONFLICT, or ABSTAIN")
         if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 256:
             raise ValidationError("reviewer must contain 1..256 characters")
         if not isinstance(annotation_rationale, str) or not annotation_rationale.strip() or len(annotation_rationale) > _MAX_RATIONALE:
             raise ValidationError("annotation_rationale must contain 1..4000 characters")
-        timestamp = reviewed_at or utc_now()
-        if not isinstance(timestamp, str):
+        timestamp = utc_now() if reviewed_at is None else reviewed_at
+        if not isinstance(timestamp, str) or not timestamp.strip():
             raise ValidationError("reviewed_at must be an ISO 8601 timestamp")
         try:
             parsed = datetime.fromisoformat(timestamp[:-1] + "+00:00" if timestamp.endswith("Z") else timestamp)
