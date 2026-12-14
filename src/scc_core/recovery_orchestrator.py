@@ -159,6 +159,16 @@ class RecoveryOrchestrator:
 
         if not isinstance(approval_store, RecoveryApprovalStore):
             raise ValidationError("approval_store must be a RecoveryApprovalStore")
+        if not isinstance(approval_id, str) or not approval_id.strip():
+            raise ValidationError("approval_id is required")
+        runner_limit = getattr(worker, "max_batch_size", None)
+        run_batch = getattr(worker, "run_batch", None)
+        if (isinstance(runner_limit, bool) or not isinstance(runner_limit, int)
+                or runner_limit < 1 or not callable(run_batch)):
+            raise ValidationError("worker does not satisfy the bounded reconciliation contract")
+        pending = approval_store.get(approval_id)
+        if len(pending.approved_intent_ids) > min(self.max_batch_size, runner_limit):
+            raise ValidationError("Approved batch exceeds orchestrator or worker capacity")
         approval = approval_store.consume(approval_id, plan=plan)
         return self.execute_approved(
             plan,
