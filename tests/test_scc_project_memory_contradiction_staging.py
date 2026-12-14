@@ -16,6 +16,10 @@ from scc_core.project_memory_contradiction_staging import (
 from scc_core.project_memory_contradiction_evidence import (
     ProjectMemoryContradictionEvidenceStore,
 )
+from scc_core.project_memory_contradiction_lineage import (
+    ProjectMemoryContradictionLineageStore,
+)
+from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
 from scc_core.project_memory_sources import ProjectMemorySourceStore
 from scc_core.store import SQLiteStore
 
@@ -200,6 +204,46 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
             next(item for item in evidence if item.side == "RIGHT").source_id,
             source_a.source_id,
         )
+
+    def test_staging_links_document_evidence_to_ingestion_receipt(self):
+        ingestion = ProjectMemoryIngestionService(self.sources, self.candidates)
+        document = "Dato: El sistema no utiliza SQLite local."
+        result = ingestion.ingest_text_document(
+            project_id=self.project.project_id,
+            source_ref="docs/system-facts.md", title="System facts",
+            content=document, media_type="text/markdown",
+        )
+        candidate = result.candidates[0]
+        self.assertEqual(candidate.category, "FACT")
+        self.memory.add_memory(
+            project_id=self.project.project_id, category="FACT",
+            content="El sistema utiliza SQLite local.", source_type="MANUAL",
+            source_ref="manual:deployment",
+        )
+
+        staged = self.stager.stage_project(project_id=self.project.project_id)
+        self.assertEqual(staged.staged_count, 1)
+        case_id = staged.case_ids[0]
+        evidence = ProjectMemoryContradictionEvidenceStore(
+            self.database
+        ).list_case_evidence(
+            project_id=self.project.project_id, case_id=case_id,
+        )
+        candidate_evidence = next(
+            item for item in evidence if item.side == "LEFT"
+        )
+        lineage = ProjectMemoryContradictionLineageStore(
+            self.database
+        ).list_for_evidence(
+            project_id=self.project.project_id,
+            evidence_id=candidate_evidence.evidence_id,
+        )
+        self.assertEqual(len(lineage), 1)
+        self.assertEqual(lineage[0].record_id, candidate.candidate_id)
+        self.assertEqual(lineage[0].ingestion_id, result.ingestion_id)
+        self.assertEqual(lineage[0].pipeline_version, "paragraph-structured-v2-document-offsets-rule-extractor-v1")
+        self.assertEqual(lineage[0].extractor_version, "rule-extractor-v1")
+        self.assertEqual(lineage[0].rule_id, "fact-explicit-v1")
 
     def test_project_scope_does_not_mix_other_project_records(self):
         source = self.register("project-a.md")
