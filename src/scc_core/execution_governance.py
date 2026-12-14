@@ -1,0 +1,424 @@
+"""Durable, fail-closed execution governance primitives for SCC.
+
+This module records authorization and dispatch intent. It deliberately does
+not call Cayu or start workers. All mutations are transactional in SQLite.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from .errors import AuthorizationError, ConflictError, NotFoundError, ValidationError
+from .store import SQLiteStore
+from .models import new_id, utc_now
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _timestamp(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Timestamp must be valid ISO-8601") from exc
+    if parsed.tzinfo is None:
+        raise ValidationError("Timestamp must include a timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionAuthorization:
+    authorization_id: str
+    project_id: str
+    plan_id: str
+    task_id: str
+    principal_id: str
+    decision: str
+    policy_version: str
+    limits: dict[str, Any]
+    request_digest: str
+    decided_at: str
+    expires_at: str
+    revoked_at: str | None
+    revocation_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchIntent:
+    intent_id: str
+    authorization_id: str
+    project_id: str
+    plan_id: str
+    task_id: str
+    idempotency_key: str
+    request_digest: str
+    state: str
+    claim_owner: str | None
+    claim_expires_at: str | None
+    fencing_token: int
+    attempt_number: int
+    created_at: str
+    updated_at: str
+
+
+class ExecutionGovernanceStore:
+    """SQLite persistence for authorization decisions and safe worker claims."""
+
+    SCHEMA_VERSION = 1
+    ALLOWED_LIMITS = {
+        "max_concurrency", "max_task_count", "deadline_at",
+        "max_wall_seconds", "max_tokens", "max_cost_microunits",
+        "allowed_actions",
+    }
+
+    def __init__(self, database: str | Path) -> None:
+        self.database = str(database)
+        if self.database != ":memory:":
+            Path(self.database).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        # Ensure the canonical SCC tables exist before governance foreign keys.
+        SQLiteStore(self.database)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.database, timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
+        if self.database != ":memory:":
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+        return conn
+
+    def _initialize(self) -> None:
+        with closing(self._connect()) as conn:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS governance_meta (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS execution_authorizations (
+                    authorization_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    plan_id TEXT NOT NULL REFERENCES plan_revisions(plan_id),
+                    task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                    principal_id TEXT NOT NULL,
+                    decision TEXT NOT NULL CHECK(decision IN ('ALLOW','DENY','REQUIRES_APPROVAL')),
+                    policy_version TEXT NOT NULL,
+                    limits_json TEXT NOT NULL,
+                    request_digest TEXT NOT NULL,
+                    decided_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    revocation_reason TEXT,
+                    UNIQUE(authorization_id, project_id, plan_id, task_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_auth_scope
+                    ON execution_authorizations(project_id, plan_id, task_id, decided_at);
+                CREATE TABLE IF NOT EXISTS dispatch_intents (
+                    intent_id TEXT PRIMARY KEY,
+                    authorization_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    plan_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    request_digest TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN (
+                        'PREPARED','CLAIMED','SUBMISSION_STARTED','SUBMITTED',
+                        'RECONCILING','UNKNOWN','SUCCEEDED','FAILED','CANCELLED'
+                    )),
+                    claim_owner TEXT,
+                    claim_expires_at TEXT,
+                    fencing_token INTEGER NOT NULL DEFAULT 0 CHECK(fencing_token >= 0),
+                    attempt_number INTEGER NOT NULL DEFAULT 0 CHECK(attempt_number >= 0),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(authorization_id,project_id,plan_id,task_id)
+                      REFERENCES execution_authorizations(
+                        authorization_id,project_id,plan_id,task_id
+                      ),
+                    UNIQUE(project_id,idempotency_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_intents_claim
+                    ON dispatch_intents(state,claim_expires_at,created_at);
+                CREATE TABLE IF NOT EXISTS governance_events (
+                    event_id TEXT PRIMARY KEY,
+                    aggregate_type TEXT NOT NULL,
+                    aggregate_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+            """)
+            conn.execute(
+                "INSERT OR IGNORE INTO governance_meta(key,value) VALUES('schema_version',?)",
+                (str(self.SCHEMA_VERSION),),
+            )
+            version = int(conn.execute(
+                "SELECT value FROM governance_meta WHERE key='schema_version'"
+            ).fetchone()["value"])
+            if version != self.SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Unsupported governance schema {version}; expected {self.SCHEMA_VERSION}"
+                )
+
+    @staticmethod
+    def _event(conn: sqlite3.Connection, aggregate_type: str,
+               aggregate_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        conn.execute(
+            """INSERT INTO governance_events VALUES(?,?,?,?,?,?)""",
+            (new_id("gev"), aggregate_type, aggregate_id, event_type, utc_now(),
+             json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)),
+        )
+
+    @staticmethod
+    def _authorization(row: sqlite3.Row) -> ExecutionAuthorization:
+        return ExecutionAuthorization(
+            row["authorization_id"], row["project_id"], row["plan_id"],
+            row["task_id"], row["principal_id"], row["decision"],
+            row["policy_version"], json.loads(row["limits_json"]),
+            row["request_digest"], row["decided_at"], row["expires_at"],
+            row["revoked_at"], row["revocation_reason"],
+        )
+
+    @staticmethod
+    def _intent(row: sqlite3.Row) -> DispatchIntent:
+        return DispatchIntent(
+            row["intent_id"], row["authorization_id"], row["project_id"],
+            row["plan_id"], row["task_id"], row["idempotency_key"],
+            row["request_digest"], row["state"], row["claim_owner"],
+            row["claim_expires_at"], row["fencing_token"],
+            row["attempt_number"], row["created_at"], row["updated_at"],
+        )
+
+    @classmethod
+    def _validate_limits(cls, limits: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(limits, dict):
+            raise ValidationError("limits must be an object")
+        unknown = set(limits) - cls.ALLOWED_LIMITS
+        if unknown:
+            raise ValidationError("Unknown execution limits: " + ", ".join(sorted(unknown)))
+        normalized = dict(limits)
+        for key in ("max_concurrency", "max_task_count", "max_wall_seconds",
+                    "max_tokens", "max_cost_microunits"):
+            if key in normalized and (
+                isinstance(normalized[key], bool) or not isinstance(normalized[key], int)
+                or normalized[key] <= 0
+            ):
+                raise ValidationError(f"{key} must be a positive integer")
+        if "deadline_at" in normalized:
+            _timestamp(normalized["deadline_at"])
+        if "allowed_actions" in normalized:
+            actions = normalized["allowed_actions"]
+            if not isinstance(actions, list) or not actions or any(
+                not isinstance(item, str) or not item.strip() for item in actions
+            ):
+                raise ValidationError("allowed_actions must be a non-empty string array")
+            normalized["allowed_actions"] = sorted(set(actions))
+        return normalized
+
+    def authorize(
+        self, *, project_id: str, plan_id: str, task_id: str,
+        principal_id: str, decision: str, policy_version: str,
+        limits: dict[str, Any], expires_at: str, request_digest: str,
+    ) -> ExecutionAuthorization:
+        if decision not in {"ALLOW", "DENY", "REQUIRES_APPROVAL"}:
+            raise ValidationError("Invalid authorization decision")
+        if not principal_id.strip() or not policy_version.strip() or not request_digest.strip():
+            raise ValidationError("principal_id, policy_version and request_digest are required")
+        normalized_limits = self._validate_limits(limits)
+        expiry = _timestamp(expires_at)
+        now = _now()
+        if expiry <= now:
+            raise ValidationError("Authorization expiry must be in the future")
+        authorization = ExecutionAuthorization(
+            new_id("auth"), project_id, plan_id, task_id, principal_id, decision,
+            policy_version, normalized_limits, request_digest, utc_now(),
+            expiry.isoformat(timespec="microseconds"), None, None,
+        )
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            plan = conn.execute(
+                "SELECT project_id,status FROM plan_revisions WHERE plan_id=?", (plan_id,)
+            ).fetchone()
+            if plan is None or plan["project_id"] != project_id:
+                raise NotFoundError("Plan revision not found in project")
+            if plan["status"] != "PUBLISHED":
+                raise AuthorizationError("Execution requires a published plan revision")
+            membership = conn.execute(
+                "SELECT 1 FROM plan_tasks WHERE plan_id=? AND task_id=?",
+                (plan_id, task_id),
+            ).fetchone()
+            if membership is None:
+                raise AuthorizationError("Task is not part of the requested plan revision")
+            task = conn.execute(
+                "SELECT project_id FROM tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if task is None or task["project_id"] != project_id:
+                raise AuthorizationError("Task does not belong to the project")
+            conn.execute(
+                """INSERT INTO execution_authorizations VALUES(
+                    ?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (authorization.authorization_id, project_id, plan_id, task_id,
+                 principal_id, decision, policy_version,
+                 json.dumps(normalized_limits, sort_keys=True, separators=(",", ":")),
+                 request_digest, authorization.decided_at, authorization.expires_at,
+                 None, None),
+            )
+            self._event(conn, "authorization", authorization.authorization_id,
+                        "execution.authorization_decided", {
+                            "project_id": project_id, "plan_id": plan_id,
+                            "task_id": task_id, "principal_id": principal_id,
+                            "decision": decision, "policy_version": policy_version,
+                            "request_digest": request_digest,
+                        })
+            conn.commit()
+        return authorization
+
+    def revoke(self, authorization_id: str, *, reason: str) -> ExecutionAuthorization:
+        if not reason or not reason.strip():
+            raise ValidationError("Revocation reason is required")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM execution_authorizations WHERE authorization_id=?",
+                (authorization_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Authorization not found: {authorization_id}")
+            if row["revoked_at"] is None:
+                revoked_at = utc_now()
+                conn.execute(
+                    """UPDATE execution_authorizations
+                       SET revoked_at=?,revocation_reason=? WHERE authorization_id=?""",
+                    (revoked_at, reason.strip(), authorization_id),
+                )
+                self._event(conn, "authorization", authorization_id,
+                            "execution.authorization_revoked", {"reason": reason.strip()})
+                row = conn.execute(
+                    "SELECT * FROM execution_authorizations WHERE authorization_id=?",
+                    (authorization_id,),
+                ).fetchone()
+            conn.commit()
+        return self._authorization(row)
+
+    def get_authorization(self, authorization_id: str) -> ExecutionAuthorization:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM execution_authorizations WHERE authorization_id=?",
+                (authorization_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Authorization not found: {authorization_id}")
+        return self._authorization(row)
+
+    def create_intent(
+        self, authorization_id: str, *, idempotency_key: str, request_digest: str,
+    ) -> tuple[DispatchIntent, bool]:
+        if not idempotency_key.strip() or not request_digest.strip():
+            raise ValidationError("idempotency_key and request_digest are required")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            auth = conn.execute(
+                "SELECT * FROM execution_authorizations WHERE authorization_id=?",
+                (authorization_id,),
+            ).fetchone()
+            if auth is None:
+                raise NotFoundError(f"Authorization not found: {authorization_id}")
+            if auth["decision"] != "ALLOW":
+                raise AuthorizationError("Authorization decision does not allow execution")
+            if auth["revoked_at"] is not None:
+                raise AuthorizationError("Authorization has been revoked")
+            if _timestamp(auth["expires_at"]) <= _now():
+                raise AuthorizationError("Authorization has expired")
+            existing = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE project_id=? AND idempotency_key=?",
+                (auth["project_id"], idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                if existing["request_digest"] != request_digest:
+                    raise ConflictError("Idempotency key reused with a different request")
+                conn.commit()
+                return self._intent(existing), False
+            intent_id, now = new_id("int"), utc_now()
+            conn.execute(
+                """INSERT INTO dispatch_intents(
+                    intent_id,authorization_id,project_id,plan_id,task_id,
+                    idempotency_key,request_digest,state,claim_owner,claim_expires_at,
+                    fencing_token,attempt_number,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,'PREPARED',NULL,NULL,0,0,?,?)""",
+                (intent_id, authorization_id, auth["project_id"], auth["plan_id"],
+                 auth["task_id"], idempotency_key, request_digest, now, now),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.dispatch_intent_prepared", {
+                            "authorization_id": authorization_id,
+                            "task_id": auth["task_id"], "request_digest": request_digest,
+                        })
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+            return self._intent(row), True
+
+    def claim_intent(
+        self, intent_id: str, *, worker_id: str, lease_seconds: int = 60,
+    ) -> DispatchIntent:
+        if not worker_id or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 1 <= lease_seconds <= 3600:
+            raise ValidationError("lease_seconds must be between 1 and 3600")
+        now = _now()
+        now_text = now.isoformat(timespec="microseconds")
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT i.*,a.decision,a.expires_at,a.revoked_at,a.limits_json
+                   FROM dispatch_intents i JOIN execution_authorizations a
+                   ON a.authorization_id=i.authorization_id WHERE i.intent_id=?""",
+                (intent_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["decision"] != "ALLOW" or row["revoked_at"] is not None:
+                raise AuthorizationError("Execution authorization is not active")
+            if _timestamp(row["expires_at"]) <= now:
+                raise AuthorizationError("Execution authorization has expired")
+            limits = json.loads(row["limits_json"])
+            if "deadline_at" in limits and _timestamp(limits["deadline_at"]) <= now:
+                raise AuthorizationError("Execution deadline has expired")
+            if row["state"] == "CLAIMED" and row["claim_expires_at"] and _timestamp(row["claim_expires_at"]) > now:
+                raise ConflictError("Dispatch intent already has an active claim")
+            if row["state"] not in {"PREPARED", "CLAIMED"}:
+                raise ConflictError("Dispatch intent is not claimable in its current state")
+            token = row["fencing_token"] + 1
+            conn.execute(
+                """UPDATE dispatch_intents SET state='CLAIMED',claim_owner=?,
+                   claim_expires_at=?,fencing_token=?,attempt_number=attempt_number+1,
+                   updated_at=? WHERE intent_id=?""",
+                (worker_id.strip(), lease_until, token, now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id, "execution.intent_claimed", {
+                "worker_id": worker_id.strip(), "fencing_token": token,
+                "claim_expires_at": lease_until,
+            })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def get_intent(self, intent_id: str) -> DispatchIntent:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+        return self._intent(row)
