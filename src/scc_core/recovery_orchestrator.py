@@ -139,3 +139,29 @@ class RecoveryOrchestrator:
 
         result = run_batch(still_eligible)
         return RecoveryExecution(len(approved), len(still_eligible), stale, result)
+
+
+    def execute_with_approval(
+        self,
+        plan: RecoveryPlan,
+        *,
+        approval_id: str,
+        approval_store,
+        worker: ReconciliationBatchRunner,
+    ) -> RecoveryExecution:
+        """Consume a durable, single-use approval before bounded worker handoff.
+
+        The approval is consumed before the worker call. A process crash after
+        consumption therefore fails closed and requires a new operator approval;
+        it never silently replays an already authorized batch.
+        """
+        from .recovery_approvals import RecoveryApprovalStore
+
+        if not isinstance(approval_store, RecoveryApprovalStore):
+            raise ValidationError("approval_store must be a RecoveryApprovalStore")
+        approval = approval_store.consume(approval_id, plan=plan)
+        return self.execute_approved(
+            plan,
+            approved_intent_ids=approval.approved_intent_ids,
+            worker=worker,
+        )
