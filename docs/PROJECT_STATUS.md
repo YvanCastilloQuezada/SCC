@@ -1,42 +1,77 @@
 # SCC — Project Status
 
-Fecha de actualización documental: 2026-12-14.
+Fecha de actualización: 2026-12-14.
 
 Repositorio: YvanCastilloQuezada/SCC
-Rama principal: main
-Rama de trabajo de esta propuesta: architecture/scc-master-architecture
+Base de arquitectura: architecture/scc-master-architecture
+Rama de implementación: feat/f1-scc-core-foundation
 
 ## Estado general
 
-BASE ARQUITECTÓNICA Y CALIFICACIÓN FOCALIZADA. No es una implementación funcional completa.
+- F0: arquitectura documentada en PR #5, abierto y no fusionado.
+- F1: fundación local validada con compilación PASS y 35/35 pruebas unittest PASS en Python 3.14.4. La fase permanece abierta porque falta validar Cayu real, reconciliación y recuperación.
+- F2: planificación DAG y Project Director persistentes/API incorporados parcialmente. Gobernanza de ejecución especificada, todavía no implementada.
+- PR #6 continúa abierto y no debe fusionarse sin instrucción expresa.
 
 ## Decisiones vigentes
 
 - SCC es el producto independiente y autoridad canónica.
-- Project Director Core se incorpora como SCC Director; no se crea un segundo producto.
-- Cayu 0.27.0 está seleccionado para la primera integración controlada mediante SCC Runtime Adapter.
+- Project Director Core se incorpora como SCC Director.
+- Cayu 0.27.0 es el runtime seleccionado para la primera integración controlada.
 - LangGraph queda como referencia comparativa, no como runtime paralelo.
-- Memoria, proyectos, tareas, permisos y evidencias son propiedad de SCC.
-- SQLite es la dirección inicial de persistencia, sujeta a pruebas de recuperación.
-- MCP/API propia es la frontera para clientes externos.
+- SQLite es la persistencia inicial.
+- Clientes externos deben utilizar API/MCP de SCC, no saltarse gobernanza hacia Cayu.
+- Publicar un plan no concede permiso de ejecución.
+- No activar workers autónomos antes de implementar autorización persistente, dispatch intent, claims/leases, fencing, límites y reconciliación.
 
-## Evidencia disponible
+## Código incorporado en esta rama
 
-Existe una calificación local focalizada de Cayu 0.27.0 documentada en la rama de calificación correspondiente. Sus límites están descritos allí: no es perfil completo de release, no prueba proveedor live, no certifica sandbox de producción y no demuestra integración end-to-end de SCC.
+- Modelos de dominio para proyectos, tareas y operaciones.
+- SQLiteStore con esquema inicial, claves foráneas, WAL, sincronización FULL y eventos de auditoría.
+- Persistencia de proyectos, tareas y operaciones.
+- Idempotencia por proyecto y clave; conflicto si el digest de la solicitud cambia.
+- Máquina de estados de operación con transiciones restringidas.
+- SCCService con autorización antes del dispatch y denegaciones registradas.
+- RuntimeAdapter neutral y CayuHTTPTransport contra el contrato de Cayu 0.27.0.
+- API WSGI inicial autenticada para proyectos, tareas y operaciones.
+- Consultas paginadas y acotadas.
+- Identidad API fijada a scc-api-service; no se confía en actor_id del cuerpo.
+- CayuRuntimeAdapter falla de forma cerrada si no existe transporte configurado.
+- Planificador DAG determinista: orden topológico, ondas paralelas y readiness.
+- ProjectDirectorStore: objetivos, revisiones de planes, tareas y dependencias persistentes; publicación idempotente e inmutabilidad de revisiones publicadas.
+- API para crear/listar objetivos, crear/listar planes, recuperar tareas de plan y publicar revisiones.
+- Orden topológico persistido y restaurado al reabrir el almacén.
+- Especificación de gobernanza de ejecución en docs/EXECUTION_GOVERNANCE.md.
 
-## No declarado como terminado
+## Validación local aportada por el usuario
 
-- SCC Runtime Adapter.
-- Backend operativo de SCC.
-- Modelo físico/migraciones de datos.
-- Memoria persistente implementada.
-- SCC Director funcional.
-- Agent Factory funcional.
-- Model Gateway integrado.
-- Sandbox certificado.
-- Flujo end-to-end de creación y verificación de software.
-- Dashboard.
+Última ejecución en /home/arki/SCC, rama feat/f1-scc-core-foundation:
+- Python 3.14.4.
+- COMPILE_STATUS=PASS.
+- 35 pruebas unittest ejecutadas.
+- Ran 35 tests; OK.
+- UNIT_TEST_STATUS=PASS.
+- OVERALL_STATUS=PASS.
+- Árbol de trabajo limpio según git status --short (sin salida).
+- HEAD: 00b4a35 Fix plan revision publish route segment matching.
 
-## Próximo objetivo
+Esta evidencia valida compilación y pruebas unitarias locales. No demuestra integración contra un servidor Cayu real, despliegue supervisado, seguridad de producción ni recuperación end-to-end.
 
-Implementar y probar el primer vertical slice: crear proyecto y tarea en SCC, autorizar una ejecución, despacharla mediante Cayu Adapter, recibir eventos, reconciliar estado y registrar un recibo de evidencia sin perder autoridad canónica.
+## Pendiente
+
+- Verificación live del transporte Cayu 0.27.0.
+- Recepción/replay de eventos Cayu y reconciliación tras reinicio.
+- Autorizaciones persistentes, aprobaciones, expiración y revocación.
+- Dispatch intents, claims, leases, fencing tokens y límites de concurrencia.
+- Recuperación segura de ventanas de fallo sin reenvío ciego.
+- Estado canónico de tareas y criterios de aceptación.
+- Recibos de evidencia SCC.
+- API desplegable con servidor/supervisor y configuración segura.
+- MCP/API bidireccional para Copilot con identidad y permisos reales.
+- Memoria y conocimiento persistentes.
+- Sandbox y pruebas de límites.
+- Integración end-to-end.
+
+## Siguiente objetivo
+
+Implementar la primera capa de Execution Governance como dominio persistente y transaccional. Mantener la ejecución externa desactivada hasta que las pruebas de autorización, idempotencia, leases, fencing, concurrencia, fallos y recuperación pasen. No modificar Cayu upstream.

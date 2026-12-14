@@ -2,86 +2,60 @@
 
 **Autonomous software engineering platform**
 
-SCC es una plataforma independiente para dirigir, planificar,
-ejecutar, verificar y documentar procesos de ingeniería de software
-mediante agentes especializados, modelos de IA y herramientas
-externas integradas bajo contratos controlados.
+SCC es una plataforma independiente para dirigir, planificar, ejecutar,
+verificar y documentar procesos de ingeniería de software mediante agentes,
+modelos y herramientas externas bajo contratos controlados.
 
-## Objetivo
+## Autoridad
 
-Construir un núcleo de ingeniería de software autónomo que pueda:
-
-- Comprender objetivos y convertirlos en planes ejecutables.
-- Crear y administrar agentes especializados.
-- Seleccionar modelos según capacidad y recursos disponibles.
-- Mantener memoria persistente por proyecto.
-- Analizar, crear, modificar y probar código.
-- Gestionar repositorios Git de forma controlada.
-- Operar navegadores y escritorios mediante adaptadores.
-- Registrar evidencias verificables de cada operación.
-- Recuperarse de fallos sin perder el estado del trabajo.
-
-## Principio de autoridad
-
-SCC es la autoridad sobre proyectos, tareas, permisos, estados,
-políticas, memoria y evidencias.
-
-Los componentes externos son herramientas sustituibles.
-Ningún runtime externo debe convertirse en la fuente de verdad
-del sistema.
+SCC es la autoridad canónica sobre proyectos, objetivos, tareas, planes,
+permisos, memoria, decisiones y evidencias. Los runtimes externos ejecutan
+trabajo delegado; no son la fuente de verdad de SCC.
 
 ## Arquitectura
 
-- SCC Director
-- Execution Runtime
-- Agent Factory
-- Model Gateway
-- Memory & Knowledge
-- Planning Engine
-- Code Factory
-- Git Factory
-- Browser Agent
-- Desktop Agent
-- Evidence Engine
-- Security & Governance
-- MCP/API Integration Layer
+Consultar:
+- [Arquitectura maestra](docs/SCC_MASTER_ARCHITECTURE.md)
+- [Contrato Runtime Adapter](docs/SCC_RUNTIME_ADAPTER_CONTRACT.md)
+- [Modelo lógico](docs/SCC_DOMAIN_DATA_MODEL.md)
+- [Escenarios de aceptación](docs/SCC_ACCEPTANCE_SCENARIOS.md)
 
-## Estado del proyecto
+## Código inicial
 
-Fase inicial: F0 — Auditoría y selección tecnológica.
+La primera base ejecutable vive en `src/scc_core`:
+- `SQLiteStore`: persistencia canónica local y auditoría.
+- `SCCService`: coordinación de dominio y dispatch autorizado.
+- `RuntimeAdapter`: puerto neutral para proveedores de ejecución.
+- `CayuRuntimeAdapter`: traducción de estados Cayu → SCC.
+- `CayuHTTPTransport`: integración con `GET /api/task-types`, `POST /api/tasks` y `GET /api/tasks/{id}` del contrato Cayu 0.27.0.
+- `api.py`: API WSGI autenticada para proyectos, tareas y operaciones; los clientes hablan con SCC, nunca directamente con Cayu.
+- `copilot.py`: capa conversacional conectada al Core y Project Director mediante herramientas SCC de solo lectura; consulta proyectos, tareas, objetivos, revisiones y dependencias; no ejecuta ni modifica estado.
+- `model_gateway.py`: adaptador HTTP OpenAI-compatible para modelos locales/hosted; SCC conserva la ejecución de herramientas.
+- `copilot_memory.py`: sesiones persistentes aisladas por principal, memoria conversacional acotada y mensajes append-only.
+- [Fundación SCC Copilot](docs/SCC_COPILOT.md): contrato de modelo, gateway compatible, Project Intelligence, memoria persistente y límites de seguridad.
+- Consultas paginadas y acotadas: proyectos, tareas, operaciones, objetivos y revisiones de planes; recuperación de tareas ordenadas por dependencias.
+- [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): tipos declarados, autenticación y límites.
+- [API HTTP SCC](docs/SCC_HTTP_API.md): rutas, identidad de servicio y límites de seguridad.
+- `DenyByDefaultAuthorizer`: impide dispatch hasta conectar gobernanza real.
 
-No se declara ningún componente integrado, validado o certificado
-hasta disponer de evidencia reproducible.
+## Estado
 
-## Roadmap
+F1 — fundación de dominio y persistencia en implementación inicial.
+El transporte concreto de Cayu 0.27.0, la reconciliación de eventos,
+la aprobación real, la sandbox y el flujo end-to-end siguen pendientes.
+No declarar producción ni PASS sin pruebas reproducibles.
 
-- F0: Auditoría y adopción tecnológica.
-- F1: Runtime.
-- F2: Comunicación MCP/API.
-- F3: Memoria y planificación.
-- F4: Code Factory y Git Factory.
-- F5: Browser Agent.
-- F6: Desktop Agent.
-- F7: Evidencia y seguridad.
-- F8: Director y Dashboard.
+## Desarrollo local
 
-## Principios
+Requiere Python 3.11 o superior. El núcleo usa biblioteca estándar.
 
-1. CERO DEUDA.
-2. No evidence = No done.
-3. Una sola fuente de verdad.
-4. Persistencia verificable.
-5. Seguridad por defecto.
-6. Componentes sustituibles.
-7. Pruebas reproducibles.
-8. Ningún PASS sin evidencia.
+```bash
+python -m venv .venv
+. .venv/bin/activate
+bash scripts/verify_f1.sh
 
-## Documentación
+# Or run only the unit suite:
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
 
-Consultar `docs/` para arquitectura, seguridad, ejecución,
-adopción tecnológica, roadmap y criterios de aceptación.
-
-## Licencia
-
-Pendiente de decisión formal. No se debe asumir una licencia
-de distribución hasta aprobarla explícitamente.
+La licencia de distribución continúa pendiente de decisión formal.

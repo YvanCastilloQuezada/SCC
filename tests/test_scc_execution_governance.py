@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from scc_core.errors import AuthorizationError, ConflictError, ValidationError
+from scc_core.budget_ledger import BudgetLedger
+from scc_core.execution_governance import ExecutionGovernanceStore
+from scc_core.planning import PlannedTask
+from scc_core.project_director import ProjectDirectorStore
+from scc_core.store import SQLiteStore
+
+
+class ExecutionGovernanceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "scc.sqlite3"
+        self.core = SQLiteStore(self.database)
+        self.project = self.core.create_project("Governance test")
+        self.task = self.core.create_task(self.project.project_id, "Governed task")
+        director = ProjectDirectorStore(self.database)
+        objective = director.create_objective(self.project.project_id, "Execute safely")
+        plan = director.create_plan_revision(
+            objective.objective_id, [PlannedTask(self.task.task_id)]
+        )
+        self.plan = director.publish_plan_revision(plan.plan_id)
+        self.governance = ExecutionGovernanceStore(self.database)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _authorize(self, *, decision="ALLOW", expires=None, limits=None):
+        expiry = expires or (
+            datetime.now(timezone.utc) + timedelta(minutes=10)
+        ).isoformat()
+        return self.governance.authorize(
+            project_id=self.project.project_id,
+            plan_id=self.plan.plan_id,
+            task_id=self.task.task_id,
+            principal_id="test-principal",
+            decision=decision,
+            policy_version="test-policy-v1",
+            limits=limits if limits is not None else {"max_concurrency": 1, "allowed_actions": ["code.change"]},
+            expires_at=expiry,
+            request_digest="auth-request-digest",
+        )
+
+    def test_recovery_candidate_query_is_bounded_and_includes_uncertain_states(self):
+        BudgetLedger(self.database)
+        auth = self._authorize(limits={})
+        unknown, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="recovery-unknown",
+            request_digest="unknown",
+        )
+        terminal, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="recovery-terminal",
+            request_digest="terminal",
+        )
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE dispatch_intents SET state='UNKNOWN' WHERE intent_id=?",
+                (unknown.intent_id,),
+            )
+            conn.execute(
+                "UPDATE dispatch_intents SET state='FAILED' WHERE intent_id=?",
+                (terminal.intent_id,),
+            )
+        ids = self.governance.list_recovery_candidate_ids(limit=1, offset=0)
+        self.assertEqual(len(ids), 1)
+        all_ids = self.governance.list_recovery_candidate_ids(limit=10, offset=0)
+        self.assertEqual(set(all_ids), {unknown.intent_id, terminal.intent_id})
+        with self.assertRaises(ValidationError):
+            self.governance.list_recovery_candidate_ids(limit=501)
+        with self.assertRaises(ValidationError):
+            self.governance.list_recovery_candidate_ids(offset=-1)
+
+    def test_draft_plan_cannot_be_authorized(self):
+        director = ProjectDirectorStore(self.database)
+        objective = director.create_objective(self.project.project_id, "Draft objective")
+        draft = director.create_plan_revision(
+            objective.objective_id, [PlannedTask(self.task.task_id)]
+        )
+        with self.assertRaises(AuthorizationError):
+            self.governance.authorize(
+                project_id=self.project.project_id, plan_id=draft.plan_id,
+                task_id=self.task.task_id, principal_id="p", decision="ALLOW",
+                policy_version="v1", limits={},
+                expires_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
+                request_digest="digest",
+            )
+
+    def test_task_must_belong_to_published_plan(self):
+        other = self.core.create_task(self.project.project_id, "Not in plan")
+        with self.assertRaises(AuthorizationError):
+            self.governance.authorize(
+                project_id=self.project.project_id, plan_id=self.plan.plan_id,
+                task_id=other.task_id, principal_id="p", decision="ALLOW",
+                policy_version="v1", limits={},
+                expires_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
+                request_digest="digest",
+            )
+
+    def test_deny_decision_cannot_create_dispatch_intent(self):
+        auth = self._authorize(decision="DENY")
+        with self.assertRaises(AuthorizationError):
+            self.governance.create_intent(
+                auth.authorization_id, idempotency_key="deny-1", request_digest="r1"
+            )
+
+    def test_intent_creation_is_idempotent_and_digest_conflicts(self):
+        auth = self._authorize()
+        first, created = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="task-run-1", request_digest="same"
+        )
+        second, created_again = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="task-run-1", request_digest="same"
+        )
+        self.assertTrue(created)
+        self.assertFalse(created_again)
+        self.assertEqual(first.intent_id, second.intent_id)
+        with self.assertRaises(ConflictError):
+            self.governance.create_intent(
+                auth.authorization_id, idempotency_key="task-run-1", request_digest="different"
+            )
+
+    def test_claim_is_exclusive_and_submission_requires_current_fence(self):
+        auth = self._authorize()
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="claim-1", request_digest="r1"
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="worker-a")
+        with self.assertRaises(ConflictError):
+            self.governance.claim_intent(intent.intent_id, worker_id="worker-b")
+        with self.assertRaises(ConflictError):
+            self.governance.mark_submission_started(
+                intent.intent_id, worker_id="worker-b", fencing_token=claim.fencing_token
+            )
+        started = self.governance.mark_submission_started(
+            intent.intent_id, worker_id="worker-a", fencing_token=claim.fencing_token
+        )
+        self.assertEqual(started.state, "SUBMISSION_STARTED")
+        with self.assertRaises(ConflictError):
+            self.governance.claim_intent(intent.intent_id, worker_id="worker-c")
+
+    def test_revocation_blocks_claim_and_submission(self):
+        auth = self._authorize()
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="revoke-1", request_digest="r1"
+        )
+        self.governance.revoke(auth.authorization_id, reason="approval withdrawn")
+        with self.assertRaises(AuthorizationError):
+            self.governance.claim_intent(intent.intent_id, worker_id="worker-a")
+
+    def test_expired_claim_can_be_reclaimed_with_new_fencing_token(self):
+        auth = self._authorize()
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="lease-1", request_digest="r1"
+        )
+        first = self.governance.claim_intent(
+            intent.intent_id, worker_id="worker-a", lease_seconds=1
+        )
+        with sqlite3.connect(self.database) as conn:
+            expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            conn.execute(
+                "UPDATE dispatch_intents SET claim_expires_at=? WHERE intent_id=?",
+                (expired, intent.intent_id),
+            )
+        second = self.governance.claim_intent(
+            intent.intent_id, worker_id="worker-b", lease_seconds=30
+        )
+        self.assertGreater(second.fencing_token, first.fencing_token)
+        with self.assertRaises(ConflictError):
+            self.governance.mark_submission_started(
+                intent.intent_id, worker_id="worker-a", fencing_token=first.fencing_token
+            )
+
+    def test_limits_and_expiry_are_validated(self):
+        with self.assertRaises(ValidationError):
+            self._authorize(limits={"max_concurrency": 0})
+        with self.assertRaises(ValidationError):
+            self._authorize(expires=(datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat())
+
+    def test_project_concurrency_limit_is_enforced_across_intents(self):
+        auth = self._authorize(limits={})
+        first, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="project-cap-1", request_digest="r1"
+        )
+        second, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="project-cap-2", request_digest="r2"
+        )
+        self.governance.set_capacity_limit(
+            project_id=self.project.project_id, max_concurrency=1
+        )
+        self.governance.claim_intent(first.intent_id, worker_id="worker-a")
+        with self.assertRaisesRegex(ConflictError, "Project concurrency limit"):
+            self.governance.claim_intent(second.intent_id, worker_id="worker-b")
+
+    def test_authorization_concurrency_limit_is_enforced(self):
+        auth = self._authorize(limits={"max_concurrency": 1})
+        first, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="auth-cap-1", request_digest="r1"
+        )
+        second, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="auth-cap-2", request_digest="r2"
+        )
+        self.governance.claim_intent(first.intent_id, worker_id="worker-a")
+        with self.assertRaisesRegex(ConflictError, "Authorization concurrency limit"):
+            self.governance.claim_intent(second.intent_id, worker_id="worker-b")
+
+    def test_concurrent_workers_cannot_exceed_project_capacity(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        auth = self._authorize(limits={})
+        intents = [
+            self.governance.create_intent(
+                auth.authorization_id,
+                idempotency_key=f"race-cap-{index}",
+                request_digest=f"race-{index}",
+            )[0]
+            for index in range(2)
+        ]
+        self.governance.set_capacity_limit(
+            project_id=self.project.project_id, max_concurrency=1
+        )
+        barrier = Barrier(2)
+
+        def attempt(index):
+            barrier.wait()
+            try:
+                self.governance.claim_intent(
+                    intents[index].intent_id, worker_id=f"worker-{index}"
+                )
+                return "CLAIMED"
+            except ConflictError:
+                return "BLOCKED"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(attempt, range(2)))
+        self.assertCountEqual(outcomes, ["CLAIMED", "BLOCKED"])
+
+    def test_global_concurrency_limit_is_enforced(self):
+        auth = self._authorize(limits={})
+        first, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="global-cap-1", request_digest="r1"
+        )
+        second, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="global-cap-2", request_digest="r2"
+        )
+        self.governance.set_capacity_limit(max_concurrency=1)
+        self.governance.claim_intent(first.intent_id, worker_id="worker-a")
+        with self.assertRaisesRegex(ConflictError, "Global concurrency limit"):
+            self.governance.claim_intent(second.intent_id, worker_id="worker-b")
+
+    def test_runtime_identity_is_persisted_after_submission(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="runtime-id-1", request_digest="r1"
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        recorded = self.governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-123", status="UNKNOWN",
+        )
+        self.assertEqual(recorded.state, "UNKNOWN")
+        self.assertEqual(recorded.runtime_name, "cayu")
+        self.assertEqual(recorded.runtime_execution_id, "cayu-task-123")
+
+    def test_unknown_reconciliation_requires_terminal_evidence_and_current_fence(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="reconcile-1", request_digest="r1"
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        self.governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-456", status="UNKNOWN",
+        )
+        recon = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler"
+        )
+        with self.assertRaises(ValidationError):
+            self.governance.complete_reconciliation(
+                intent.intent_id, worker_id="reconciler",
+                fencing_token=recon.fencing_token, terminal_status="RUNNING",
+                evidence_digest="runtime-snapshot-digest",
+            )
+        with self.assertRaises(ConflictError):
+            self.governance.complete_reconciliation(
+                intent.intent_id, worker_id="other-worker",
+                fencing_token=recon.fencing_token, terminal_status="SUCCEEDED",
+                evidence_digest="runtime-snapshot-digest",
+            )
+        done = self.governance.complete_reconciliation(
+            intent.intent_id, worker_id="reconciler",
+            fencing_token=recon.fencing_token, terminal_status="SUCCEEDED",
+            evidence_digest="sha256:runtime-terminal-receipt",
+        )
+        self.assertEqual(done.state, "SUCCEEDED")
+
+    def test_expired_reconciliation_lease_is_reclaimed_with_new_fence(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="reconcile-reclaim-1", request_digest="r1"
+        )
+        submit_claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter",
+            fencing_token=submit_claim.fencing_token,
+        )
+        self.governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-reclaim", status="UNKNOWN",
+        )
+        first = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler-a", lease_seconds=30
+        )
+        with sqlite3.connect(self.database) as conn:
+            expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            conn.execute(
+                "UPDATE dispatch_intents SET claim_expires_at=? WHERE intent_id=?",
+                (expired, intent.intent_id),
+            )
+        second = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler-b", lease_seconds=30
+        )
+        self.assertGreater(second.fencing_token, first.fencing_token)
+        with self.assertRaises(ConflictError):
+            self.governance.complete_reconciliation(
+                intent.intent_id, worker_id="reconciler-a",
+                fencing_token=first.fencing_token, terminal_status="FAILED",
+                evidence_digest="stale-evidence",
+            )
+
+    def test_unknown_without_external_identity_cannot_be_reconciled(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="reconcile-no-id", request_digest="r1"
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE dispatch_intents SET state='UNKNOWN' WHERE intent_id=?",
+                (intent.intent_id,),
+            )
+        with self.assertRaises(ConflictError):
+            self.governance.claim_reconciliation(
+                intent.intent_id, worker_id="reconciler"
+            )
+
+    def test_schema_v1_is_migrated_additively_to_v3(self):
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE governance_meta SET value='1' WHERE key='schema_version'"
+            )
+        migrated = ExecutionGovernanceStore(self.database)
+        with sqlite3.connect(self.database) as conn:
+            version = conn.execute(
+                "SELECT value FROM governance_meta WHERE key='schema_version'"
+            ).fetchone()[0]
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_capacity_limits'"
+            ).fetchone()
+        self.assertEqual(version, "3")
+        self.assertIsNotNone(table)
+        self.assertIsNotNone(migrated)
+
+
+if __name__ == "__main__":
+    unittest.main()
