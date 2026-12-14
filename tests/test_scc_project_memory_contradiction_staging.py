@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import sqlite3
 import tempfile
@@ -136,6 +137,44 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         result = self.stager.stage_project(project_id=self.project.project_id)
         self.assertEqual(result.findings_count, 0)
         self.assertEqual(result.staged_count, 0)
+
+    def test_concurrent_staging_persists_one_case(self):
+        source_a = self.register("concurrent-memory.md")
+        source_b = self.register("concurrent-candidate.md")
+        self.memory.add_memory(
+            project_id=self.project.project_id,
+            category="FACT",
+            content="El sistema utiliza SQLite local.",
+            source_type="DOCUMENT",
+            source_ref=source_a.source_ref,
+            source_digest=source_a.content_digest,
+        )
+        self.candidates.propose(
+            project_id=self.project.project_id,
+            source_id=source_b.source_id,
+            category="FACT",
+            content="El sistema no utiliza SQLite local.",
+        )
+        stagers = [
+            ProjectMemoryContradictionStager(str(self.database))
+            for _ in range(8)
+        ]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(
+                lambda stager: stager.stage_project(project_id=self.project.project_id),
+                stagers,
+            ))
+
+        self.assertEqual(sum(item.staged_count for item in results), 1)
+        self.assertEqual(
+            sum(item.existing_count for item in results), 7
+        )
+        cases = self.stager.review_queue.list_cases(
+            project_id=self.project.project_id
+        )
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].status, "PENDING_REVIEW")
 
     def test_invalid_project_is_rejected(self):
         with self.assertRaises(ValidationError):
