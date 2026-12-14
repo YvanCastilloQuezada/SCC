@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -74,19 +75,11 @@ class RecoveryApprovalStoreTests(unittest.TestCase):
         self.assertEqual(self.store.get(approval.approval_id).state, "ACTIVE")
 
     def test_expired_approval_cannot_be_consumed(self):
-        expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
-        approval = self.store.create(
-            self.plan, approved_intent_ids=("intent-a",),
-            approver_id="operator-1", reason="Expired approval",
-            expires_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
-        )
-        with self.governance._connect() as conn:
-            conn.execute(
-                "UPDATE recovery_approvals SET expires_at=? WHERE approval_id=?",
-                (expired, approval.approval_id),
-            )
-        with self.assertRaises(AuthorizationError):
-            self.store.consume(approval.approval_id, plan=self.plan)
+        approval = self.create()
+        future = datetime.now(timezone.utc) + timedelta(hours=25)
+        with patch("scc_core.recovery_approvals._now", return_value=future):
+            with self.assertRaises(AuthorizationError):
+                self.store.consume(approval.approval_id, plan=self.plan)
 
     def test_revoked_approval_cannot_be_consumed(self):
         approval = self.create()
