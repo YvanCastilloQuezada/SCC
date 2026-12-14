@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from scc_core.project_memory import ProjectMemoryStore
+from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
+from scc_core.project_memory_contradiction_staging import (
+    ProjectMemoryContradictionStager,
+)
+from scc_core.project_memory_sources import ProjectMemorySourceStore
+from scc_core.store import SQLiteStore
+
+
+class ProjectMemoryContradictionStagerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "scc.sqlite3"
+        self.core = SQLiteStore(self.database)
+        self.project = self.core.create_project("Staging project")
+        self.other = self.core.create_project("Other project")
+        self.memory = ProjectMemoryStore(self.database)
+        self.sources = ProjectMemorySourceStore(self.database)
+        self.candidates = ProjectMemoryCandidateStore(self.database)
+        self.stager = ProjectMemoryContradictionStager(str(self.database))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def register(self, ref: str):
+        digest = hashlib.sha256(ref.encode("utf-8")).hexdigest()
+        return self.sources.register_source(
+            project_id=self.project.project_id,
+            source_type="DOCUMENT",
+            source_ref=ref,
+            title=ref,
+            content_digest=digest,
+            media_type="text/markdown",
+        )
+
+    def test_detector_finding_is_staged_with_source_references_and_is_idempotent(self):
+        source_a = self.register("architecture.md#memory")
+        source_b = self.register("deployment.md#candidate")
+        self.memory.add_memory(
+            project_id=self.project.project_id,
+            category="FACT",
+            content="El sistema utiliza SQLite local.",
+            source_type="DOCUMENT",
+            source_ref=source_a.source_ref,
+            source_digest=source_a.content_digest,
+        )
+        self.candidates.propose(
+            project_id=self.project.project_id,
+            source_id=source_b.source_id,
+            category="FACT",
+            content="El sistema no utiliza SQLite local.",
+        )
+
+        first = self.stager.stage_project(project_id=self.project.project_id)
+        self.assertEqual(first.findings_count, 1)
+        self.assertEqual(first.staged_count, 1)
+        self.assertEqual(first.existing_count, 0)
+        self.assertEqual(len(first.case_ids), 1)
+
+        case = self.stager.review_queue.get_case(
+            project_id=self.project.project_id, case_id=first.case_ids[0],
+        )
+        self.assertEqual(case.status, "PENDING_REVIEW")
+        self.assertEqual(case.left_content, "El sistema no utiliza SQLite local.")
+        self.assertEqual(case.right_content, "El sistema utiliza SQLite local.")
+        self.assertIn("deployment.md#candidate::scc-candidate:", case.left_source_ref)
+        self.assertEqual(case.right_source_ref, "architecture.md#memory")
+        self.assertIsNone(case.expected)
+
+        second = self.stager.stage_project(project_id=self.project.project_id)
+        self.assertEqual(second.findings_count, 1)
+        self.assertEqual(second.staged_count, 0)
+        self.assertEqual(second.existing_count, 1)
+        self.assertEqual(second.case_ids, ())
+
+    def test_candidate_document_offsets_are_preserved_in_source_reference(self):
+        source = self.register("specification.md")
+        candidate = self.candidates.propose(
+            project_id=self.project.project_id,
+            source_id=source.source_id,
+            category="FACT",
+            content="El sistema no utiliza SQLite local.",
+        )
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                """INSERT INTO project_memory_candidate_evidence
+                   (evidence_id,project_id,candidate_id,rule_id,extractor_version,
+                    coordinate_space,start_offset,end_offset,evidence_text,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                ("evidence-1", self.project.project_id, candidate.candidate_id,
+                 "rule-test", "extractor-test", "document_text_chars",
+                 120, 158, candidate.content, "2026-12-14T00:00:00Z"),
+            )
+        self.memory.add_memory(
+            project_id=self.project.project_id,
+            category="FACT",
+            content="El sistema utiliza SQLite local.",
+            source_type="MANUAL",
+            source_ref="manual:deployment",
+        )
+
+        result = self.stager.stage_project(project_id=self.project.project_id)
+        self.assertEqual(result.staged_count, 1)
+        case = self.stager.review_queue.get_case(
+            project_id=self.project.project_id, case_id=result.case_ids[0],
+        )
+        self.assertIn(":document-chars:120-158", case.left_source_ref)
+
+    def test_project_scope_does_not_mix_other_project_records(self):
+        source = self.register("project-a.md")
+        self.memory.add_memory(
+            project_id=self.other.project_id,
+            category="FACT",
+            content="El sistema utiliza SQLite local.",
+            source_type="MANUAL",
+            source_ref="manual:other",
+        )
+        self.candidates.propose(
+            project_id=self.project.project_id,
+            source_id=source.source_id,
+            category="FACT",
+            content="El sistema no utiliza SQLite local.",
+        )
+        result = self.stager.stage_project(project_id=self.project.project_id)
+        self.assertEqual(result.findings_count, 0)
+        self.assertEqual(result.staged_count, 0)
+
+    def test_invalid_project_is_rejected(self):
+        with self.assertRaises(Exception):
+            self.stager.stage_project(project_id=" ")
+
+
+if __name__ == "__main__":
+    unittest.main()
