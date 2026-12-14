@@ -340,3 +340,35 @@ Module: `scc_core.project_memory_extraction`.
 - The extractor pipeline version is part of the ingestion idempotency key. The
   coordinate-semantics change creates a new reproducible ingestion run instead
   of replaying proposals with legacy excerpt-local offsets.
+
+
+## Real model gateway configuration and startup
+
+The real-model HTTP composition is available through
+`create_copilot_http_app_from_env()` in `scc_core.copilot_http`. It reads:
+
+| Variable | Required | Default |
+|---|---:|---|
+| `SCC_MODEL_BASE_URL` | Yes | — |
+| `SCC_MODEL_NAME` | Yes | — |
+| `SCC_MODEL_API_KEY` | No | None |
+| `SCC_MODEL_TIMEOUT_SECONDS` | No | 60 |
+| `SCC_MODEL_MAX_TOKENS` | No | 2048 |
+
+The base URL is the API root, for example `http://127.0.0.1:8080/v1`.
+The startup factory checks `GET /models` by default and requires an exact
+match for the configured model ID before constructing the HTTP application.
+Set `verify_model=False` only for controlled tests or deployments whose
+provider intentionally does not implement the model-list endpoint; this skips
+the preflight and does not establish provider availability.
+
+The model API key is excluded from the configuration representation and is
+never written to logs by this module. Supply secrets through the deployment
+secret manager or process environment, not source control. Provider errors
+are reduced to status/type messages; response bodies and credentials are not
+exposed.
+
+This preflight establishes endpoint reachability and advertised model identity,
+not successful inference, tool-call compatibility, GPU readiness, model
+quality, or production security. A real inference smoke test against the
+selected runtime is still required before operational acceptance.
