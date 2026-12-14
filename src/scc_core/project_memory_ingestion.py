@@ -312,7 +312,7 @@ class ProjectMemoryIngestionService:
     def _ingest_prepared_document(
         self, *, project: str, ref: str, clean_title: str,
         normalized_type: str, raw: bytes, digest: str,
-        excerpts: list[str], pipeline_version: str,
+        excerpts: list[tuple[str, int, int]], pipeline_version: str,
     ) -> ProjectMemoryIngestionResult:
         now = utc_now()
         with closing(self._connect()) as conn:
