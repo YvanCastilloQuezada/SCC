@@ -239,7 +239,7 @@ Module: `scc_core.project_memory_ingestion`.
 - DOCX is read in memory with the Python standard library. The reader parses only `word/document.xml`; it does not extract archive members to disk, execute macros, or resolve external relationships.
 - PDF uses the optional `pypdf` dependency, installed with `pip install -e '.[documents]'`. Encrypted, malformed, and over-limit PDFs are rejected.
 - Binary reader limits: 1,000,000 input bytes; DOCX maximum 128 ZIP entries, 5,000,000 expanded bytes, compression ratio 100, and 5,000 paragraphs; PDF maximum 200 pages; extracted text maximum 1,000,000 characters.
-- The source revision is registered using source type `DOCUMENT`. Extracted text is segmented deterministically on blank lines. Each excerpt becomes a `NOTE` candidate in `PROPOSED`; long paragraphs are split within the 20,000-character limit.
+- The source revision is registered using source type `DOCUMENT`. Extracted text is segmented deterministically on blank lines. Each excerpt is classified by the conservative rule extractor and becomes a typed `PROPOSED` candidate; long paragraphs are split within the 20,000-character limit.
 - Text and binary documents use distinct pipeline-version keys. Replays of the same bytes and parser version return the original candidates; parser revisions can create a new ingestion run.
 - This ingestion service performs binary/text reading and deterministic segmentation. Structured classification is a separate, conservative proposal-generation stage described below; ingestion itself does not accept memory, validate claims, call a model, or execute actions.
 - A reviewer must still accept or reject every candidate through `ProjectMemoryCandidateStore`.
@@ -248,7 +248,7 @@ Atomicity and idempotency:
 
 - The ingestion service requires the source registry and candidate store to use the same file-backed SQLite database.
 - A single `BEGIN IMMEDIATE` transaction creates/reuses the source revision, inserts every candidate and its `PROPOSED` event, and writes an immutable ingestion receipt.
-- The receipt is uniquely keyed by project, stable source reference, exact content digest, normalized media type, and pipeline version (`paragraph-note-v1` for text; versioned document-reader pipeline for PDF/DOCX). Repeating the same revision returns the original ingestion ID and candidate IDs; it does not create duplicate proposals.
+- The receipt is uniquely keyed by project, stable source reference, exact content digest, normalized media type, and pipeline version (`paragraph-structured-v1-rule-extractor-v1` for text; versioned document-reader and extractor pipeline for PDF/DOCX). Repeating the same revision returns the original ingestion ID and candidate IDs; it does not create duplicate proposals.
 - A failed write rolls back the source, all candidates/events, and the receipt together.
 - The result exposes `ingestion_id` and `reused` so callers can distinguish a new run from an idempotent replay.
 - The receipt is append-only. Candidate review remains a separate later operation; replay returns the candidates' current lifecycle states.
@@ -276,3 +276,21 @@ Module: `scc_core.project_memory_extraction`.
   each `PROPOSED` candidate and connect it to the existing accept/reject
   lifecycle. Until that integration is validated, document ingestion continues
   to stage its existing NOTE candidates.
+
+
+### Evidence attached to extracted candidates
+
+- Each ingestion-created candidate receives one immutable row in
+  `project_memory_candidate_evidence`, committed in the same SQLite transaction
+  as the candidate, its `PROPOSED` lifecycle event, and the ingestion receipt.
+- Evidence stores the exact candidate excerpt, rule identifier, extractor
+  version, and character offsets.
+- The current coordinate space is explicitly
+  `candidate_text_chars`: offsets are relative to the candidate excerpt, not
+  byte offsets in the original PDF/DOCX or offsets in the full extracted text.
+  The source revision's SHA-256 digest and registered source reference identify
+  the original artifact. Full-document coordinate mapping is a later enhancement.
+- Evidence rows are append-only and project-scoped. They do not establish truth
+  and do not change the human accept/reject requirement.
+- The extractor pipeline version is part of the ingestion idempotency key, so
+  a future rule-set revision can produce a distinct, reproducible ingestion run.
