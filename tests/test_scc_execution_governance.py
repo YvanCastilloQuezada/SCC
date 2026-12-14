@@ -42,7 +42,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
             principal_id="test-principal",
             decision=decision,
             policy_version="test-policy-v1",
-            limits=limits or {"max_concurrency": 1, "allowed_actions": ["code.change"]},
+            limits=limits if limits is not None else {"max_concurrency": 1, "allowed_actions": ["code.change"]},
             expires_at=expiry,
             request_digest="auth-request-digest",
         )
