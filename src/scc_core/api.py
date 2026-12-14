@@ -152,7 +152,7 @@ def _route(service: SCCService, method: str, path: str,
         ), "200 OK"
 
     if method == "POST" and path == "/v1/operations/dispatch":
-        required = ("project_id", "task_id", "actor_id", "action", "idempotency_key")
+        required = ("project_id", "task_id", "action", "idempotency_key")
         missing = [key for key in required if not body.get(key)]
         if missing:
             raise ValidationError(f"Missing required fields: {', '.join(missing)}")
@@ -161,7 +161,7 @@ def _route(service: SCCService, method: str, path: str,
             raise ValidationError("payload must be a JSON object")
         operation = service.dispatch(
             project_id=body["project_id"], task_id=body["task_id"],
-            actor_id=body["actor_id"], action=body["action"], payload=payload,
+            actor_id="scc-api-service", action=body["action"], payload=payload,
             idempotency_key=body["idempotency_key"],
         )
         return operation, "202 Accepted"
