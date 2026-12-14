@@ -353,9 +353,12 @@ class SCCCopilotSessionService:
             session_id=session_id, principal_id=principal_id,
             role="user", content=user_message,
         )
-        response = self._copilot.respond(
-            user_message, history=history, project_id=session.project_id
-        )
+        if session.project_id is None:
+            response = self._copilot.respond(user_message, history=history)
+        else:
+            response = self._copilot.respond(
+                user_message, history=history, project_id=session.project_id
+            )
         if response.content:
             self._memory.append_message(
                 session_id=session_id, principal_id=principal_id,
