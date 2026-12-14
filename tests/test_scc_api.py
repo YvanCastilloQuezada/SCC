@@ -9,6 +9,7 @@ from pathlib import Path
 from scc_core.api import create_app
 from scc_core.copilot import CopilotResponse
 from scc_core.copilot_memory import CopilotMemoryStore, SCCCopilotSessionService
+from scc_core.identity import AuthenticatedPrincipal
 from scc_core.service import SCCService
 from scc_core.store import SQLiteStore
 
@@ -173,7 +174,7 @@ class SCCAPITests(unittest.TestCase):
         sessions = SCCCopilotSessionService(copilot=FakeCopilot(), memory=memory)
         self.app = create_app(
             self.service, "unit-test-token", copilot_sessions=sessions,
-            principal_resolver=lambda environ: environ.get("scc.authenticated_principal"),
+            principal_resolver=lambda environ: (AuthenticatedPrincipal(environ["scc.authenticated_principal"], frozenset({"copilot:use"}), "test-issuer") if isinstance(environ.get("scc.authenticated_principal"), str) and environ["scc.authenticated_principal"].strip() else None),
         )
         denied, _ = self.request("POST", "/v1/copilot/sessions", {"title": "Sin identidad"})
         self.assertEqual(denied["status"], "403 Forbidden")
@@ -199,6 +200,46 @@ class SCCAPITests(unittest.TestCase):
         )
         self.assertEqual(foreign["status"], "404 Not Found")
         self.assertEqual(body["error"], "Copilot session not found")
+
+    def test_copilot_http_rejects_untyped_or_unprivileged_principals(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                return CopilotResponse("must not run", (), 1)
+
+        sessions = SCCCopilotSessionService(
+            copilot=FakeCopilot(), memory=CopilotMemoryStore(self.service.store.database)
+        )
+
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=lambda environ: environ.get("scc.authenticated_principal"),
+        )
+        untyped, _ = self.request(
+            "POST", "/v1/copilot/sessions", {"title": "Unverified"},
+            principal="user-a",
+        )
+        self.assertEqual(untyped["status"], "403 Forbidden")
+
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=lambda _environ: AuthenticatedPrincipal(
+                "user-a", frozenset(), "test-issuer"
+            ),
+        )
+        unprivileged, body = self.request(
+            "POST", "/v1/copilot/sessions", {"title": "No permission"},
+            principal="user-a",
+        )
+        self.assertEqual(unprivileged["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
+    def test_authenticated_principal_rejects_invalid_claims(self):
+        with self.assertRaises(ValueError):
+            AuthenticatedPrincipal("user-a", {"copilot:use"}, "test-issuer")
+        with self.assertRaises(ValueError):
+            AuthenticatedPrincipal("user-a", frozenset({"bad\\npermission"}), "test-issuer")
+        with self.assertRaises(ValueError):
+            AuthenticatedPrincipal(" " * 2, frozenset(), "test-issuer")
 
     def test_copilot_http_rejects_client_supplied_identity_fields(self):
         class FakeCopilot:
