@@ -6,7 +6,8 @@ from typing import Iterable
 
 from .project_memory_contradictions import ProjectMemoryContradictionDetector
 
-_LABELS = ("CONFLICT", "NO_CONFLICT", "ABSTAIN")
+_EXPECTED_LABELS = ("CONFLICT", "NO_CONFLICT")
+_ACTUAL_LABELS = ("CONFLICT", "NO_CONFLICT", "ABSTAIN")
 _REQUIRED = {
     "case_id", "left_content", "right_content",
     "left_category", "right_category", "expected",
@@ -69,7 +70,7 @@ class ProjectMemoryContradictionEvaluator:
 
         results: list[ContradictionEvaluationCaseResult] = []
         seen_ids: set[str] = set()
-        matrix = {expected: {actual: 0 for actual in _LABELS} for expected in _LABELS}
+        matrix = {expected: {actual: 0 for actual in _ACTUAL_LABELS} for expected in _EXPECTED_LABELS}
 
         for index, case in enumerate(cases):
             if not isinstance(case, dict) or not _REQUIRED.issubset(case):
@@ -82,7 +83,7 @@ class ProjectMemoryContradictionEvaluator:
             seen_ids.add(case_id)
 
             expected = case["expected"]
-            if expected not in _LABELS:
+            if expected not in _EXPECTED_LABELS:
                 raise ValueError(f"case {case_id} has an unsupported expected label")
             text_fields = (
                 "left_content", "right_content", "left_category", "right_category"
@@ -119,7 +120,7 @@ class ProjectMemoryContradictionEvaluator:
             and precision + recall > 0 else None
         )
         total = len(results)
-        abstentions = matrix["CONFLICT"]["ABSTAIN"] + matrix["NO_CONFLICT"]["ABSTAIN"] + matrix["ABSTAIN"]["ABSTAIN"]
+        abstentions = matrix["CONFLICT"]["ABSTAIN"] + matrix["NO_CONFLICT"]["ABSTAIN"]
         return ContradictionEvaluationReport(
             corpus_version=corpus_version.strip(),
             detector_version=self.detector.VERSION,
