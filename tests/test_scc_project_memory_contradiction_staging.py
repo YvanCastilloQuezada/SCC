@@ -78,8 +78,8 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
             project_id=self.project.project_id, case_id=first.case_ids[0],
         )
         self.assertEqual(case.status, "PENDING_REVIEW")
-        self.assertEqual(case.left_content, "El sistema no utiliza SQLite local.")
-        self.assertEqual(case.right_content, "El sistema utiliza SQLite local.")
+        self.assertEqual(case.left_content, "Dato: El sistema no utiliza SQLite local.")
+        self.assertEqual(case.right_content, "Dato: El sistema utiliza SQLite local.")
         self.assertIn("deployment.md#candidate::scc-candidate:", case.left_source_ref)
         self.assertEqual(case.right_source_ref, "architecture.md#memory")
         self.assertIsNone(case.expected)
@@ -250,7 +250,7 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         accepted_source = ingestion.ingest_text_document(
             project_id=self.project.project_id,
             source_ref="docs/accepted-claim.md", title="Accepted claim",
-            content="El sistema utiliza SQLite local.",
+            content="Dato: El sistema utiliza SQLite local.",
             media_type="text/markdown",
         )
         accepted_candidate = accepted_source.candidates[0]
@@ -264,11 +264,11 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
             project_id=self.project.project_id,
             source_id=contrary_source.source_id,
             category="FACT",
-            content="El sistema no utiliza SQLite local.",
+            content="Dato: El sistema no utiliza SQLite local.",
         )
 
         staged = self.stager.stage_project(project_id=self.project.project_id)
-        self.assertEqual(staged.findings_count, 1)
+        self.assertEqual(staged.findings_count, 1
         self.assertEqual(staged.staged_count, 1)
         case_id = staged.case_ids[0]
         evidence = ProjectMemoryContradictionEvidenceStore(
