@@ -92,15 +92,18 @@ class ProjectMemoryDuplicateDetectorTests(unittest.TestCase):
         findings = self.detector.detect(
             project_id="project-a",
             candidates=[
+                candidate("cand-active", "Texto idéntico."),
                 candidate("cand-rejected", "Texto idéntico.", status="REJECTED"),
                 candidate("cand-other", "Texto idéntico.", project_id="project-b"),
             ],
             memories=[
-                memory("mem-superseded", "Texto idéntico.", supersedes_memory_id="mem-new"),
+                memory("mem-old", "Texto idéntico."),
+                memory("mem-new", "Texto idéntico.", supersedes_memory_id="mem-old"),
                 memory("mem-other", "Texto idéntico.", project_id="project-b"),
             ],
         )
-        self.assertEqual(findings, [])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].right_id, "mem-new")
 
     def test_proposed_candidates_and_active_memories_are_compared(self):
         findings = self.detector.detect(
