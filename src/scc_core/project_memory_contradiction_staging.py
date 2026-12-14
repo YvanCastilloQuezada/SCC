@@ -228,12 +228,35 @@ class ProjectMemoryContradictionStager:
                     project_id=project_id, memory_id=memory.memory_id,
                 )
             except NotFoundError:
-                self.evidence_store.record_evidence(
-                    project_id=project_id, case_id=case_id, side=side,
-                    provenance_status="LEGACY_UNRESOLVED",
-                    source_ref=memory.source_ref,
-                )
-                return
+                # Legacy/manual memory may lack an explicit link while still
+                # matching an exact registered source tuple. Resolve only when
+                # both immutable reference and digest match.
+                source = None
+                offset = 0
+                while True:
+                    page = self.source_store.list_sources(
+                        project_id=project_id, limit=100, offset=offset,
+                    )
+                    match = next((
+                        item for item in page
+                        if item.source_type == memory.source_type
+                        and item.source_ref == memory.source_ref
+                        and memory.source_digest is not None
+                        and item.content_digest == memory.source_digest
+                    ), None)
+                    if match is not None:
+                        source = match
+                        break
+                    if len(page) < 100 or offset >= 2_000:
+                        break
+                    offset += len(page)
+                if source is None:
+                    self.evidence_store.record_evidence(
+                        project_id=project_id, case_id=case_id, side=side,
+                        provenance_status="LEGACY_UNRESOLVED",
+                        source_ref=memory.source_ref,
+                    )
+                    return
             self.evidence_store.record_evidence(
                 project_id=project_id, case_id=case_id, side=side,
                 provenance_status="SOURCE_REVISION_ONLY",
