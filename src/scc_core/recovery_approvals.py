@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from contextlib import closing\nfrom dataclasses import dataclass
 from datetime import timedelta
 from typing import Iterable
 
@@ -39,7 +39,7 @@ class RecoveryApprovalStore:
         if not isinstance(governance, ExecutionGovernanceStore):
             raise ValidationError("governance must be an ExecutionGovernanceStore")
         self.governance = governance
-        with self.governance._connect() as conn:
+        with closing(self.governance._connect()) as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS recovery_approvals (
                     approval_id TEXT PRIMARY KEY,
@@ -123,7 +123,7 @@ class RecoveryApprovalStore:
         approval_id = new_id("rap")
         approved_at = utc_now()
         digest = self._plan_digest(plan)
-        with self.governance._connect() as conn:
+        with closing(self.governance._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """INSERT INTO recovery_approvals(
@@ -156,7 +156,7 @@ class RecoveryApprovalStore:
         )
 
     def get(self, approval_id: str) -> RecoveryApproval:
-        with self.governance._connect() as conn:
+        with closing(self.governance._connect()) as conn:
             row = conn.execute(
                 """SELECT a.*,s.state FROM recovery_approvals a
                    JOIN recovery_approval_state s USING(approval_id)
@@ -173,7 +173,7 @@ class RecoveryApprovalStore:
     def consume(self, approval_id: str, *, plan: RecoveryPlan) -> RecoveryApproval:
         digest = self._plan_digest(plan)
         now = _now()
-        with self.governance._connect() as conn:
+        with closing(self.governance._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """SELECT a.*,s.state FROM recovery_approvals a
@@ -215,7 +215,7 @@ class RecoveryApprovalStore:
             raise ValidationError("actor_id is required")
         if not isinstance(reason, str) or not reason.strip():
             raise ValidationError("reason is required")
-        with self.governance._connect() as conn:
+        with closing(self.governance._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """SELECT a.*,s.state FROM recovery_approvals a
