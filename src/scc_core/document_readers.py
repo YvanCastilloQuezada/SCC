@@ -107,6 +107,8 @@ class ProjectMemoryDocumentReader:
         except (zipfile.BadZipFile, KeyError, OSError, RuntimeError) as exc:
             raise ValidationError("malformed or unreadable DOCX document") from exc
 
+        if b"<!DOCTYPE" in xml_bytes.upper() or b"<!ENTITY" in xml_bytes.upper():
+            raise ValidationError("DOCX XML declarations and entities are not supported")
         try:
             root = ElementTree.fromstring(xml_bytes)
         except ElementTree.ParseError as exc:
