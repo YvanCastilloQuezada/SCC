@@ -28,6 +28,8 @@ class FakeGovernance:
         self.intents = intents
     def get_intent(self, intent_id):
         return self.intents[intent_id]
+    def list_recovery_candidate_ids(self, *, limit=20, offset=0):
+        return tuple(self.intents)[offset:offset + limit]
 
 
 class FakeBudget:
@@ -120,6 +122,36 @@ class RecoveryManagerTests(unittest.TestCase):
             manager.assess(["a", "b", "c"])
         with self.assertRaises(ValidationError):
             manager.assess(["a", "a"])
+
+    def test_discover_uses_bounded_pagination_and_assesses_candidates(self):
+        manager = self.manager(
+            {
+                "i1": FakeIntent("i1", "UNKNOWN"),
+                "i2": FakeIntent("i2", "SUBMITTED"),
+                "i3": FakeIntent("i3", "RECONCILING"),
+            },
+            {
+                "i1": FakeReservation("UNKNOWN"),
+                "i2": FakeReservation("RESERVED"),
+                "i3": FakeReservation("UNKNOWN"),
+            },
+            limit=2,
+        )
+        first = manager.discover(limit=2, offset=0)
+        second = manager.discover(limit=2, offset=2)
+        self.assertEqual([item.intent_id for item in first.assessments], ["i1", "i2"])
+        self.assertEqual([item.intent_id for item in second.assessments], ["i3"])
+        self.assertEqual(first.processed, 2)
+        self.assertEqual(second.processed, 1)
+
+    def test_discover_rejects_unbounded_or_invalid_pagination(self):
+        manager = self.manager({}, {}, limit=2)
+        with self.assertRaises(ValidationError):
+            manager.discover(limit=3)
+        with self.assertRaises(ValidationError):
+            manager.discover(limit=0)
+        with self.assertRaises(ValidationError):
+            manager.discover(offset=-1)
 
     def test_invalid_configuration_is_rejected(self):
         with self.assertRaises(ValidationError):
