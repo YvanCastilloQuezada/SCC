@@ -268,7 +268,7 @@ class ProjectMemoryContradictionStagerTests(unittest.TestCase):
         )
 
         staged = self.stager.stage_project(project_id=self.project.project_id)
-        self.assertEqual(staged.findings_count, 1
+        self.assertEqual(staged.findings_count, 1)
         self.assertEqual(staged.staged_count, 1)
         case_id = staged.case_ids[0]
         evidence = ProjectMemoryContradictionEvidenceStore(
