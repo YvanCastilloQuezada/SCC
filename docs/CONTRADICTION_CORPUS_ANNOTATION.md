@@ -217,3 +217,28 @@ reported rather than silently overwritten. Evidence rows are append-only and
 project-scoped. The registry stores metadata and extracted evidence text only;
 it does not store document bytes, prove external availability, or authenticate
 the truth of a source.
+
+## Ingestion-to-claim lineage
+
+A second append-only table, `project_contradiction_evidence_lineage`, links a
+case-side evidence record to the exact candidate and immutable document
+ingestion receipt that produced it. It preserves:
+
+- the evidence record identifier;
+- origin record type and candidate identifier;
+- ingestion receipt identifier;
+- exact pipeline version;
+- extraction rule identifier and extractor version, when present.
+
+The link is created during contradiction staging only when the candidate is
+listed in the receipt's immutable `candidate_ids_json` for the same project
+and source revision. A manually proposed candidate without an ingestion receipt
+is not assigned a fabricated ingestion lineage; its source/evidence metadata
+remains available without that stronger claim.
+
+Lineage insertion is idempotent per project/evidence record. A repeated request
+returns the original lineage when all origin fields match and raises a conflict
+when a different origin is proposed. The lineage table is append-only and uses
+project-scoped foreign keys. It records the extraction pipeline identity; it
+does not prove the original file is still stored or independently validate its
+contents.
