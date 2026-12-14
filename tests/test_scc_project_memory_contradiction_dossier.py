@@ -14,6 +14,7 @@ from scc_core.project_memory_contradiction_dossier import (
 from scc_core.project_memory_contradiction_staging import (
     ProjectMemoryContradictionStager,
 )
+from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
 from scc_core.project_memory_sources import ProjectMemorySourceStore
 from scc_core.store import SQLiteStore
 
@@ -28,6 +29,7 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
         self.memory = ProjectMemoryStore(self.database)
         self.sources = ProjectMemorySourceStore(self.database)
         self.candidates = ProjectMemoryCandidateStore(self.database)
+        self.ingestion = ProjectMemoryIngestionService(self.sources, self.candidates)
         self.stager = ProjectMemoryContradictionStager(str(self.database))
         self.dossiers = ProjectMemoryContradictionDossier(self.database)
 
@@ -47,29 +49,24 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
     def test_reconstructs_candidate_ingestion_and_accepted_memory_review(self):
         accepted_text = "Dato: El sistema utiliza SQLite local."
         contrary_text = "Dato: El sistema no utiliza SQLite local."
-        accepted_source = self._register("accepted.md", accepted_text)
-        contrary_source = self._register("contrary.md", contrary_text)
-
-        accepted_candidate = self.candidates.propose(
-            project_id=self.project.project_id,
-            source_id=accepted_source.source_id,
-            category="FACT",
-            content=accepted_text,
+        accepted_result = self.ingestion.ingest_text_document(
+            project_id=self.project.project_id, source_ref="accepted.md",
+            title="Accepted source", content=accepted_text,
+            media_type="text/markdown",
         )
+        contrary_result = self.ingestion.ingest_text_document(
+            project_id=self.project.project_id, source_ref="contrary.md",
+            title="Contrary source", content=contrary_text,
+            media_type="text/markdown",
+        )
+        accepted_candidate = accepted_result.candidates[0]
         accepted_memory = self.candidates.accept(
             project_id=self.project.project_id,
             candidate_id=accepted_candidate.candidate_id,
             review_note="Aceptado tras cotejo documental.",
         )
-        contrary_candidate = self.candidates.propose(
-            project_id=self.project.project_id,
-            source_id=contrary_source.source_id,
-            category="FACT",
-            content=contrary_text,
-        )
+        contrary_candidate = contrary_result.candidates[0]
 
-        # Manual proposals intentionally have no ingestion receipt. This test
-        # verifies acceptance lineage and source revision, not fabricated ingestion.
         staged = self.stager.stage_project(project_id=self.project.project_id)
         self.assertEqual(staged.findings_count, 1)
         case_id = staged.case_ids[0]
@@ -99,20 +96,18 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
             "Aceptado tras cotejo documental.",
         )
         self.assertEqual(candidate_side["candidate_status"], "RESOLVED")
-        self.assertEqual(candidate_side["ingestion_status"], "MISSING")
+        self.assertEqual(candidate_side["ingestion_status"], "RESOLVED")
 
     def test_reconstructs_final_human_contradiction_review_event(self):
         left = "Dato: La política exige revisión humana."
         right = "Dato: La política no exige revisión humana."
-        source_left = self._register("left.md", left)
-        source_right = self._register("right.md", right)
-        self.candidates.propose(
-            project_id=self.project.project_id, source_id=source_left.source_id,
-            category="FACT", content=left,
+        self.ingestion.ingest_text_document(
+            project_id=self.project.project_id, source_ref="left.md",
+            title="Left", content=left, media_type="text/markdown",
         )
-        self.candidates.propose(
-            project_id=self.project.project_id, source_id=source_right.source_id,
-            category="FACT", content=right,
+        self.ingestion.ingest_text_document(
+            project_id=self.project.project_id, source_ref="right.md",
+            title="Right", content=right, media_type="text/markdown",
         )
         staged = self.stager.stage_project(project_id=self.project.project_id)
         case_id = staged.case_ids[0]
@@ -139,15 +134,13 @@ class ProjectMemoryContradictionDossierTests(unittest.TestCase):
     def test_project_scope_prevents_cross_project_case_retrieval(self):
         left = "Dato: El sistema usa almacenamiento local."
         right = "Dato: El sistema no usa almacenamiento local."
-        source_left = self._register("scope-left.md", left)
-        source_right = self._register("scope-right.md", right)
-        self.candidates.propose(
-            project_id=self.project.project_id, source_id=source_left.source_id,
-            category="FACT", content=left,
+        self.ingestion.ingest_text_document(
+            project_id=self.project.project_id, source_ref="scope-left.md",
+            title="Scope left", content=left, media_type="text/markdown",
         )
-        self.candidates.propose(
-            project_id=self.project.project_id, source_id=source_right.source_id,
-            category="FACT", content=right,
+        self.ingestion.ingest_text_document(
+            project_id=self.project.project_id, source_ref="scope-right.md",
+            title="Scope right", content=right, media_type="text/markdown",
         )
         staged = self.stager.stage_project(project_id=self.project.project_id)
         with self.assertRaises(NotFoundError):
