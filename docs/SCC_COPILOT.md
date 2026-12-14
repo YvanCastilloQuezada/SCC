@@ -242,4 +242,13 @@ Module: `scc_core.project_memory_ingestion`.
 - This segmentation is not semantic extraction. The service does not infer categories, validate claims, create accepted memory, call a model, or execute actions.
 - A reviewer must still accept or reject every candidate through `ProjectMemoryCandidateStore`.
 
-The current service calls the source registry and candidate store sequentially, not as one cross-store transaction. If candidate creation fails partway through, the source revision and any earlier candidates remain persisted; retrying the same ingestion can create duplicate proposals. This limitation is explicit and must be removed with a durable ingestion-run/idempotency transaction before exposing bulk ingestion over HTTP or UI.
+Atomicity and idempotency:
+
+- The ingestion service requires the source registry and candidate store to use the same file-backed SQLite database.
+- A single `BEGIN IMMEDIATE` transaction creates/reuses the source revision, inserts every candidate and its `PROPOSED` event, and writes an immutable ingestion receipt.
+- The receipt is uniquely keyed by project, stable source reference, exact content digest, normalized media type, and pipeline version (`paragraph-note-v1`). Repeating the same revision returns the original ingestion ID and candidate IDs; it does not create duplicate proposals.
+- A failed write rolls back the source, all candidates/events, and the receipt together.
+- The result exposes `ingestion_id` and `reused` so callers can distinguish a new run from an idempotent replay.
+- The receipt is append-only. Candidate review remains a separate later operation; replay returns the candidates' current lifecycle states.
+
+This guarantee is local to one SQLite database and one deterministic segmentation pipeline version. It is not a distributed transaction, upload-session protocol, or HTTP idempotency contract.
