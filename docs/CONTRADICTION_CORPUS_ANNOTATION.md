@@ -85,3 +85,54 @@ The strict check requires every case to contain non-empty `left_source_ref`,
 timestamp must be ISO 8601 with an explicit timezone offset. This is a metadata-completeness check only. It does not
 authenticate the reviewer, verify the cited source, or establish label truth.
 
+## Persistent human review queue
+
+The queue is implemented by
+`scc_core.project_memory_contradiction_review.ProjectMemoryContradictionReviewQueue`.
+It uses the SCC SQLite database and requires the core `projects` table to exist.
+
+A pair is created as `PENDING_REVIEW` with both statements stored verbatim,
+their original categories, and independent source references. A reviewer can
+record exactly one terminal label: `CONFLICT`, `NO_CONFLICT`, or `ABSTAIN`.
+The case and its lifecycle events are append-only. Review does not modify
+project memory or accept/reject memory candidates.
+
+Example:
+
+```python
+from scc_core.project_memory_contradiction_review import (
+    ProjectMemoryContradictionReviewQueue,
+)
+
+queue = ProjectMemoryContradictionReviewQueue("data/scc.sqlite3")
+
+case = queue.create_case(
+    project_id="project-id",
+    left_content="Exact statement copied from source A.",
+    right_content="Exact statement copied from source B.",
+    left_category="FACT",
+    right_category="FACT",
+    left_source_ref="source-a.pdf#page=4",
+    right_source_ref="source-b.md#heading=deployment",
+)
+
+reviewed = queue.review_case(
+    project_id="project-id",
+    case_id=case.case_id,
+    expected="ABSTAIN",
+    reviewer="reviewer-role",
+    annotation_rationale="The two statements may refer to different system versions.",
+)
+
+corpus = queue.export_reviewed_corpus(
+    project_id="project-id",
+    corpus_version="project-contradictions-v1",
+)
+```
+
+Only reviewed cases are exported. Export validates the strict human-review
+metadata contract and currently caps a single export at 100 cases. The queue
+does not verify that source references resolve to authentic documents; that
+remains a source-ingestion and review responsibility. The exported JSON can be
+written by the calling application and evaluated with
+`--require-human-review`.
