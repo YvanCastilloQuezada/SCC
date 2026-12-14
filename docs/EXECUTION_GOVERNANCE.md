@@ -148,8 +148,8 @@ represented by new audit events or constrained transitions, not silent rewrites.
 
 The implementation in `src/scc_core/execution_governance.py` currently includes:
 
-- Separate versioned governance schema, now at version 2, with an additive migration
-  from version 1; the existing core schema is not rewritten.
+- Separate versioned governance schema, now at version 3, with additive migrations
+  from versions 1 and 2; the existing core schema is not rewritten.
 - Authorization decisions scoped to a published plan task and project.
 - Deny-by-default intent creation: only active ALLOW decisions can create intents.
 - Authorization expiry and revocation checks.
@@ -164,13 +164,21 @@ The implementation in `src/scc_core/execution_governance.py` currently includes:
   Expired CLAIMED leases do not consume capacity; SUBMISSION_STARTED, SUBMITTED,
   RECONCILING and UNKNOWN intents conservatively retain capacity until reconciled.
 - Governance events record capacity-limit changes.
-- Tests cover project and authorization ceilings plus two simultaneous workers racing
-  for a single project slot.
+- Runtime submission identity is persisted once: runtime name, external execution ID,
+  and normalized initial status. Repeated exact recording is idempotent; conflicting
+  identity or state changes are rejected.
+- UNKNOWN intents with a durable external identity can be claimed for reconciliation
+  using a bounded lease and a new fencing token.
+- Reconciliation can finish only with SUCCEEDED, FAILED, or CANCELLED plus a non-empty
+  evidence digest. Stale workers and non-terminal observations are rejected.
+- Governance tests cover project and authorization ceilings, runtime identity, fenced
+  reconciliation, and schema migration.
 
-**Still not implemented:** task-count semantics/enforcement, token and cost reservations
-or metering, wall-clock enforcement after submission, allowed-action enforcement at the
-runtime boundary, reconciliation/UNKNOWN transitions, crash recovery after
-SUBMISSION_STARTED, API routes, approval workflow, and worker process. The current
+**Still not implemented:** automated Cayu inspection/reconciliation orchestration,
+cryptographic verification of runtime evidence, atomic cross-ledger reconciliation
+between dispatch state and budget settlement, task-count semantics/enforcement,
+wall-clock enforcement after submission, allowed-action enforcement at the runtime
+boundary, API routes, approval workflow, and worker process. The current
 expired-lease test still simulates expiry by changing its timestamp directly in the test
 database; it is not a production recovery workflow.
 
