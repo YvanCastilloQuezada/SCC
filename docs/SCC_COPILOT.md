@@ -271,11 +271,10 @@ Module: `scc_core.project_memory_extraction`.
 - This is a deterministic and auditable baseline, not semantic AI. It does not
   resolve pronouns, infer implicit decisions, reconcile contradictions, verify
   factual truth, or estimate calibrated confidence.
-- The extraction engine is currently a separate pure component. The next
-  integration step is to persist its rule/evidence metadata atomically beside
-  each `PROPOSED` candidate and connect it to the existing accept/reject
-  lifecycle. Until that integration is validated, document ingestion continues
-  to stage its existing NOTE candidates.
+- The extraction engine remains a pure deterministic component. Its typed
+  proposal, rule identifier, extractor version, and absolute text-coordinate
+  evidence are persisted atomically beside each `PROPOSED` candidate and its
+  lifecycle event. Every candidate still requires human acceptance or rejection.
 
 
 ### Evidence attached to extracted candidates
