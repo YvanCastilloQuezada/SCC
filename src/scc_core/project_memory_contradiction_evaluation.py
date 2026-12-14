@@ -43,6 +43,7 @@ class ContradictionEvaluationReport:
     abstentions: int
     conflict_abstentions: int
     no_conflict_abstentions: int
+    gold_abstain_cases: int
     cases: tuple[ContradictionEvaluationCaseResult, ...]
 
     def to_dict(self) -> dict[str, object]:
