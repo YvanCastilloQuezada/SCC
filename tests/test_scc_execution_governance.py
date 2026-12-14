@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from scc_core.errors import AuthorizationError, ConflictError, ValidationError
+from scc_core.budget_ledger import BudgetLedger
 from scc_core.execution_governance import ExecutionGovernanceStore
 from scc_core.planning import PlannedTask
 from scc_core.project_director import ProjectDirectorStore
@@ -46,6 +47,35 @@ class ExecutionGovernanceTests(unittest.TestCase):
             expires_at=expiry,
             request_digest="auth-request-digest",
         )
+
+    def test_recovery_candidate_query_is_bounded_and_includes_uncertain_states(self):
+        BudgetLedger(self.database)
+        auth = self._authorize(limits={})
+        unknown, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="recovery-unknown",
+            request_digest="unknown",
+        )
+        terminal, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="recovery-terminal",
+            request_digest="terminal",
+        )
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE dispatch_intents SET state='UNKNOWN' WHERE intent_id=?",
+                (unknown.intent_id,),
+            )
+            conn.execute(
+                "UPDATE dispatch_intents SET state='FAILED' WHERE intent_id=?",
+                (terminal.intent_id,),
+            )
+        ids = self.governance.list_recovery_candidate_ids(limit=1, offset=0)
+        self.assertEqual(len(ids), 1)
+        all_ids = self.governance.list_recovery_candidate_ids(limit=10, offset=0)
+        self.assertEqual(set(all_ids), {unknown.intent_id, terminal.intent_id})
+        with self.assertRaises(ValidationError):
+            self.governance.list_recovery_candidate_ids(limit=501)
+        with self.assertRaises(ValidationError):
+            self.governance.list_recovery_candidate_ids(offset=-1)
 
     def test_draft_plan_cannot_be_authorized(self):
         director = ProjectDirectorStore(self.database)
