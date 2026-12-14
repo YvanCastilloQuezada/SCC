@@ -312,6 +312,9 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(dossier["review_status"], "PENDING_REVIEW")
         self.assertEqual(len(dossier["sides"]), 2)
         self.assertEqual(dossier["completeness"], "RESOLVED")
+        self.assertIn("timeline", dossier)
+        self.assertIn("INGESTION_COMPLETED", [item["event_type"] for item in dossier["timeline"]])
+        self.assertEqual(dossier["timeline"][-1]["event_type"], "PENDING_REVIEW")
 
         foreign, body = self.request(
             "GET",
