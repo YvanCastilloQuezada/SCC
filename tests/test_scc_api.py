@@ -13,6 +13,10 @@ from scc_core.identity import AuthenticatedPrincipal
 from scc_core.errors import ValidationError
 from scc_core.service import SCCService
 from scc_core.store import SQLiteStore
+from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
+from scc_core.project_memory_contradiction_staging import ProjectMemoryContradictionStager
+from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
+from scc_core.project_memory_sources import ProjectMemorySourceStore
 
 
 class DenyAuthorizer:
@@ -270,6 +274,48 @@ class SCCAPITests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "400 Bad Request")
         self.assertIn("unsupported", body["error"])
+
+    def test_contradiction_dossier_http_endpoint_is_read_only_and_project_scoped(self):
+        _, project = self.request(
+            "POST", "/v1/projects", {"name": "Dossier API project"}
+        )
+        sources = ProjectMemorySourceStore(self.service.store.database)
+        candidates = ProjectMemoryCandidateStore(self.service.store.database)
+        ingestion = ProjectMemoryIngestionService(sources, candidates)
+        ingestion.ingest_text_document(
+            project_id=project["project_id"], source_ref="api-left.md",
+            title="API left", content="Dato: El sistema usa SQLite.",
+            media_type="text/markdown",
+        )
+        ingestion.ingest_text_document(
+            project_id=project["project_id"], source_ref="api-right.md",
+            title="API right", content="Dato: El sistema no usa SQLite.",
+            media_type="text/markdown",
+        )
+        staged = ProjectMemoryContradictionStager(
+            str(self.service.store.database)
+        ).stage_project(project_id=project["project_id"])
+        self.assertEqual(staged.findings_count, 1)
+        case_id = staged.case_ids[0]
+
+        result, dossier = self.request(
+            "GET",
+            f"/v1/projects/{project['project_id']}/contradictions/{case_id}/dossier",
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(dossier["project_id"], project["project_id"])
+        self.assertEqual(dossier["case_id"], case_id)
+        self.assertEqual(dossier["review_status"], "PENDING_REVIEW")
+        self.assertEqual(len(dossier["sides"]), 2)
+        self.assertEqual(dossier["completeness"], "RESOLVED")
+
+        foreign, body = self.request(
+            "GET",
+            f"/v1/projects/other-project/contradictions/{case_id}/dossier",
+        )
+        self.assertEqual(foreign["status"], "404 Not Found")
+        self.assertIn("not found", body["error"].lower())
+
     def test_oversized_body_is_rejected(self):
         raw = b"x" * (1_048_577)
         environ = {
