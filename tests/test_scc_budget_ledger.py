@@ -152,6 +152,33 @@ class BudgetLedgerTests(unittest.TestCase):
                 self.intent.intent_id, actual_tokens=0, usage_digest="fabricated-zero"
             )
 
+    def test_unknown_budget_reconciles_only_with_terminal_usage_evidence(self):
+        self.ledger.reserve(
+            self.intent.intent_id, reserved_tokens=600, reserved_cost_microunits=3000
+        )
+        self.ledger.mark_unknown(self.intent.intent_id, reason="submission response lost")
+        with self.assertRaises(ValidationError):
+            self.ledger.reconcile_unknown(
+                self.intent.intent_id, terminal_status="RUNNING",
+                actual_tokens=400, actual_cost_microunits=2000,
+                usage_digest="usage-1", evidence_digest="evidence-1",
+            )
+        with self.assertRaises(ValidationError):
+            self.ledger.reconcile_unknown(
+                self.intent.intent_id, terminal_status="SUCCEEDED",
+                actual_tokens=400, actual_cost_microunits=None,
+                usage_digest="usage-1", evidence_digest="evidence-1",
+            )
+        settled = self.ledger.reconcile_unknown(
+            self.intent.intent_id, terminal_status="SUCCEEDED",
+            actual_tokens=400, actual_cost_microunits=2000,
+            usage_digest="sha256:usage-receipt",
+            evidence_digest="sha256:terminal-runtime-evidence",
+        )
+        self.assertEqual(settled.state, "SETTLED")
+        self.assertEqual(settled.actual_tokens, 400)
+        self.assertEqual(settled.actual_cost_microunits, 2000)
+
     def test_budget_reservation_requires_at_least_one_dimension(self):
         with self.assertRaises(ValidationError):
             self.ledger.reserve(self.intent.intent_id)
