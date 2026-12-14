@@ -202,3 +202,29 @@ Module: `scc_core.project_memory_sources`.
 - Registering a source does not create a memory item and does not assert that its contents are true. A caller must compute the digest from the actual source bytes/text and separately submit reviewed knowledge to `ProjectMemoryStore`.
 
 This is a provenance catalog, not an ingestion or extraction engine. Automatic extraction, candidate review workflows, and source-to-memory relational foreign keys remain future work.
+
+### Source-to-memory links and reviewed candidates
+
+Modules: `scc_core.project_memory_sources` and
+`scc_core.project_memory_candidates`.
+
+- A registered source revision can be linked to one accepted memory item.
+  The link checks project scope and exact equality of source type, stable
+  reference, and content digest. A memory item has one primary source link.
+- Candidate proposals are immutable and always begin in `PROPOSED` state.
+  Candidate status is derived from an append-only event history.
+- A reviewer can accept or reject a proposal once. Rejected proposals never
+  enter project memory.
+- Acceptance runs in one SQLite transaction: it creates the structured memory
+  item, links it to the exact registered source revision, and appends the
+  acceptance event. A failure rolls back all three changes.
+- The candidate store does not parse documents, call a model, infer facts, or
+  decide whether content is true. A caller must supply a reviewed candidate;
+  this module only persists the proposal and review decision.
+- Candidate and source reads require an explicit project ID. Cross-project
+  source references are rejected by composite foreign keys.
+
+This creates a traceable manual review boundary. It is not yet an ingestion
+pipeline, automatic extraction workflow, multi-reviewer approval system, or
+governance authorization layer. Candidate review is currently a domain-store
+API; HTTP/UI endpoints are not included.
