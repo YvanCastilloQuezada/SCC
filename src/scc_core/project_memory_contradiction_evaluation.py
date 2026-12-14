@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
@@ -56,6 +57,39 @@ class ContradictionEvaluationReport:
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+def validate_human_reviewed_corpus(payload: object) -> None:
+    """Reject corpora lacking complete, syntactically valid review provenance.
+
+    This validates metadata completeness only; it cannot prove reviewer identity,
+    source authenticity, or the correctness of a human label.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("corpus must be a JSON object")
+    cases = payload.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("human-reviewed corpus must contain a non-empty cases array")
+    required = ("source_ref", "reviewer", "reviewed_at", "annotation_rationale")
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict):
+            raise ValueError(f"case {index} must be an object")
+        case_id = case.get("case_id", str(index))
+        for field in required:
+            value = case.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"case {case_id} is missing required human-review field: {field}"
+                )
+        timestamp = case["reviewed_at"]
+        try:
+            datetime.fromisoformat(
+                timestamp[:-1] + "+00:00" if timestamp.endswith("Z") else timestamp
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"case {case_id} has an invalid reviewed_at ISO 8601 timestamp"
+            ) from exc
 
 
 class ProjectMemoryContradictionEvaluator:
@@ -169,10 +203,16 @@ def main() -> int:
         description="Evaluate the SCC explicit-polarity contradiction detector."
     )
     parser.add_argument("corpus", type=Path, help="Versioned JSON corpus path")
+    parser.add_argument(
+        "--require-human-review", action="store_true",
+        help="Require source, reviewer, ISO 8601 review date, and rationale on every case",
+    )
     args = parser.parse_args()
     payload = json.loads(args.corpus.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not isinstance(payload.get("cases"), list):
         parser.error("corpus must be a JSON object containing a cases array")
+    if args.require_human_review:
+        validate_human_reviewed_corpus(payload)
     report = ProjectMemoryContradictionEvaluator().evaluate(
         cases=payload["cases"], corpus_version=payload.get("corpus_version")
     )
