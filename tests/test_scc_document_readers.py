@@ -31,7 +31,7 @@ class ProjectMemoryDocumentReaderTests(unittest.TestCase):
         import hashlib
         raw = make_docx()
         result = self.reader.read(raw, media_type=DOCX_MEDIA_TYPE)
-        self.assertEqual(result.text, "Objetivo urbano.\\n\\nRestricción ambiental.")
+        self.assertEqual(result.text, "Objetivo urbano.\n\nRestricción ambiental.")
         self.assertEqual(result.paragraph_count, 2)
         self.assertEqual(result.byte_length, len(raw))
         self.assertEqual(result.content_digest, hashlib.sha256(raw).hexdigest())
