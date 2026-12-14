@@ -131,7 +131,8 @@ class BudgetLedger:
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             intent = conn.execute(
-                """SELECT i.*,a.limits_json FROM dispatch_intents i
+                """SELECT i.*,a.limits_json,a.decision,a.expires_at,a.revoked_at
+                   FROM dispatch_intents i
                    JOIN execution_authorizations a
                    ON a.authorization_id=i.authorization_id WHERE i.intent_id=?""",
                 (intent_id,),
@@ -140,6 +141,11 @@ class BudgetLedger:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
             if intent["state"] not in {"PREPARED", "CLAIMED"}:
                 raise ConflictError("Budget must be reserved before submission starts")
+            from datetime import datetime, timezone
+            expiry = datetime.fromisoformat(intent["expires_at"].replace("Z", "+00:00"))
+            if (intent["decision"] != "ALLOW" or intent["revoked_at"] is not None
+                    or expiry <= datetime.now(timezone.utc)):
+                raise ConflictError("Execution authorization is not active")
             existing = conn.execute(
                 "SELECT * FROM budget_reservations WHERE intent_id=?", (intent_id,)
             ).fetchone()
@@ -227,6 +233,10 @@ class BudgetLedger:
                 raise ConflictError("Budget reservation already settled with different usage")
             if row["state"] != "RESERVED":
                 raise ConflictError("Unknown budget usage cannot be settled without reconciliation")
+            if row["reserved_tokens"] is not None and actual_tokens is None:
+                raise ValidationError("Token usage is required to settle a token reservation")
+            if row["reserved_cost_microunits"] is not None and actual_cost_microunits is None:
+                raise ValidationError("Cost usage is required to settle a cost reservation")
             if actual_tokens is not None and row["reserved_tokens"] is None:
                 raise ValidationError("Token usage was not reserved")
             if actual_cost_microunits is not None and row["reserved_cost_microunits"] is None:
