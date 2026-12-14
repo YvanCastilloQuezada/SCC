@@ -96,7 +96,7 @@ class ProjectMemorySourceStore:
     ) -> ProjectMemorySource:
         if not isinstance(project_id, str) or not project_id.strip():
             raise ValidationError("project_id must be a non-empty string")
-        if source_type not in _ALLOWED_SOURCE_TYPES:
+        if not isinstance(source_type, str) or source_type not in _ALLOWED_SOURCE_TYPES:
             raise ValidationError("unsupported project memory source_type")
         if not isinstance(source_ref, str) or not source_ref.strip() or len(source_ref) > _MAX_REF:
             raise ValidationError("source_ref must contain 1..2048 characters")
