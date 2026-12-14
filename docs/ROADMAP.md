@@ -1,13 +1,13 @@
 # SCC — Roadmap
 
 ## F0 — Arquitectura y calificación tecnológica
-Estado: documentación consolidada en PR #5, pendiente de revisión/fusión.
+Estado: documentación consolidada en PR #5, abierto y no fusionado.
 - Autoridad y límites de SCC.
 - Contratos, modelo lógico y aceptación.
 - Calificación de Cayu y límites conocidos.
 
 ## F1 — Runtime Adapter y primer vertical slice
-Estado: fundación inicial de código en PR de implementación; NOT_RUN en pruebas hasta validar en entorno.
+Estado: **fundación local validada; fase todavía abierta**.
 - [x] Modelos iniciales de proyecto, tarea y operación.
 - [x] Persistencia SQLite y eventos de auditoría.
 - [x] Claves idempotentes y digest de solicitud.
@@ -17,30 +17,32 @@ Estado: fundación inicial de código en PR de implementación; NOT_RUN en prueb
 - [x] Autorización previa y denegación por defecto.
 - [x] API WSGI inicial autenticada para operaciones SCC (sin servidor de despliegue).
 - [x] Consultas paginadas de proyectos, tareas y operaciones.
-- [ ] Ejecutar y corregir suite unittest en entorno objetivo.
-- [ ] Verificar interfaces reales Cayu 0.27.0.
-- [x] Implementar transporte Cayu concreto contra el contrato fuente 0.27.0.
+- [x] Suite local: compilación y 35/35 pruebas unittest PASS en Python 3.14.4.
+- [x] Transporte Cayu concreto implementado contra el contrato fuente 0.27.0.
 - [ ] Verificar transporte contra servidor Cayu real.
 - [ ] Recepción/replay de eventos y reconciliación.
 - [ ] Recuperación tras reinicio sin reenvío ciego.
 - [ ] Recibo de evidencia SCC.
 Salida: tarea autorizada ejecutada mediante Cayu y reconciliada por SCC con evidencia persistente.
 
-## F2 — SCC Core y modelo canónico
-- [x] Planificador DAG determinista en memoria: orden topológico, ondas paralelas y readiness.
-- [x] Rechazo de dependencias ausentes, duplicadas, autorreferencias y ciclos.
-- [ ] Persistir objetivos, revisiones de planes y dependencias.
-- [ ] API de planificación y scheduler durable.
-- Proyectos, objetivos, planes, tareas y dependencias.
-- Actores, permisos y aprobaciones persistentes.
-- Estado canónico y transiciones.
-- Eventos y auditoría transaccional.
+## F2 — SCC Core, Director y gobernanza de ejecución
+Estado: planificación DAG y Project Director persistentes implementados parcialmente; gobernanza de ejecución especificada, aún no implementada.
+- [x] Planificador DAG determinista: orden topológico, ondas paralelas y readiness.
+- [x] Persistir objetivos, revisiones de planes y dependencias.
+- [x] API autenticada para objetivos, revisiones, tareas de plan y publicación.
+- [ ] Decisiones de autorización persistentes, expiración y revocación.
+- [ ] Dispatch intents durables, leases y fencing tokens.
+- [ ] Límites de concurrencia y presupuestos aplicados transaccionalmente.
+- [ ] Reconciliación de ejecuciones inciertas y recuperación tras reinicio.
+- [ ] Evidencia de ejecución y criterios de aceptación de tareas.
+- [ ] API de gobernanza y pruebas de fallos/concurrencia.
+- [ ] Worker opt-in, únicamente después de superar los controles anteriores.
 
-## F3 — Memory & Planning
+## F3 — Memory & Knowledge
 - Memoria global y por proyecto.
 - Procedencia, revisión y decisiones.
 - Recuperación contextual.
-- Planes versionados y replanificación.
+- Replanificación versionada.
 
 ## F4 — SCC Director y Agent Factory
 - Interpretación de objetivos.
@@ -73,4 +75,4 @@ Salida: tarea autorizada ejecutada mediante Cayu y reconciliada por SCC con evid
 
 ## Regla de avance
 
-Una fase no se considera terminada por documentación, carpetas o mocks. Requiere implementación, pruebas y evidencia reproducible. NOT_RUN, BLOCKED y UNKNOWN no son PASS.
+Una fase no se considera terminada por documentación, carpetas o mocks. Requiere implementación, pruebas y evidencia reproducible. NOT_RUN, BLOCKED y UNKNOWN no son PASS. Publicar un plan nunca equivale a autorizar su ejecución.
