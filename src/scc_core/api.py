@@ -136,7 +136,7 @@ def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
                    query: dict[str, list[str]], body: dict[str, Any]):
     """Principal-scoped Copilot transport; identity comes only from trusted middleware."""
     if method == "POST" and path == "/v1/copilot/sessions":
-        if set(body) - {"title"}:
+        if set(body) - {"title", "project_id"}:
             raise ValidationError("unsupported Copilot session fields")
         title = body.get("title")
         if not isinstance(title, str):
