@@ -154,6 +154,12 @@ class ExecutionGovernanceStore:
                     occurred_at TEXT NOT NULL,
                     payload_json TEXT NOT NULL
                 );
+                CREATE TRIGGER IF NOT EXISTS governance_events_no_update
+                    BEFORE UPDATE ON governance_events
+                    BEGIN SELECT RAISE(ABORT, 'governance evidence is append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS governance_events_no_delete
+                    BEFORE DELETE ON governance_events
+                    BEGIN SELECT RAISE(ABORT, 'governance evidence is append-only'); END;
             """)
             conn.execute(
                 "INSERT OR IGNORE INTO governance_meta(key,value) VALUES('schema_version',?)",
