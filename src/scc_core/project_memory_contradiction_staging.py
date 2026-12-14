@@ -269,12 +269,21 @@ class ProjectMemoryContradictionStager:
                         source_ref=memory.source_ref,
                     )
                     return
-            self.evidence_store.record_evidence(
+            evidence_item, _ = self.evidence_store.record_evidence(
                 project_id=project_id, case_id=case_id, side=side,
                 provenance_status="SOURCE_REVISION_ONLY",
                 source_id=source.source_id, source_ref=source.source_ref,
                 content_digest=source.content_digest, media_type=source.media_type,
             )
+            try:
+                self.lineage_store.record_memory_acceptance_lineage(
+                    project_id=project_id, evidence_id=evidence_item.evidence_id,
+                    memory_id=memory.memory_id,
+                )
+            except NotFoundError:
+                # Legacy memory may have no accepted-candidate lineage.
+                # Source evidence remains valid, but acceptance provenance is not invented.
+                pass
             return
         raise ValidationError(f"unsupported contradiction finding record type: {record_type}")
 
