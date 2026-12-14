@@ -287,5 +287,83 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(captured["status"], "400 Bad Request")
 
 
+    def test_copilot_session_is_bound_to_existing_project_and_lists_by_scope(self):
+        class ScopedCopilot:
+            def __init__(self):
+                self.project_ids = []
+
+            def respond(self, message, *, history=(), project_id=None):
+                self.project_ids.append(project_id)
+                return CopilotResponse("scoped", (), 1)
+
+        copilot = ScopedCopilot()
+        sessions = SCCCopilotSessionService(
+            copilot=copilot, memory=CopilotMemoryStore(self.service.store.database)
+        )
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=trusted_test_resolver,
+        )
+        _, project_a = self.request("POST", "/v1/projects", {"name": "Project A"})
+        _, project_b = self.request("POST", "/v1/projects", {"name": "Project B"})
+
+        created, session_a = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "A session", "project_id": project_a["project_id"]},
+            principal="builder",
+        )
+        self.assertEqual(created["status"], "201 Created")
+        self.assertEqual(session_a["project_id"], project_a["project_id"])
+
+        missing, body = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "Unknown project", "project_id": "prj-does-not-exist"},
+            principal="builder",
+        )
+        self.assertEqual(missing["status"], "404 Not Found")
+        self.assertEqual(body["error"], "SCC project not found")
+
+        _, session_b = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "B session", "project_id": project_b["project_id"]},
+            principal="builder",
+        )
+        listed, sessions_a = self.request(
+            "GET", "/v1/copilot/sessions", principal="builder",
+            query="project_id=" + project_a["project_id"],
+        )
+        self.assertEqual(listed["status"], "200 OK")
+        self.assertEqual([item["session_id"] for item in sessions_a],
+                         [session_a["session_id"]])
+
+        turn, response = self.request(
+            "POST", "/v1/copilot/sessions/" + session_a["session_id"] + "/turn",
+            {"message": "Stay in project A"}, principal="builder",
+        )
+        self.assertEqual(turn["status"], "200 OK")
+        self.assertEqual(response["content"], "scoped")
+        self.assertEqual(copilot.project_ids, [project_a["project_id"]])
+        self.assertNotEqual(session_a["project_id"], session_b["project_id"])
+
+    def test_copilot_session_rejects_non_string_project_id(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                return CopilotResponse("unused", (), 1)
+
+        sessions = SCCCopilotSessionService(
+            copilot=FakeCopilot(), memory=CopilotMemoryStore(self.service.store.database)
+        )
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=trusted_test_resolver,
+        )
+        result, body = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "Invalid scope", "project_id": 42}, principal="builder",
+        )
+        self.assertEqual(result["status"], "400 Bad Request")
+        self.assertIn("project_id", body["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
