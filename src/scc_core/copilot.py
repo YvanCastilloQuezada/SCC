@@ -308,12 +308,19 @@ class SCCCopilot:
         )
         messages.insert(0, system)
         results: list[dict[str, Any]] = []
+        seen_call_ids: set[str] = set()
         for turn_number in range(1, self._max_tool_calls + 2):
             turn = self._model.complete(
                 messages=tuple(messages), tools=self._tool_specs()
             )
             if not isinstance(turn, ModelTurn):
                 raise ValidationError("model adapter must return ModelTurn")
+            if turn.content is not None and (
+                not isinstance(turn.content, str) or len(turn.content) > _MAX_MESSAGE_CHARS
+            ):
+                raise ValidationError("model content is invalid or exceeds the 12000 character limit")
+            if not isinstance(turn.tool_calls, tuple):
+                raise ValidationError("model tool_calls must be a tuple")
             if not turn.tool_calls:
                 content = turn.content or ""
                 if not isinstance(content, str):
@@ -324,6 +331,13 @@ class SCCCopilot:
             if len(turn.tool_calls) > self._max_tool_calls - len(results):
                 raise ValidationError("Copilot tool-call budget exceeded")
             for call in turn.tool_calls:
+                if not isinstance(call, CopilotToolCall):
+                    raise ValidationError("model returned an invalid tool call")
+                if not isinstance(call.call_id, str) or not call.call_id or len(call.call_id) > 128:
+                    raise ValidationError("tool call ID is invalid")
+                if call.call_id in seen_call_ids:
+                    raise ValidationError("model reused a tool call ID")
+                seen_call_ids.add(call.call_id)
                 result = self._run_tool(call)
                 results.append(result)
             messages.append(CopilotMessage(
