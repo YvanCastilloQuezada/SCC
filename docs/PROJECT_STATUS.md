@@ -35,7 +35,7 @@ F1 tiene una primera fundación de código en esta rama. No es todavía un verti
 
 ## Lo que NO está terminado
 
-- Transporte concreto Cayu 0.27.0: pendiente de verificar API upstream exacta.
+- Verificación live del transporte Cayu 0.27.0 en el servidor local: pendiente.
 - Recepción/replay de eventos Cayu y reconciliación tras reinicio.
 - Aprobaciones persistentes y motor de políticas real.
 - Estado de tareas y criterios de aceptación.
@@ -48,7 +48,7 @@ F1 tiene una primera fundación de código en esta rama. No es todavía un verti
 
 ## Validación
 
-El código y las pruebas fueron incorporados al repositorio remoto. No se ha ejecutado Python ni unittest en el servidor local del usuario desde esta sesión. El estado de las pruebas es NOT_RUN hasta recibir evidencia de ejecución.
+El código y las pruebas fueron incorporados al repositorio remoto. No se ha ejecutado Python ni unittest en el servidor local del usuario desde esta sesión. El código incluye pruebas del transporte HTTP con respuestas simuladas, pero la suite completa permanece NOT_RUN hasta recibir evidencia de ejecución. La integración contra un servidor Cayu real también permanece NOT_RUN.
 
 ## Siguiente objetivo
 
