@@ -20,13 +20,14 @@ from .project_memory_candidates import (
     ProjectMemoryCandidateStore,
 )
 from .project_memory_sources import ProjectMemorySource, ProjectMemorySourceStore
+from .project_memory_extraction import RuleBasedProjectMemoryExtractor
 
 _MAX_DOCUMENT_BYTES = 1_000_000
 _MAX_CANDIDATES = 1_000
 _MAX_CANDIDATE_CHARS = 20_000
 _MAX_REF = 2048
 _MAX_TITLE = 512
-_PIPELINE_VERSION = "paragraph-note-v1"
+_PIPELINE_VERSION = "paragraph-structured-v1-rule-extractor-v1"
 _ALLOWED_MEDIA_TYPES = frozenset({
     "text/plain", "text/markdown", "text/csv",
 })
@@ -43,10 +44,10 @@ class ProjectMemoryIngestionResult:
 
 
 class ProjectMemoryIngestionService:
-    """Receive text documents and atomically stage reviewable NOTE candidates.
+    """Atomically ingest documents into typed, evidence-backed review proposals.
 
-    This service performs deterministic segmentation only. It does not infer
-    facts, accept memory, call a model, or execute runtime actions.
+    Classification is conservative and deterministic. Every proposal remains
+    PROPOSED; this service never accepts memory or invokes a model.
     """
 
     def __init__(
@@ -256,7 +257,7 @@ class ProjectMemoryIngestionService:
             project=project, ref=ref, clean_title=clean_title,
             normalized_type=normalized_type, raw=raw, digest=digest,
             excerpts=excerpts,
-            pipeline_version=f"paragraph-note-v2-{extracted.parser_version}",
+            pipeline_version=f"paragraph-structured-v2-{extracted.parser_version}-rule-extractor-v1",
         )
 
     @staticmethod
@@ -358,11 +359,13 @@ class ProjectMemoryIngestionService:
                 source = self.sources._source(source_row)
 
             staged: list[ProjectMemoryCandidate] = []
+            extractor = RuleBasedProjectMemoryExtractor()
             for excerpt in excerpts:
+                proposal = extractor.extract(excerpt)[0]
                 candidate = ProjectMemoryCandidate(
                     candidate_id=new_id("cand"), project_id=project,
-                    source_id=source.source_id, category="NOTE",
-                    content=excerpt, created_at=now, status="PROPOSED",
+                    source_id=source.source_id, category=proposal.category,
+                    content=proposal.content, created_at=now, status="PROPOSED",
                     reviewed_at=None, memory_id=None, review_note=None,
                 )
                 conn.execute(
@@ -370,7 +373,17 @@ class ProjectMemoryIngestionService:
                        (candidate_id,project_id,source_id,category,content,created_at)
                        VALUES(?,?,?,?,?,?)""",
                     (candidate.candidate_id, project, source.source_id,
-                     "NOTE", excerpt, now),
+                     proposal.category, proposal.content, now),
+                )
+                conn.execute(
+                    """INSERT INTO project_memory_candidate_evidence
+                       (evidence_id,project_id,candidate_id,rule_id,extractor_version,
+                        coordinate_space,start_offset,end_offset,evidence_text,created_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (new_id("evi"), project, candidate.candidate_id,
+                     proposal.rule_id, proposal.extractor_version,
+                     "candidate_text_chars", proposal.start_offset,
+                     proposal.end_offset, proposal.evidence_text, now),
                 )
                 conn.execute(
                     """INSERT INTO project_memory_candidate_events
