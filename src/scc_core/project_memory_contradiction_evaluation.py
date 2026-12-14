@@ -27,6 +27,8 @@ class ContradictionEvaluationCaseResult:
     left_category: str
     right_category: str
     source_ref: str | None = None
+    left_source_ref: str | None = None
+    right_source_ref: str | None = None
     reviewer: str | None = None
     reviewed_at: str | None = None
     annotation_rationale: str | None = None
@@ -70,7 +72,7 @@ def validate_human_reviewed_corpus(payload: object) -> None:
     cases = payload.get("cases")
     if not isinstance(cases, list) or not cases:
         raise ValueError("human-reviewed corpus must contain a non-empty cases array")
-    required = ("source_ref", "reviewer", "reviewed_at", "annotation_rationale")
+    required = ("left_source_ref", "right_source_ref", "reviewer", "reviewed_at", "annotation_rationale")
     for index, case in enumerate(cases):
         if not isinstance(case, dict):
             raise ValueError(f"case {index} must be an object")
@@ -141,7 +143,8 @@ class ProjectMemoryContradictionEvaluator:
             )
             matrix[expected][actual] += 1
             annotation_fields = (
-                "source_ref", "reviewer", "reviewed_at", "annotation_rationale"
+                "source_ref", "left_source_ref", "right_source_ref",
+                "reviewer", "reviewed_at", "annotation_rationale"
             )
             for field in annotation_fields:
                 value = case.get(field)
@@ -158,6 +161,8 @@ class ProjectMemoryContradictionEvaluator:
                 left_category=case["left_category"],
                 right_category=case["right_category"],
                 source_ref=case.get("source_ref"),
+                left_source_ref=case.get("left_source_ref"),
+                right_source_ref=case.get("right_source_ref"),
                 reviewer=case.get("reviewer"),
                 reviewed_at=case.get("reviewed_at"),
                 annotation_rationale=case.get("annotation_rationale"),
