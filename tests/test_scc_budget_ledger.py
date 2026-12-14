@@ -179,6 +179,64 @@ class BudgetLedgerTests(unittest.TestCase):
         self.assertEqual(settled.actual_tokens, 400)
         self.assertEqual(settled.actual_cost_microunits, 2000)
 
+    def test_joint_reconciliation_atomically_closes_execution_and_budget(self):
+        governance = ExecutionGovernanceStore(self.database)
+        self.ledger.reserve(
+            self.intent.intent_id, reserved_tokens=600, reserved_cost_microunits=3000
+        )
+        submit_claim = governance.claim_intent(
+            self.intent.intent_id, worker_id="submitter"
+        )
+        governance.mark_submission_started(
+            self.intent.intent_id, worker_id="submitter",
+            fencing_token=submit_claim.fencing_token,
+        )
+        governance.record_runtime_submission(
+            self.intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-atomic", status="UNKNOWN",
+        )
+        self.ledger.mark_unknown(
+            self.intent.intent_id, reason="submission outcome uncertain"
+        )
+        reconcile_claim = governance.claim_reconciliation(
+            self.intent.intent_id, worker_id="reconciler"
+        )
+
+        # A mismatched external identity must fail without changing either ledger.
+        with self.assertRaises(ConflictError):
+            self.ledger.reconcile_execution(
+                self.intent.intent_id, worker_id="reconciler",
+                fencing_token=reconcile_claim.fencing_token,
+                runtime_name="cayu", runtime_execution_id="different-task",
+                terminal_status="SUCCEEDED", actual_tokens=400,
+                actual_cost_microunits=2000, usage_digest="usage-atomic",
+                evidence_digest="evidence-atomic",
+            )
+        self.assertEqual(governance.get_intent(self.intent.intent_id).state, "RECONCILING")
+        self.assertEqual(self.ledger.get(self.intent.intent_id).state, "UNKNOWN")
+
+        settled = self.ledger.reconcile_execution(
+            self.intent.intent_id, worker_id="reconciler",
+            fencing_token=reconcile_claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-atomic",
+            terminal_status="SUCCEEDED", actual_tokens=400,
+            actual_cost_microunits=2000, usage_digest="sha256:usage-atomic",
+            evidence_digest="sha256:evidence-atomic",
+        )
+        self.assertEqual(settled.state, "SETTLED")
+        self.assertEqual(governance.get_intent(self.intent.intent_id).state, "SUCCEEDED")
+
+        # Exact retry is idempotent after the atomic commit.
+        repeated = self.ledger.reconcile_execution(
+            self.intent.intent_id, worker_id="reconciler",
+            fencing_token=reconcile_claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-atomic",
+            terminal_status="SUCCEEDED", actual_tokens=400,
+            actual_cost_microunits=2000, usage_digest="sha256:usage-atomic",
+            evidence_digest="sha256:evidence-atomic",
+        )
+        self.assertEqual(repeated.reservation_id, settled.reservation_id)
+
     def test_budget_reservation_requires_at_least_one_dimension(self):
         with self.assertRaises(ValidationError):
             self.ledger.reserve(self.intent.intent_id)
