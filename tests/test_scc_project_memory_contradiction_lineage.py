@@ -75,7 +75,7 @@ class ProjectMemoryContradictionLineageTests(unittest.TestCase):
         self.assertEqual(lineage.ingestion_id, result.ingestion_id)
         self.assertTrue(lineage.pipeline_version.startswith("paragraph-structured-v2"))
         self.assertEqual(lineage.extractor_version, "rule-extractor-v1")
-        self.assertEqual(lineage.rule_id, "default-note")
+        self.assertEqual(lineage.rule_id, "fallback-unclassified-v1")
 
         replay, replay_created = self.lineage.record_candidate_lineage(
             project_id=self.project.project_id, evidence_id=evidence.evidence_id,
