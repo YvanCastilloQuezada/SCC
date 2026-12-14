@@ -188,3 +188,17 @@ as verified current state; canonical SCC read tools remain authoritative. The
 retrieval path is read-only and does not write new memory, invoke tools, call Cayu,
 or change project state. This is bounded lexical retrieval, not semantic/vector
 RAG; relevance quality and live-model behavior still require validation.
+
+
+## Project memory source registry
+
+Module: `scc_core.project_memory_sources`.
+
+- `ProjectMemorySourceStore` records immutable source metadata per SCC project.
+- Each source revision requires a source type, stable reference, title, and lowercase SHA-256 digest; media type is optional.
+- The uniqueness key is project + source type + source reference + content digest. Registering the same revision is idempotent; a changed digest creates a distinct revision.
+- Source lookup and listing require an explicit project ID and do not expose records from other projects.
+- Source metadata is append-only. The registry stores no document bytes and does not parse URLs, files, or conversations.
+- Registering a source does not create a memory item and does not assert that its contents are true. A caller must compute the digest from the actual source bytes/text and separately submit reviewed knowledge to `ProjectMemoryStore`.
+
+This is a provenance catalog, not an ingestion or extraction engine. Automatic extraction, candidate review workflows, and source-to-memory relational foreign keys remain future work.
