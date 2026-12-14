@@ -34,7 +34,13 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"Cannot JSON encode {type(value).__name__}")
 
 
-def create_app(service: SCCService, bearer_token: str) -> Callable:
+def create_app(
+    service: SCCService,
+    bearer_token: str,
+    *,
+    copilot_sessions=None,
+    principal_resolver: Callable[[dict[str, Any]], str | None] | None = None,
+) -> Callable:
     """Create a WSGI app protected by one constant-time checked bearer token.
 
     The token is an initial service boundary, not a multi-user identity system.
@@ -45,6 +51,8 @@ def create_app(service: SCCService, bearer_token: str) -> Callable:
         raise ValidationError("SCC API bearer token cannot be empty")
 
     director = ProjectDirectorStore(service.store.database)
+    if principal_resolver is not None and not callable(principal_resolver):
+        raise ValidationError("principal_resolver must be callable")
 
     def app(environ: dict[str, Any], start_response: Callable):
         method = environ.get("REQUEST_METHOD", "GET").upper()
@@ -57,7 +65,20 @@ def create_app(service: SCCService, bearer_token: str) -> Callable:
         try:
             body = _read_json_body(environ) if method in {"POST", "PUT", "PATCH"} else {}
             query = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=False)
-            result, status = _route(service, director, method, path, query, body)
+            if path.startswith("/v1/copilot/"):
+                if copilot_sessions is None:
+                    raise RuntimeUnavailableError("Copilot session service is not configured")
+                if principal_resolver is None:
+                    raise AuthorizationError("trusted principal resolver is not configured")
+                principal_id = principal_resolver(environ)
+                if (not isinstance(principal_id, str) or not principal_id.strip()
+                        or len(principal_id) > 256):
+                    raise AuthorizationError("trusted principal is missing")
+                result, status = _copilot_route(
+                    copilot_sessions, principal_id.strip(), method, path, query, body
+                )
+            else:
+                result, status = _route(service, director, method, path, query, body)
             return _respond(start_response, status, result)
         except NotFoundError as exc:
             return _respond(start_response, "404 Not Found", {"error": str(exc)})
@@ -106,6 +127,51 @@ def _read_json_body(environ: dict[str, Any]) -> dict[str, Any]:
 def _int_query(query: dict[str, list[str]], name: str, default: int) -> int:
     values = query.get(name)
     return default if not values else int(values[0])
+
+
+def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
+                   query: dict[str, list[str]], body: dict[str, Any]):
+    """Principal-scoped Copilot transport; identity comes only from trusted middleware."""
+    if method == "POST" and path == "/v1/copilot/sessions":
+        if set(body) - {"title"}:
+            raise ValidationError("unsupported Copilot session fields")
+        title = body.get("title")
+        if not isinstance(title, str):
+            raise ValidationError("title must be a string")
+        return copilot_sessions.create_session(
+            principal_id=principal_id, title=title
+        ), "201 Created"
+
+    if method == "GET" and path == "/v1/copilot/sessions":
+        return copilot_sessions.list_sessions(
+            principal_id=principal_id,
+            limit=_int_query(query, "limit", 50),
+            offset=_int_query(query, "offset", 0),
+        ), "200 OK"
+
+    parts = path.strip("/").split("/")
+    if len(parts) == 5 and parts[:3] == ["v1", "copilot", "sessions"]:
+        session_id, action = parts[3], parts[4]
+        if not session_id or len(session_id) > 128:
+            raise ValidationError("session_id is invalid")
+        if method == "POST" and action == "turn":
+            if set(body) - {"message"}:
+                raise ValidationError("unsupported Copilot turn fields")
+            message = body.get("message")
+            if not isinstance(message, str) or not message.strip():
+                raise ValidationError("message must be a non-empty string")
+            return copilot_sessions.respond(
+                session_id=session_id, principal_id=principal_id,
+                user_message=message,
+            ), "200 OK"
+        if method == "POST" and action == "archive":
+            if body:
+                raise ValidationError("archive request body must be empty")
+            return copilot_sessions.archive_session(
+                session_id=session_id, principal_id=principal_id,
+            ), "200 OK"
+
+    return {"error": "not_found"}, "404 Not Found"
 
 
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
