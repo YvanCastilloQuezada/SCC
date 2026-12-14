@@ -40,8 +40,8 @@ class ProjectMemoryContradictionStager:
     def __init__(self, database: str) -> None:
         self.database = database
         self.memory_store = ProjectMemoryStore(database)
-        self.candidate_store = ProjectMemoryCandidateStore(database)
         self.source_store = ProjectMemorySourceStore(database)
+        self.candidate_store = ProjectMemoryCandidateStore(database)
         self.detector = ProjectMemoryContradictionDetector()
         self.review_queue = ProjectMemoryContradictionReviewQueue(database)
 
