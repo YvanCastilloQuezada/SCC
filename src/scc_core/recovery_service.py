@@ -6,7 +6,6 @@ principal from request-body fields is forbidden.
 """
 from __future__ import annotations
 
-from contextlib import closing
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -130,24 +129,9 @@ class RecoveryGovernanceService:
         principal_id = self._require(principal, self.EXECUTE)
         if not isinstance(approval_id, str) or not approval_id.strip():
             raise ValidationError("approval_id is required")
-        approval = self.approvals.get(approval_id)
-        if approval.state != "ACTIVE":
-            raise AuthorizationError("Recovery approval is not active")
-        governance = self.approvals.governance
-        with closing(governance._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            governance._event(
-                conn,
-                "recovery_approval",
-                approval_id,
-                "recovery.execution_requested",
-                {
-                    "executor_id": principal_id,
-                    "approval_id": approval_id,
-                    "approved_intent_ids": list(approval.approved_intent_ids),
-                },
-            )
-            conn.commit()
+        self.approvals.record_execution_request(
+            approval_id, executor_id=principal_id,
+        )
         return self.orchestrator.execute_with_approval(
             plan,
             approval_id=approval_id,
