@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,6 +66,16 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
         second = self.ingest()
         self.assertEqual(first.source.source_id, second.source.source_id)
         self.assertEqual(first.content_digest, second.content_digest)
+        self.assertEqual(first.ingestion_id, second.ingestion_id)
+        self.assertFalse(first.reused)
+        self.assertTrue(second.reused)
+        self.assertEqual(
+            [item.candidate_id for item in first.candidates],
+            [item.candidate_id for item in second.candidates],
+        )
+        self.assertEqual(len(self.candidates.list_candidates(
+            project_id=self.project.project_id
+        )), 2)
         self.assertEqual(len(self.sources.list_sources(project_id=self.project.project_id)), 1)
 
     def test_changed_content_creates_a_new_source_revision(self):
@@ -96,6 +107,39 @@ class ProjectMemoryIngestionTests(unittest.TestCase):
         result = self.ingest(content="a" * 20_050)
         self.assertEqual(len(result.candidates), 2)
         self.assertTrue(all(len(item.content) <= 20_000 for item in result.candidates))
+
+
+    def test_failed_candidate_write_rolls_back_source_candidates_and_receipt(self):
+        with sqlite3.connect(self.database) as conn:
+            conn.execute("""
+                CREATE TRIGGER reject_ingestion_candidate
+                BEFORE INSERT ON project_memory_candidates
+                BEGIN
+                    SELECT RAISE(ABORT, 'injected candidate write failure');
+                END
+            """)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.ingest()
+        with sqlite3.connect(self.database) as conn:
+            source_count = conn.execute(
+                "SELECT COUNT(*) FROM project_memory_sources WHERE project_id=?",
+                (self.project.project_id,),
+            ).fetchone()[0]
+            candidate_count = conn.execute(
+                "SELECT COUNT(*) FROM project_memory_candidates WHERE project_id=?",
+                (self.project.project_id,),
+            ).fetchone()[0]
+            receipt_count = conn.execute(
+                "SELECT COUNT(*) FROM project_memory_ingestion_runs WHERE project_id=?",
+                (self.project.project_id,),
+            ).fetchone()[0]
+        self.assertEqual((source_count, candidate_count, receipt_count), (0, 0, 0))
+
+    def test_ingestion_requires_stores_on_same_file_database(self):
+        other_db = Path(self.temp.name) / "other.sqlite3"
+        other_candidates = ProjectMemoryCandidateStore(other_db)
+        with self.assertRaises(ValidationError):
+            ProjectMemoryIngestionService(self.sources, other_candidates)
 
     def test_invalid_project_does_not_register_a_source(self):
         with self.assertRaises(NotFoundError):
