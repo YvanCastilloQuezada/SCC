@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -52,6 +53,46 @@ class BudgetLedgerTests(unittest.TestCase):
         self.assertEqual(first.reservation_id, again.reservation_id)
         with self.assertRaises(ConflictError):
             self.ledger.reserve(self.intent.intent_id, reserved_tokens=500)
+
+    def test_exact_reservation_retry_survives_intent_progression(self):
+        first, created = self.ledger.reserve(
+            self.intent.intent_id, reserved_tokens=600, reserved_cost_microunits=3000
+        )
+        governance = ExecutionGovernanceStore(self.database)
+        claim = governance.claim_intent(self.intent.intent_id, worker_id="budget-worker")
+        governance.mark_submission_started(
+            self.intent.intent_id, worker_id="budget-worker",
+            fencing_token=claim.fencing_token,
+        )
+        repeated, created_again = self.ledger.reserve(
+            self.intent.intent_id, reserved_tokens=600, reserved_cost_microunits=3000
+        )
+        self.assertTrue(created)
+        self.assertFalse(created_again)
+        self.assertEqual(repeated.reservation_id, first.reservation_id)
+
+    def test_concurrent_reservations_cannot_exceed_authorization_budget(self):
+        second, _ = ExecutionGovernanceStore(self.database).create_intent(
+            self.auth.authorization_id, idempotency_key="budget-concurrent",
+            request_digest="budget-concurrent-run",
+        )
+
+        def reserve(intent_id):
+            try:
+                self.ledger.reserve(intent_id, reserved_tokens=600)
+                return "reserved"
+            except ConflictError:
+                return "blocked"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(reserve, [self.intent.intent_id, second.intent_id]))
+        self.assertCountEqual(outcomes, ["reserved", "blocked"])
+
+    def test_revoked_authorization_blocks_new_budget_reservation(self):
+        governance = ExecutionGovernanceStore(self.database)
+        governance.revoke(self.auth.authorization_id, reason="policy revoked")
+        with self.assertRaises(ConflictError):
+            self.ledger.reserve(self.intent.intent_id, reserved_tokens=100)
 
     def test_reservation_cannot_exceed_authorization_ceiling(self):
         with self.assertRaises(ConflictError):
