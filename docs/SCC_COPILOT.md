@@ -86,7 +86,7 @@ from scc_core.copilot_http import create_copilot_http_app
 from scc_core.model_gateway import OpenAICompatibleModel
 
 model = OpenAICompatibleModel(
-    base_url="http://127.0.0.1:8080/v1",
+    base_url="http://127.0.0.1:11800/v1",
     model="your-configured-model-id",
 )
 
@@ -147,7 +147,7 @@ from an untrusted HTTP header or request body.
 Instantiate `OpenAICompatibleModel` with an API root ending in `/v1`, the
 provider's model identifier, and an optional API key. The adapter appends
 `/chat/completions`. For a local llama.cpp server, a typical API root is
-`http://127.0.0.1:8080/v1`; the actual port and model identifier must match
+`http://127.0.0.1:11800/v1`; the actual port and model identifier must match
 the server configuration. No provider is contacted during unit tests.
 
 The gateway sends tool definitions using the OpenAI function-tool shape and
@@ -162,44 +162,45 @@ checks the exact model ID using `GET /models`, and then sends one plain
 Chat Completions request with an empty tool list. It does not construct an SCC
 service, read or write project data, persist a conversation, or call Cayu.
 
-For a local Ollama installation, the OpenAI-compatible API root is normally
-`http://127.0.0.1:11434/v1`. First inspect the actual running service and
-model catalogue; do not assume a model tag is installed:
+SCC uses `llama.cpp` / `llama-server` as its only supported model
+runtime. Ollama and runtime autodetection/fallback are not supported.
+
+The OpenAI-compatible HTTP adapter is only the transport client used by SCC
+to communicate with `llama-server`; it does not imply support for multiple
+runtime implementations.
+
+Inspect the actual `llama-server` process and query its model catalogue before
+configuring SCC. Do not assume a port, model alias, GGUF path, GPU, or context
+size. The model identifier must match an exact `id` returned by
+`GET /v1/models`.
+
+For the current local deployment, the observed server is listening on
+`127.0.0.1:11800`. This is deployment evidence, not a hard-coded default.
 
 ```bash
 cd /home/arki/SCC || return 1
 
-echo "===== OLLAMA SERVICE ====="
-ollama list
-echo
-curl -fsS http://127.0.0.1:11434/v1/models
-echo
-```
-
-Set `SCC_MODEL_NAME` to the exact `id` returned by the `/v1/models`
-response. The previously used `qwen3-coder:30b` is only a historical
-configuration reference, not a claim that it is currently installed.
-
-```bash
-cd /home/arki/SCC || return 1
-
-export SCC_MODEL_BASE_URL="http://127.0.0.1:11434/v1"
-export SCC_MODEL_NAME="REPLACE_WITH_EXACT_MODEL_ID"
+export SCC_MODEL_BASE_URL="http://127.0.0.1:11800/v1"
+export SCC_MODEL_NAME="REPLACE_WITH_EXACT_LLAMA_SERVER_MODEL_ID"
 export SCC_MODEL_TIMEOUT_SECONDS="120"
-export SCC_MODEL_MAX_TOKENS="256"
+export SCC_MODEL_MAX_TOKENS="512"
 
-PYTHONPATH=src .venv-scc/bin/python scripts/scc_model_gateway_smoke.py
-echo "SMOKE_STATUS=$?"
+.venv-scc/bin/python scripts/scc_model_gateway_smoke.py
 ```
 
 A successful result must show both `STEP_1_CATALOG=PASS` and
-`STEP_2_INFERENCE=PASS`. A catalogue pass alone is insufficient. The
-diagnostic prints the provider's short response for inspection and does not
-treat the exact token response as a model-quality benchmark.
+`STEP_2_INFERENCE=PASS`. A catalogue pass alone is insufficient.
 
-If Ollama is not listening on loopback port 11434, do not change SCC to point
-at a guessed address. Identify the actual runtime bind address and port first.
-Do not expose the local model API to an untrusted network as a workaround.
+The model must be started and managed independently of SCC. SCC does not
+start, stop, reconfigure, or supervise the external `llama-server` process.
+Keep the model API bound to loopback unless a separately reviewed network
+security design explicitly requires otherwise.
+
+Tool calling is a separate acceptance gate. The active `llama-server` must
+support the OpenAI-compatible function tool protocol and use a compatible
+chat template. Validate actual `tool_calls` responses before enabling the
+SCC HTTP Copilot flow. SCC still validates every tool against its own read-only
+allowlist; the model cannot execute arbitrary Python or call Cayu.
 
 The model API key is excluded from the configuration representation and is
 never written to logs by this module. Supply secrets through the deployment

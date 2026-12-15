@@ -98,12 +98,14 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "201 Created")
         self.assertEqual(project["name"], "API project")
 
-    def test_task_creation_and_operation_dispatch(self):
+    def test_dispatch_requires_trusted_principal_and_ignores_body_actor(self):
         _, project = self.request("POST", "/v1/projects", {"name": "API project"})
         _, task = self.request("POST", "/v1/tasks", {
-            "project_id": project["project_id"], "title": "Run test suite"
+            "project_id": project["project_id"],
+            "title": "Run test suite",
         })
-        result, operation = self.request("POST", "/v1/operations/dispatch", {
+
+        result, body = self.request("POST", "/v1/operations/dispatch", {
             "project_id": project["project_id"],
             "task_id": task["task_id"],
             "actor_id": "untrusted-body-value",
@@ -111,9 +113,9 @@ class SCCAPITests(unittest.TestCase):
             "payload": {"command": "pytest"},
             "idempotency_key": "api-op-001",
         })
-        self.assertEqual(result["status"], "202 Accepted")
-        self.assertEqual(operation["status"], "QUEUED")
-        self.assertEqual(operation["actor_id"], "scc-api-service")
+
+        self.assertEqual(result["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
 
     def test_dispatch_denied_when_authorizer_denies(self):
         self.service.authorizer = DenyAuthorizer()

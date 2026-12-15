@@ -409,6 +409,29 @@ class SQLiteStore:
             raise NotFoundError(f"Operation not found: {operation_id}")
         return self._operation(row)
 
+    def get_operation_request(self, operation_id: str) -> OperationRequest:
+        """Recover the exact durable request for an idempotent runtime resubmission."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM operations WHERE operation_id=?", (operation_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Operation not found: {operation_id}")
+        request = OperationRequest(
+            operation_id=row["operation_id"],
+            idempotency_key=row["idempotency_key"],
+            project_id=row["project_id"],
+            task_id=row["task_id"],
+            actor_id=row["actor_id"],
+            action=row["action"],
+            payload=json.loads(row["payload_json"]),
+            payload_digest=row["payload_digest"],
+            created_at=row["created_at"],
+        )
+        if request.payload_digest != self.digest_operation_request(request):
+            raise ValidationError("Persisted operation request failed its digest check")
+        return request
+
     def record_event(
         self, aggregate_type: str, aggregate_id: str,
         event_type: str, payload: dict[str, Any]

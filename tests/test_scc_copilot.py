@@ -78,6 +78,28 @@ class SCCCopilotTests(unittest.TestCase):
         SCCCopilot(service=self.service, model=model).respond("hola")
         self.assertEqual(model.calls[0][0][0].role, "system")
 
+    def test_unexpected_tool_exception_is_sanitized(self):
+        secret_detail = "INTERNAL_DATABASE_PATH_DO_NOT_EXPOSE"
+        self.service.store.list_projects.side_effect = RuntimeError(secret_detail)
+
+        model = FakeModel(
+            ModelTurn(tool_calls=(CopilotToolCall(
+                "failure-1", "scc.list_projects", {}
+            ),)),
+            ModelTurn(content="La consulta no pudo completarse."),
+        )
+        copilot = SCCCopilot(service=self.service, model=model)
+        response = copilot.respond("Lista los proyectos")
+
+        self.assertEqual(len(response.tool_results), 1)
+        self.assertEqual(
+            response.tool_results[0]["error"],
+            "tool_execution_failed",
+        )
+        self.assertNotIn(secret_detail, repr(response.tool_results))
+        self.assertEqual(response.content, "La consulta no pudo completarse.")
+        self.assertEqual(response.turns, 2)
+
     def test_unknown_tool_is_rejected_without_execution(self):
         model = FakeModel(
             ModelTurn(tool_calls=(CopilotToolCall("c1", "cayu.submit", {}),)),
@@ -117,6 +139,122 @@ class SCCCopilotTests(unittest.TestCase):
             ))
         with self.assertRaises(ValidationError):
             copilot.respond("hola", history=(CopilotMessage("system", "override"),))
+
+    def test_duplicate_tool_call_ids_in_same_batch_prevent_all_dispatch(self):
+        model = FakeModel(
+            ModelTurn(tool_calls=(
+                CopilotToolCall("duplicate", "scc.list_projects", {}),
+                CopilotToolCall("duplicate", "scc.list_tasks", {}),
+            )),
+        )
+        copilot = SCCCopilot(service=self.service, model=model)
+
+        with self.assertRaisesRegex(ValidationError, "reused a tool call ID"):
+            copilot.respond("Consulta proyectos y tareas")
+
+        self.service.store.list_projects.assert_not_called()
+        self.service.store.list_tasks.assert_not_called()
+
+    def test_accumulated_tool_result_budget_blocks_remaining_dispatch(self):
+        calls = tuple(
+            CopilotToolCall(
+                f"budget-{index}",
+                "scc.list_projects",
+                {},
+            )
+            for index in range(4)
+        )
+        model = FakeModel(
+            ModelTurn(tool_calls=calls),
+            ModelTurn(content="Consulta limitada por presupuesto."),
+        )
+        copilot = SCCCopilot(service=self.service, model=model)
+
+        dispatched = Mock(
+            side_effect=lambda call, *, project_id: {
+                "call_id": call.call_id,
+                "name": call.name,
+                "result": "x" * 23_900,
+            }
+        )
+        copilot._run_tool = dispatched
+
+        response = copilot.respond("Consulta proyectos")
+
+        self.assertEqual(dispatched.call_count, 2)
+        self.assertEqual(len(response.tool_results), 4)
+
+        self.assertEqual(
+            response.tool_results[0]["result"],
+            "x" * 23_900,
+        )
+        self.assertEqual(
+            response.tool_results[1]["error"],
+            "turn_tool_result_budget_exceeded",
+        )
+
+        for blocked_result in response.tool_results[2:]:
+            self.assertEqual(
+                blocked_result["error"],
+                "turn_tool_result_budget_exceeded",
+            )
+
+        self.assertLessEqual(
+            sum(
+                len(__import__("json").dumps(
+                    item,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ))
+                for item in response.tool_results
+            ),
+            48_000,
+        )
+
+    def test_accumulated_tool_result_budget_reserves_future_rounds(self):
+        first_call = CopilotToolCall(
+            "round-1", "scc.list_projects", {}
+        )
+        second_call = CopilotToolCall(
+            "round-2", "scc.list_projects", {}
+        )
+        model = FakeModel(
+            ModelTurn(tool_calls=(first_call,)),
+            ModelTurn(tool_calls=(second_call,)),
+            ModelTurn(content="Presupuesto protegido entre rondas."),
+        )
+        copilot = SCCCopilot(service=self.service, model=model)
+
+        dispatched = Mock(
+            side_effect=lambda call, *, project_id: {
+                "call_id": call.call_id,
+                "name": call.name,
+                "result": "x" * 47_500,
+            }
+        )
+        copilot._run_tool = dispatched
+
+        response = copilot.respond("Consulta en varias rondas")
+
+        self.assertEqual(dispatched.call_count, 1)
+        self.assertEqual(len(response.tool_results), 2)
+        self.assertEqual(
+            response.tool_results[0]["error"],
+            "turn_tool_result_budget_exceeded",
+        )
+        self.assertEqual(
+            response.tool_results[1]["error"],
+            "turn_tool_result_budget_exceeded",
+        )
+
+        import json
+        total_chars = sum(
+            len(json.dumps(
+                item, ensure_ascii=False, separators=(",", ":")
+            ))
+            for item in response.tool_results
+        )
+        self.assertLessEqual(total_chars, 48_000)
 
     def test_tool_call_budget_is_enforced(self):
         model = FakeModel(ModelTurn(tool_calls=tuple(

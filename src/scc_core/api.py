@@ -26,6 +26,7 @@ from .service import SCCService
 
 _MAX_BODY_BYTES = 1_048_576
 _COPILOT_USE_PERMISSION = "copilot:use"
+_EXECUTION_DISPATCH_PERMISSION = "execution:dispatch"
 
 
 def _json_default(value: Any) -> Any:
@@ -79,6 +80,17 @@ def create_app(
                     raise AuthorizationError("principal lacks Copilot permission")
                 result, status = _copilot_route(
                     copilot_sessions, principal.principal_id, method, path, query, body
+                )
+            elif method == "POST" and path == "/v1/operations/dispatch":
+                if principal_resolver is None:
+                    raise AuthorizationError("trusted principal resolver is required for execution")
+                principal = principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified execution principal is missing")
+                if _EXECUTION_DISPATCH_PERMISSION not in principal.permissions:
+                    raise AuthorizationError("principal lacks execution dispatch permission")
+                result, status = _route(
+                    service, director, method, path, query, body, principal=principal
                 )
             else:
                 result, status = _route(service, director, method, path, query, body)
@@ -188,7 +200,8 @@ def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
 
 
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
-           query: dict[str, list[str]], body: dict[str, Any]):
+           query: dict[str, list[str]], body: dict[str, Any],
+           *, principal: AuthenticatedPrincipal | None = None):
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
 
@@ -337,7 +350,9 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         ), "200 OK"
 
     if method == "POST" and path == "/v1/operations/dispatch":
-        required = ("project_id", "task_id", "action", "idempotency_key")
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise AuthorizationError("trusted execution principal is required")
+        required = ("project_id", "plan_id", "task_id", "action", "idempotency_key")
         missing = [key for key in required if not body.get(key)]
         if missing:
             raise ValidationError(f"Missing required fields: {', '.join(missing)}")
@@ -345,8 +360,12 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         if not isinstance(payload, dict):
             raise ValidationError("payload must be a JSON object")
         operation = service.dispatch(
-            project_id=body["project_id"], task_id=body["task_id"],
-            actor_id="scc-api-service", action=body["action"], payload=payload,
+            project_id=body["project_id"],
+            plan_id=body["plan_id"],
+            task_id=body["task_id"],
+            principal_id=principal.principal_id,
+            action=body["action"],
+            payload=payload,
             idempotency_key=body["idempotency_key"],
         )
         return operation, "202 Accepted"

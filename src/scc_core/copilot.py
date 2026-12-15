@@ -23,6 +23,9 @@ _MAX_HISTORY_MESSAGES = 20
 _MAX_MESSAGE_CHARS = 12_000
 _MAX_TOOL_CALLS = 4
 _MAX_TOOL_RESULT_CHARS = 24_000
+_MAX_TOOL_RESULTS_TOTAL_CHARS = 48_000
+_TOOL_RESULT_ERROR_RESERVE_CHARS = 512
+_TOOL_RESULT_BUDGET_ERROR = "turn_tool_result_budget_exceeded"
 _MAX_PROJECT_MEMORY_ITEMS = 4
 _MAX_PROJECT_MEMORY_CANDIDATES = 30
 _MAX_PROJECT_MEMORY_CHARS = 6_000
@@ -316,6 +319,11 @@ class SCCCopilot:
         except (TypeError, ValueError) as exc:
             return {"call_id": call.call_id, "name": call.name,
                     "error": f"invalid_tool_arguments:{type(exc).__name__}"}
+        except Exception:
+            # Do not expose internal exception messages or implementation details.
+            # A failed read-only tool must not crash the whole Copilot turn.
+            return {"call_id": call.call_id, "name": call.name,
+                    "error": "tool_execution_failed"}
 
     def _project_memory_context(self, *, project_id: str, user_message: str) -> str:
         """Return bounded, provenance-bearing context from this project only."""
@@ -403,6 +411,8 @@ class SCCCopilot:
         )
         messages.insert(0, system)
         results: list[dict[str, Any]] = []
+        used_tool_result_chars = 0
+        tool_result_budget_exhausted = False
         seen_call_ids: set[str] = set()
         for turn_number in range(1, self._max_tool_calls + 2):
             turn = self._model.complete(
@@ -425,15 +435,92 @@ class SCCCopilot:
                 raise ValidationError("model content is invalid or exceeds the 12000 character limit")
             if len(turn.tool_calls) > self._max_tool_calls - len(results):
                 raise ValidationError("Copilot tool-call budget exceeded")
+            # Validate the entire batch before dispatching any tool.
+            # This prevents partial execution when a later call is malformed.
+            batch_ids: set[str] = set()
             for call in turn.tool_calls:
                 if not isinstance(call, CopilotToolCall):
                     raise ValidationError("model returned an invalid tool call")
-                if not isinstance(call.call_id, str) or not call.call_id or len(call.call_id) > 128:
+                if (
+                    not isinstance(call.call_id, str)
+                    or not call.call_id
+                    or len(call.call_id) > 128
+                    or not call.call_id.isascii()
+                    or not all(ch.isalnum() or ch in "._:-" for ch in call.call_id)
+                ):
                     raise ValidationError("tool call ID is invalid")
-                if call.call_id in seen_call_ids:
+                if (
+                    not isinstance(call.name, str)
+                    or not call.name
+                    or len(call.name) > 128
+                    or not call.name.isascii()
+                    or not all(ch.isalnum() or ch in "._-" for ch in call.name)
+                ):
+                    raise ValidationError("tool name is invalid")
+                if call.call_id in seen_call_ids or call.call_id in batch_ids:
                     raise ValidationError("model reused a tool call ID")
-                seen_call_ids.add(call.call_id)
-                result = self._run_tool(call, project_id=project_id)
+                batch_ids.add(call.call_id)
+
+            seen_call_ids.update(batch_ids)
+            for call_index, call in enumerate(turn.tool_calls):
+                remaining_calls = self._max_tool_calls - len(results) - 1
+                reserved_chars = (
+                    remaining_calls * _TOOL_RESULT_ERROR_RESERVE_CHARS
+                )
+
+                if tool_result_budget_exhausted:
+                    result = {
+                        "call_id": call.call_id,
+                        "name": call.name,
+                        "error": _TOOL_RESULT_BUDGET_ERROR,
+                    }
+                else:
+                    candidate = self._run_tool(
+                        call, project_id=project_id
+                    )
+                    candidate_encoded = json.dumps(
+                        candidate,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+
+                    available_chars = (
+                        _MAX_TOOL_RESULTS_TOTAL_CHARS
+                        - used_tool_result_chars
+                        - reserved_chars
+                    )
+
+                    if len(candidate_encoded) <= available_chars:
+                        result = candidate
+                    else:
+                        result = {
+                            "call_id": call.call_id,
+                            "name": call.name,
+                            "error": _TOOL_RESULT_BUDGET_ERROR,
+                        }
+                        tool_result_budget_exhausted = True
+
+                encoded_result = json.dumps(
+                    result,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+
+                if (
+                    result.get("error") == _TOOL_RESULT_BUDGET_ERROR
+                    and len(encoded_result) > _TOOL_RESULT_ERROR_RESERVE_CHARS
+                ):
+                    raise ValidationError(
+                        "Copilot tool-result error reserve invariant violated"
+                    )
+
+                used_tool_result_chars += len(encoded_result)
+
+                if used_tool_result_chars > _MAX_TOOL_RESULTS_TOTAL_CHARS:
+                    raise ValidationError(
+                        "Copilot accumulated tool-result budget exceeded"
+                    )
+
                 results.append(result)
             messages.append(CopilotMessage(
                 "assistant", turn.content or "", tool_calls=turn.tool_calls
