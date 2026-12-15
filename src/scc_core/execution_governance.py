@@ -388,6 +388,10 @@ class ExecutionGovernanceStore:
                     raise ConflictError("Idempotency key reused with a different request")
                 conn.commit()
                 return self._intent(existing), False
+            if auth["request_digest"] != request_digest:
+                raise AuthorizationError(
+                    "Request digest does not match the authorization"
+                )
             intent_id, now = new_id("int"), utc_now()
             conn.execute(
                 """INSERT INTO dispatch_intents(
@@ -617,6 +621,100 @@ class ExecutionGovernanceStore:
                         "execution.submission_started", {
                             "worker_id": worker_id.strip(),
                             "fencing_token": fencing_token,
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def claim_submission_recovery(
+        self, intent_id: str, *, worker_id: str, lease_seconds: int = 60,
+    ) -> DispatchIntent:
+        """Claim an ambiguous submission for an exact operation-idempotent retry.
+
+        This path is only valid before a Cayu task identity has been persisted.
+        Cayu's durable operation receipt makes repeating the same operation_id
+        and byte-equivalent request safe; it is not a general task retry.
+        """
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 1 <= lease_seconds <= 3600:
+            raise ValidationError("lease_seconds must be between 1 and 3600")
+        now = _now()
+        now_text = now.isoformat(timespec="microseconds")
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT i.*,a.decision,a.expires_at,a.revoked_at,a.limits_json
+                   FROM dispatch_intents i JOIN execution_authorizations a
+                   ON a.authorization_id=i.authorization_id WHERE i.intent_id=?""",
+                (intent_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["runtime_execution_id"] is not None or row["runtime_name"] is not None:
+                raise ConflictError("An external runtime identity already exists; reconcile, do not resubmit")
+            if row["state"] not in {"UNKNOWN", "SUBMISSION_STARTED"}:
+                raise ConflictError("Intent is not an ambiguous submission")
+            if row["state"] == "SUBMISSION_STARTED" and row["claim_expires_at"] and _timestamp(row["claim_expires_at"]) > now:
+                raise ConflictError("The original submission lease is still active")
+            if row["decision"] != "ALLOW" or row["revoked_at"] is not None:
+                raise AuthorizationError("Original execution authorization is not active")
+            if _timestamp(row["expires_at"]) <= now:
+                raise AuthorizationError("Original execution authorization has expired")
+            limits = json.loads(row["limits_json"])
+            if "deadline_at" in limits and _timestamp(limits["deadline_at"]) <= now:
+                raise AuthorizationError("Original execution deadline has expired")
+            token = row["fencing_token"] + 1
+            conn.execute(
+                """UPDATE dispatch_intents SET state='CLAIMED',claim_owner=?,
+                   claim_expires_at=?,fencing_token=?,updated_at=? WHERE intent_id=?""",
+                (worker_id.strip(), lease_until, token, now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.ambiguous_submission_recovery_claimed", {
+                            "worker_id": worker_id.strip(),
+                            "fencing_token": token,
+                            "claim_expires_at": lease_until,
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def mark_submission_unknown(self, intent_id: str, *, worker_id: str, fencing_token: int) -> DispatchIntent:
+        """Release a failed submission claim while retaining the exact retry identity."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "SUBMISSION_STARTED":
+                raise ConflictError("Only a started submission can become UNKNOWN")
+            if row["claim_owner"] != worker_id.strip() or row["fencing_token"] != fencing_token:
+                raise ConflictError("Submission recovery claim is stale or owned by another worker")
+            if row["runtime_execution_id"] is not None:
+                raise ConflictError("Runtime identity exists; submission cannot be marked identity-unknown")
+            now_text = utc_now()
+            conn.execute(
+                """UPDATE dispatch_intents SET state='UNKNOWN',claim_owner=NULL,
+                   claim_expires_at=NULL,updated_at=? WHERE intent_id=?""",
+                (now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.submission_outcome_unknown", {
+                            "worker_id": worker_id.strip(),
+                            "fencing_token": fencing_token,
+                            "retry_identity_retained": True,
                         })
             updated = conn.execute(
                 "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
