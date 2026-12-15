@@ -1,0 +1,446 @@
+"""Collect session-store contracts with one PostgreSQL schema lifetime per worker.
+
+Case bodies live in session_store_conformance. Keep their explicit imports in
+original case order: this module owns the canonical test IDs and CI marker.
+A case module can also be selected directly for focused local verification.
+"""
+
+# isort: skip_file
+# ruff: noqa: F401
+
+import pytest
+from tests.core.session_store_conformance.support import (
+    conformance_postgres_dsn,
+    session_store_case,
+)
+
+from tests.core.session_store_conformance.compaction import (
+    test_automatic_compaction_publication_contention_conformance,
+)
+
+from tests.core.session_store_conformance.provider_recovery import (
+    test_session_store_conformance_persists_provider_cancellation_diagnostics,
+    test_session_store_conformance_repairs_provider_cancellation_terminal_publication,
+    test_session_store_conformance_recovers_provider_cancellation_after_marker_only_crash,
+    test_session_store_conformance_persists_provider_stream_cancellation_diagnostics,
+    test_session_store_conformance_preserves_openrouter_reasoning_details,
+    test_session_store_conformance_preserves_runtime_build_provenance_across_reopen,
+)
+
+from tests.core.session_store_conformance.tool_authority import (
+    test_session_store_conformance_reconstructs_tool_exposure_evidence,
+    test_session_store_conformance_targeted_grant_lifecycle_survives_reopen,
+    test_session_store_conformance_targeted_grant_replay_identity_is_interaction_wide,
+    test_session_store_conformance_targeted_grant_contention_is_bounded,
+    test_session_store_conformance_round_trips_and_atomically_narrows_tool_ceiling,
+)
+
+from tests.core.session_store_conformance.queries import (
+    test_session_store_transcript_search_conformance,
+    test_session_store_conformance_lists_queued_dispatch_terminal_receipts,
+    test_session_store_conformance_receipt_query_does_not_serialize_mutated_input,
+    test_in_memory_queued_dispatch_receipt_query_uses_live_index,
+)
+
+from tests.core.session_store_conformance.tool_authority import (
+    test_in_memory_public_authority_aliases_reject_retired_keys,
+)
+
+from tests.core.session_store_conformance.forks import (
+    test_session_store_conformance_parent_deletion_preserves_root_invocation,
+)
+
+from tests.core.session_store_conformance.tool_authority import (
+    test_session_store_conformance_reconstructs_shared_artifact_lineage_grant,
+)
+
+from tests.core.session_store_conformance.forks import (
+    test_session_store_conformance_parent_deletion_rejects_durable_subagent_child,
+    test_session_store_conformance_reused_root_session_id_cannot_rebind_invocation,
+    test_session_store_conformance_reconstructs_exact_root_invocation,
+    test_session_store_conformance_concurrent_child_creation_has_one_provenance,
+)
+
+from tests.core.session_store_conformance.recall import (
+    test_session_store_conformance_persists_fenced_recall_exposure_evidence,
+    test_session_store_conformance_projects_public_memory_attribution,
+    test_postgres_context_exposure_creation_locks_session_before_receipts,
+    test_session_store_conformance_recovers_one_frozen_automatic_recall_frame,
+)
+
+from tests.core.session_store_conformance.provider_recovery import (
+    test_session_store_conformance_repairs_terminal_evidence_durably,
+    test_session_store_conformance_quarantines_late_secret_tool_arguments,
+    test_session_store_conformance_deletes_reconciled_consecutive_interruptions,
+    test_session_store_conformance_repairs_pre_boundary_resume_failure,
+    test_session_store_conformance_repairs_terminal_older_than_current_lifecycle,
+    test_session_store_conformance_recovers_abandoned_resumed_run,
+)
+
+from tests.core.session_store_conformance.queries import (
+    test_session_store_conformance_declares_usage_aggregate_support,
+)
+
+from tests.core.session_store_conformance.workspace_observations import (
+    test_session_store_conformance_reconstructs_workspace_mutation_receipts,
+    test_session_store_conformance_workspace_observation_lifecycle_is_exact_and_replayable,
+    test_session_store_conformance_recovers_workspace_observation_through_public_runtime,
+    test_session_store_conformance_workspace_observation_commit_then_cancel_fans_out,
+    test_session_store_conformance_event_projection_preserves_private_authority,
+)
+
+from tests.core.session_store_conformance.approvals import (
+    test_session_store_conformance_stale_approval_cannot_claim_repaused_session,
+    test_session_store_conformance_approval_publication_is_atomic_across_restart,
+    test_session_store_conformance_legacy_approval_round_migrates_in_atomic_claim,
+    test_session_store_conformance_pre_digest_approval_claim_fails_closed,
+    test_session_store_conformance_approval_open_and_close_lost_ack_replay_exact_receipts,
+)
+
+from tests.core.session_store_conformance.user_input import (
+    test_session_store_conformance_user_input_open_close_process_loss_and_exact_replay,
+    test_session_store_conformance_user_input_open_close_cancellation_reconstructs_exact_receipts,
+    test_session_store_conformance_supersedes_fully_paused_user_input,
+    test_session_store_conformance_recovers_user_input_supersession_after_process_loss,
+    test_session_store_conformance_releases_offline_supersession_claim_after_preparation_failure,
+)
+
+from tests.core.session_store_conformance.finalization import (
+    test_session_store_conformance_claim_loss_does_not_run_unclaimed_abandonment,
+    test_session_store_conformance_unclaimed_interruption_cancellation_is_finalized,
+    test_session_store_conformance_reconciles_terminal_finalization_claim_transfer,
+    test_session_store_conformance_settles_replacement_claim_when_terminal_event_wins,
+    test_session_store_conformance_user_input_supersession_retry_joins_live_finalizer,
+)
+
+from tests.core.session_store_conformance.user_input import (
+    test_session_store_conformance_replays_user_input_supersession_after_terminal_process_loss,
+    test_session_store_conformance_rejects_ambiguous_user_input_claim_topology,
+    test_session_store_conformance_reconstructs_active_user_input_supersession,
+    test_session_store_conformance_releases_live_supersession_handoff_after_read_failure,
+    test_session_store_conformance_reclaims_unaccepted_live_supersession_handoff,
+)
+
+from tests.core.session_store_conformance.finalization import (
+    test_session_store_conformance_does_not_dispatch_expired_terminal_finalization_claim,
+    test_session_store_conformance_replaces_expired_recovery_claim_during_pause_supersession,
+    test_session_store_conformance_status_only_finalization_requires_exact_live_claim,
+    test_session_store_conformance_interaction_claim_uses_store_clock,
+    test_sqlite_interaction_claim_store_clock_fatal_signal_releases_writer_transaction,
+    test_sqlite_terminal_claim_callback_fatal_signal_releases_writer_transaction,
+    test_sqlite_public_interrupt_fatal_claim_callback_releases_writer_transaction,
+    test_incomplete_recovery_success_does_not_suppress_simultaneous_claim_loss,
+    test_session_store_conformance_stops_live_finalizer_after_terminal_claim_loss,
+)
+
+from tests.core.session_store_conformance.user_input import (
+    test_session_store_conformance_reconstructs_answering_user_input_supersession,
+)
+
+from tests.core.session_store_conformance.approvals import (
+    test_session_store_conformance_approval_with_frozen_limit_replays_exact_request,
+    test_session_store_conformance_approval_event_ack_loss_rejects_request_drift,
+    test_session_store_conformance_legacy_history_cannot_be_poisoned_by_retry,
+    test_session_store_conformance_lossy_legacy_grant_cannot_authorize_pending_sibling,
+    test_session_store_conformance_ambiguous_policy_recovery_remains_gated,
+    test_session_store_conformance_lost_policy_authority_never_becomes_executable,
+    test_session_store_conformance_registration_drift_rejects_paused_call,
+    test_session_store_conformance_rejects_context_profile_drift_after_reopen,
+)
+
+from tests.core.session_store_conformance.budget import (
+    test_session_store_conformance_rejects_store_wide_budget_reservation_reuse,
+    test_session_store_conformance_retains_reservation_identity_after_session_deletion,
+    test_session_store_conformance_claims_reservation_publication_idempotently,
+    test_session_store_conformance_classifies_exact_budget_event_replay_as_duplicate,
+    test_session_store_conformance_enforces_reservation_claims_in_atomic_publication,
+    test_session_store_conformance_fences_stale_reservation_claims,
+    test_session_store_conformance_inspection_uses_tolerant_usage_aggregates,
+    test_session_store_conformance_usage_normalization_failure_is_authoritative,
+    test_session_store_conformance_inspection_fails_closed_for_malformed_budget_evidence,
+    test_session_store_conformance_inspection_preserves_budget_event_order,
+    test_session_store_conformance_inspection_requires_exact_model_budget_join,
+    test_session_store_conformance_preserves_undurable_completion_spend,
+    test_session_store_conformance_preserves_usage_for_invalid_provider_state,
+)
+
+from tests.core.session_store_conformance.durable_inputs import (
+    test_durable_queue_and_compaction_validation_does_not_echo_rejected_input,
+    test_session_store_conformance_uncertain_output_evidence,
+    test_session_store_conformance_oversize_checkpoint_preserves_transcript,
+    test_session_store_conformance_event_envelope_size_is_atomic,
+    test_session_store_conformance_annotation_size_limits_are_atomic,
+    test_session_store_conformance_revalidates_all_mutable_durable_inputs_atomically,
+    test_session_store_conformance_rejects_nonportable_identifiers_and_query_text,
+    test_session_store_conformance_rejects_forged_out_of_range_query_cursors,
+    test_session_store_conformance_preserves_exact_portable_number_representation,
+    test_session_store_conformance_preserves_hosted_search_evidence,
+    test_sqlite_jsonl_to_postgres_preserves_exact_portable_number_representation,
+)
+
+from tests.core.session_store_conformance.publication import (
+    test_session_store_conformance_model_completion_accepts_root_schema_stamp,
+    test_session_store_conformance_model_completion_atomically_mutates_operation_record,
+    test_session_store_conformance_operation_record_cas_rejects_whole_publication,
+)
+
+from tests.core.session_store_conformance.budget import (
+    test_session_store_conformance_preserves_only_safe_bedrock_aggregate_evidence,
+    test_session_store_conformance_reconstructs_gemini_thinking_usage,
+    test_session_store_conformance_context_usage_pages_past_compaction,
+    test_session_store_conformance_prices_a_busy_window_by_price,
+    test_session_store_conformance_keeps_price_groups_exact_across_tiers,
+)
+
+from tests.core.session_store_conformance.compaction import (
+    test_session_store_conformance_explicit_compaction_operation,
+    test_session_store_conformance_explicit_compaction_projects_legacy_summary,
+    test_session_store_conformance_explicit_compaction_rejects_secret_authority,
+    test_session_store_conformance_partial_compaction_cursor_survives_reopen,
+)
+
+from tests.core.session_store_conformance.events import (
+    test_in_memory_event_append_does_not_scan_existing_event_ids,
+)
+
+from tests.core.session_store_conformance.compaction import (
+    test_session_store_conformance_cancelled_partial_compaction_publishes_no_cursor,
+)
+
+from tests.core.session_store_conformance.publication import (
+    test_session_store_conformance_runtime_publication_first_commit_and_stale_replay,
+    test_session_store_conformance_runtime_publication_sanitizes_caller_authority,
+    test_session_store_conformance_reclaimed_partial_publication_has_one_prefix,
+    test_runtime_publication_request_rejects_id_only_event_references,
+    test_session_store_conformance_runtime_publication_rejects_unbound_event_references,
+    test_session_store_conformance_runtime_publication_reference_order_is_durable,
+    test_session_store_conformance_runtime_publication_recovers_commit_then_cancel,
+)
+
+from tests.core.session_store_conformance.tool_rounds import (
+    test_session_store_conformance_tool_round_rejects_omitted_terminal_evidence,
+    test_session_store_conformance_structured_output_tool_round_auxiliary_publication,
+    test_session_store_conformance_rejects_structured_output_auxiliary_incoherence,
+    test_session_store_conformance_tool_round_scopes_reused_call_id_by_round,
+    test_session_store_conformance_round_lookup_retains_ambiguous_reused_id_evidence,
+    test_auxiliary_owner_dispatch_fences_survive_interruption,
+    test_session_store_conformance_auxiliary_stage_preserves_parent_and_replays,
+    test_auxiliary_recovery_terminal_requires_live_exact_owner,
+)
+
+from tests.core.session_store_conformance.model_stages import (
+    test_session_store_conformance_model_completion_stage_reopens_and_promotes_exactly_once,
+    test_session_store_conformance_bounds_model_completion_recovery_context,
+    test_session_store_conformance_model_completion_abandonment_rejects_wrong_digest_and_terminal,
+    test_session_store_conformance_model_completion_abandonment_rejects_publication_state,
+    test_session_store_conformance_model_completion_abandonment_replays_and_reprepares_safely,
+    test_session_store_conformance_model_completion_preparation_replay_fails_closed,
+    test_session_store_conformance_model_completion_publication_state_fails_closed,
+    test_session_store_conformance_model_completion_stage_preserves_non_turn_completion,
+    test_session_store_conformance_model_completion_stage_rejects_invalid_publication_pointer,
+    test_session_store_conformance_model_completion_stage_preserves_purpose_validation,
+    test_session_store_conformance_model_completion_stage_fences_conflicts_and_drift,
+    test_session_store_conformance_model_completion_stage_late_superseded_completion_liveness,
+    test_session_store_conformance_model_completion_stage_allows_trusted_live_retry,
+    test_session_store_conformance_records_exact_model_stage_dispatch,
+)
+
+from tests.core.session_store_conformance.messages import (
+    test_session_store_conformance_dispatch_consumes_child_terminal_notification,
+    test_session_store_conformance_child_notification_priority_and_occurrence_fence,
+    test_session_store_conformance_child_lifecycle_is_canonical_and_store_deterministic,
+)
+
+from tests.core.session_store_conformance.model_stages import (
+    test_session_store_conformance_dispatch_fence_is_atomic_with_retry,
+    test_session_store_conformance_exact_retry_supersedes_prior_model_stage,
+    test_session_store_conformance_model_completion_stage_concurrent_replay,
+    test_session_store_conformance_zero_message_model_retry_has_one_logical_winner,
+    test_session_store_conformance_model_completion_stage_recovers_lost_acknowledgements,
+)
+
+from tests.core.session_store_conformance.publication import (
+    test_session_store_conformance_runtime_publication_replay_fails_closed_on_material_drift,
+    test_session_store_conformance_runtime_publication_rejects_before_mutation_and_recovers,
+    test_session_store_conformance_runtime_publication_serializes_concurrent_commits,
+    test_session_store_conformance_runtime_publication_references_and_namespace,
+    test_session_store_conformance_runtime_publication_fails_closed_on_receipt_drift,
+    test_session_store_conformance_runtime_publication_checkpoint_patch_preserves_unrelated_keys,
+    test_session_store_conformance_runtime_publication_checkpoint_patch_rejects_touched_drift,
+    test_session_store_conformance_runtime_publication_checkpoint_patch_distinguishes_null,
+    test_session_store_conformance_runtime_publication_checkpoint_operations_normalize_and_bind,
+    test_session_store_conformance_runtime_publication_empty_checkpoint_mutation_preserves_none,
+)
+
+from tests.core.session_store_conformance.events import (
+    test_session_store_conformance_side_effect_deferral_retains_delivery_and_fences_old_claim,
+    test_session_store_conformance_side_effect_renewal_requires_live_exact_claim,
+    test_session_store_conformance_persisted_event_side_effect_recovery,
+    test_session_store_conformance_rejects_nonportable_side_effect_errors_atomically,
+    test_legacy_unbounded_side_effect_error_remains_readable,
+    test_session_store_conformance_persisted_event_side_effect_claim_fencing,
+    test_session_store_conformance_append_event_and_claim_side_effect,
+    test_atomic_append_and_claim_yields_to_overridden_append_or_claim,
+    test_default_append_event_and_claim_side_effect_composes_append_and_claim,
+    test_in_memory_append_and_claim_rejects_an_unrepresentable_lease_before_appending,
+    test_session_store_conformance_persisted_event_side_effect_retry_spacing_and_paging,
+)
+
+from tests.core.session_store_conformance.compaction import (
+    test_session_store_conformance_fences_reclaimed_compaction_attempts,
+    test_session_store_conformance_heartbeats_active_compaction_claim,
+)
+
+from tests.core.session_store_conformance.publication import (
+    test_session_store_conformance_operation_commit_guard_is_atomic,
+    test_workspace_branch_store_guard_does_not_block_event_loop,
+)
+
+from tests.core.session_store_conformance.provider_recovery import (
+    test_session_store_conformance_provider_progress_event_and_cursor_are_atomic,
+    test_session_store_conformance_reconstructs_provider_resolution_after_restart,
+    test_session_store_conformance_provider_resolution_loses_to_terminal_completion,
+)
+
+from tests.core.session_store_conformance.publication import (
+    test_session_store_conformance_rejects_future_checkpoint_before_operation_load,
+    test_guarded_operation_publication_requires_native_commit_boundary,
+)
+
+from tests.core.session_store_conformance.compaction import (
+    test_session_store_conformance_blocks_delete_during_explicit_compaction,
+)
+
+from tests.core.session_store_conformance.lifecycle import (
+    test_session_store_conformance_blocks_delete_during_incomplete_recovery_claim,
+    test_session_store_conformance_fences_completion_result_event_publication,
+    test_session_store_conformance_blocks_delete_until_budget_settlement_is_delivered,
+    test_session_store_conformance_blocks_delete_during_terminal_publication,
+    test_session_store_conformance_blocks_delete_until_markerless_terminal_evidence_is_safe,
+    test_session_store_conformance_blocks_fork_and_delete_with_active_model_stage,
+    test_session_store_conformance_atomically_fences_checkpoint_owner,
+)
+
+from tests.core.session_store_conformance.messages import (
+    test_session_store_conformance_durable_session_message_queue,
+    test_session_store_conformance_preserves_typed_queued_messages,
+    test_session_store_conformance_enqueue_completion_race_is_atomic,
+    test_session_store_conformance_reconstructs_queue_delivery_acknowledgement,
+    test_session_store_conformance_queue_boundary_is_global_and_stable,
+)
+
+from tests.core.session_store_conformance.lifecycle import (
+    test_session_store_conformance_atomically_transforms_checkpoint,
+    test_session_store_conformance_lists_pending_interruption_cascades,
+    test_session_store_conformance_lists_unsettled_invocation_terminal_decisions,
+    test_session_store_conformance_rejects_future_checkpoint_before_marker_projection,
+)
+
+from tests.core.session_store_conformance.queries import (
+    test_session_store_conformance_applies_query_filters,
+    test_session_store_conformance_preserves_interaction_attribution,
+)
+
+from tests.core.session_store_conformance.lifecycle import (
+    test_session_store_conformance_failed_transition_admission_is_atomic,
+    test_session_store_conformance_create_atomically_claims_and_admits_first_interaction,
+    test_session_store_conformance_create_atomically_stages_pending_checkpoint,
+    test_session_store_conformance_atomically_initializes_branch_operation_records,
+    test_session_store_conformance_serializes_operation_compare_and_set_contention,
+    test_session_store_conformance_transition_atomically_claims_and_admits_interaction,
+    test_session_store_conformance_initial_transcript_publication_clears_authority_marker,
+    test_session_store_conformance_rejects_future_checkpoint_before_initial_transcript_write,
+    test_session_store_conformance_transition_can_defer_continued_interaction_input,
+    test_session_store_conformance_transition_extends_matching_deferred_interaction_input,
+    test_session_store_conformance_interaction_transition_is_atomic_and_reconstructable,
+    test_session_store_conformance_terminal_decision_publishes_exact_event_pair_atomically,
+    test_session_store_conformance_interrupt_transition_rejects_stale_latest_interaction,
+    test_invocation_terminal_decision_rejects_non_derived_event_identity,
+    test_session_store_conformance_terminal_decision_rejects_profile_drift,
+    test_session_store_conformance_interaction_failure_atomically_settles_model_stage,
+    test_session_store_conformance_receipt_lookup_rejects_non_event_transition_conflicts,
+    test_runtime_conformance_replays_exact_interaction_transition_after_ack_loss,
+)
+
+from tests.core.session_store_conformance.messages import (
+    test_session_store_conformance_interaction_completion_replays_queue_decision,
+    test_session_store_conformance_atomically_rebinds_queued_next_turn,
+    test_session_store_conformance_repairs_exact_legacy_queued_handoff,
+)
+
+from tests.core.session_store_conformance.lifecycle import (
+    test_session_store_conformance_interaction_receipts_do_not_bypass_run_fencing,
+)
+
+from tests.core.session_store_conformance.messages import (
+    test_session_store_conformance_rejects_invalid_queue_boundary_before_mutation,
+    test_session_store_conformance_materializes_deferred_interaction_input_fallback,
+)
+
+from tests.core.session_store_conformance.queries import (
+    test_session_store_conformance_paginates_latest_interaction_states,
+    test_session_store_conformance_pages_hundreds_of_interactions,
+    test_session_store_conformance_distinguishes_inherited_and_explicit_null_transcript_ids,
+)
+
+from tests.core.session_store_conformance.events import (
+    test_session_store_conformance_validates_event_batch_preamble,
+)
+
+from tests.core.session_store_conformance.forks import (
+    test_session_store_conformance_validates_fork_request_preamble,
+    test_session_store_conformance_validates_exact_fork_transcript_atomically,
+    test_session_store_conformance_replaces_fork_system_prompt_atomically,
+    test_session_store_conformance_rejects_unsafe_derived_fork_before_mutation,
+    test_session_store_conformance_same_model_cross_provider_preflight_is_atomic,
+    test_session_store_conformance_equal_current_child_authorization_is_replayable,
+    test_session_store_conformance_profiled_fork_is_atomic_and_exactly_replayable,
+    test_session_store_conformance_independent_forks_share_exact_source_authority,
+    test_session_store_conformance_exact_fork_rejects_recreated_source_incarnation,
+    test_session_store_conformance_exact_fork_aliases_survive_source_deletion,
+    test_session_store_conformance_generated_profiled_fork_is_idempotent,
+    test_session_store_conformance_runtime_hook_fork_preserves_generated_provenance,
+    test_session_store_conformance_fork_source_provenance_distinguishes_callers,
+    test_session_store_conformance_stale_fork_alias_omits_private_authority,
+    test_session_store_conformance_fork_source_deleted_after_initial_load_omits_private_authority,
+    test_session_store_conformance_active_stage_fork_omits_private_source_authority,
+    test_session_store_conformance_rejects_fork_with_pending_tool_round,
+)
+
+from tests.core.session_store_conformance.mcp import (
+    test_session_store_conformance_atomically_fences_mcp_manifest_baselines,
+    test_session_store_conformance_rolls_back_mcp_baseline_when_event_insert_fails,
+    test_session_store_conformance_revalidates_constructed_mcp_baselines,
+    test_session_store_conformance_rejects_accepted_mcp_transition_without_baseline,
+    test_session_store_conformance_rejects_partially_updated_mcp_transition_batch,
+    test_session_store_conformance_rejects_duplicate_accepted_mcp_transitions,
+    test_session_store_conformance_accepts_unchanged_mcp_event_without_update,
+    test_session_store_conformance_rejects_false_unchanged_mcp_evidence,
+    test_session_store_conformance_rejects_mcp_status_incompatible_with_current_state,
+    test_session_store_conformance_accepts_mcp_block_without_baseline_update,
+    test_session_store_conformance_rejects_missing_mcp_history_outcome,
+    test_session_store_conformance_rejects_mcp_baselines_without_matching_accepted_events,
+)
+
+from tests.core.session_store_conformance.provider_recovery import (
+    test_session_store_conformance_interrupt_does_not_cancel_consumer,
+    test_session_store_conformance_interrupt_wins_model_preparation,
+    test_session_store_conformance_cancel_during_post_preparation_cleanup,
+)
+
+from tests.core.session_store_conformance.recall import (
+    test_session_store_conformance_persists_carried_recall_receipts,
+)
+
+from tests.core.session_store_conformance.lifecycle import (
+    test_session_store_conformance_admission_detaches_started_and_continued_inputs,
+)
+
+from tests.core.session_store_conformance.completed_decision import (
+    test_session_store_conformance_completed_decision_store_rules,
+    test_session_store_conformance_failure_after_completion_is_finished_by_recovery,
+    test_session_store_conformance_lasting_failure_after_completion_is_recovered,
+    test_session_store_conformance_queued_completion_installs_no_decision,
+)
+
+pytestmark = pytest.mark.postgres

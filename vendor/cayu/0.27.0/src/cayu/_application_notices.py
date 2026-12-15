@@ -1,0 +1,93 @@
+"""``CayuApp`` entrances for application notices (``cayu.notices``)."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, TypeVar, cast
+
+from cayu.notices import Notice, NoticeSeverity, NoticeStore
+from cayu.runtime.application_lifecycle import _tracked_entrance
+
+_T = TypeVar("_T")
+
+if TYPE_CHECKING:
+    from cayu.applications import CayuApp
+
+
+class NoticeEntrances:
+    @property
+    def notice_store(self: CayuApp) -> NoticeStore | None:
+        """Where the app's notices are kept (``cayu.notices``), or ``None``."""
+
+        return self._notice_store
+
+    def _require_notice_store(self: CayuApp) -> NoticeStore:
+        if self._notice_store is None:
+            raise RuntimeError("The app has no notice_store; pass CayuApp(notice_store=...).")
+        return self._notice_store
+
+    def _notices_changed(self: CayuApp) -> None:
+        handoff = self.human_attention_handoff
+        if handoff is not None:
+            handoff.notices_changed()
+
+    @_tracked_entrance
+    async def raise_notice(
+        self: CayuApp,
+        key: str,
+        title: str,
+        *,
+        text: str | None = None,
+        severity: NoticeSeverity = "warning",
+        reopen: int | None = None,
+        text_audience: str | None = None,
+    ) -> Notice:
+        """Tell a person about something, with no session to pause: an inbox notice.
+
+        Idempotent by ``key``: raising an open or acknowledged notice updates it, and
+        raising a resolved one opens a new occurrence (``cayu.notices``), as does
+        ``reopen`` while the notice is still that acknowledged occurrence. Title and text
+        pass through the app's secret redactor before the store sees them, so a cut to
+        fit the record never keeps part of a secret the redactor would have hidden.
+        """
+
+        notice = await self._require_notice_store().raise_notice(
+            key,
+            _redacted(self, title),
+            text=_redacted(self, text),
+            severity=severity,
+            reopen=reopen,
+            text_audience=text_audience,
+        )
+        self._notices_changed()
+        return notice
+
+    @_tracked_entrance
+    async def resolve_notice(self: CayuApp, key: str) -> Notice | None:
+        """Take the notice out of the inbox; ``None`` when it was never raised."""
+
+        notice = await self._require_notice_store().resolve_notice(key)
+        self._notices_changed()
+        return notice
+
+    @_tracked_entrance
+    async def acknowledge_notice(
+        self: CayuApp,
+        key: str,
+        occurrence: int,
+        *,
+        by: str | None = None,
+        reason: str | None = None,
+    ) -> Notice:
+        """Record that a person saw this occurrence of the notice (``NoticeStore``)."""
+
+        notice = await self._require_notice_store().acknowledge_notice(
+            key, occurrence, by=by, reason=_redacted(self, reason)
+        )
+        self._notices_changed()
+        return notice
+
+
+def _redacted(app: CayuApp, value: _T) -> _T:
+    """Whole-value redaction before any cut; the store validates what isn't text."""
+
+    return cast("_T", app.redact_json(value)) if type(value) is str else value

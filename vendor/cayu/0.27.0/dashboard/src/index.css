@@ -1,0 +1,6 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Production Sessions and the prototype share components in ./next. */
+
+@import "./theme.css";

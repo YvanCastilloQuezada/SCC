@@ -1,0 +1,2296 @@
+{
+  "contextual_pricing_requirements": [],
+  "generated_at": "2026-12-12",
+  "price_book_version": "2026-12-12",
+  "prices": [
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "claude-fable-5-1",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": "2026-09-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "5",
+              "max_input_tokens": null,
+              "output_per_million": "25"
+            },
+            "cache_write_1h_per_million": "20",
+            "cache_write_5m_per_million": "12.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.25",
+                "input_per_million": "10",
+                "max_input_tokens": null,
+                "output_per_million": "50"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "claude-haiku-4-5-20"
+      ],
+      "model": "claude-haiku-4-5",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "0.5",
+              "max_input_tokens": null,
+              "output_per_million": "2.5"
+            },
+            "cache_write_1h_per_million": "2",
+            "cache_write_5m_per_million": "1.25",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.1",
+                "input_per_million": "1",
+                "max_input_tokens": null,
+                "output_per_million": "5"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "claude-haiku-5-5",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": "2026-10-07",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.01",
+                "cache_write_input_per_million": "0.125",
+                "input_per_million": "0.10",
+                "max_input_tokens": 100000,
+                "output_per_million": "0.50"
+              },
+              {
+                "cache_read_input_per_million": "0.05",
+                "cache_write_input_per_million": "0.625",
+                "input_per_million": "0.50",
+                "max_input_tokens": null,
+                "output_per_million": "2.50"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-09",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/models/haiku-5-5/overview.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "claude-opus-4-8-20"
+      ],
+      "model": "claude-opus-4-8",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "2.5",
+              "max_input_tokens": null,
+              "output_per_million": "12.5"
+            },
+            "cache_write_1h_per_million": "10",
+            "cache_write_5m_per_million": "6.25",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "25"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "claude-opus-5",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "2.5",
+              "max_input_tokens": null,
+              "output_per_million": "12.5"
+            },
+            "cache_write_1h_per_million": "10",
+            "cache_write_5m_per_million": "6.25",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "25"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "claude-opus-5-5",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": "2026-09-22",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "2",
+              "max_input_tokens": null,
+              "output_per_million": "10"
+            },
+            "cache_write_1h_per_million": "8",
+            "cache_write_5m_per_million": "5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.2",
+                "input_per_million": "4",
+                "max_input_tokens": null,
+                "output_per_million": "20"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "claude-sonnet-4-6-20"
+      ],
+      "model": "claude-sonnet-4-6",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "1.5",
+              "max_input_tokens": null,
+              "output_per_million": "7.5"
+            },
+            "cache_write_1h_per_million": "6",
+            "cache_write_5m_per_million": "3.75",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.3",
+                "input_per_million": "3",
+                "max_input_tokens": null,
+                "output_per_million": "15"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "claude-sonnet-5-20"
+      ],
+      "model": "claude-sonnet-5",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "1",
+              "max_input_tokens": null,
+              "output_per_million": "5"
+            },
+            "cache_write_1h_per_million": "4",
+            "cache_write_5m_per_million": "2.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.2",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "10"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "claude-sonnet-5-5",
+      "pricing_context": null,
+      "provider_name": "anthropic",
+      "schedules": [
+        {
+          "effective_from": "2026-09-28",
+          "effective_through": "2026-10-08",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "1",
+              "max_input_tokens": null,
+              "output_per_million": "5"
+            },
+            "cache_write_1h_per_million": "4",
+            "cache_write_5m_per_million": "2.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.20",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "10"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-10-01",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/models/sonnet-5-5/overview"
+          }
+        },
+        {
+          "effective_from": "2026-10-09",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "1",
+              "max_input_tokens": null,
+              "output_per_million": "5"
+            },
+            "cache_write_1h_per_million": "4",
+            "cache_write_5m_per_million": "2.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.1",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "10"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "gpt-5.4-mini-20"
+      ],
+      "model": "gpt-5.4-mini",
+      "pricing_context": null,
+      "provider_name": "azure",
+      "schedules": [
+        {
+          "effective_from": "2026-03-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.0375",
+              "input_per_million": "0.375",
+              "max_input_tokens": null,
+              "output_per_million": "2.25"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.075",
+                "input_per_million": "0.75",
+                "max_input_tokens": null,
+                "output_per_million": "4.5"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-09",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "gpt-5.4-nano-20"
+      ],
+      "model": "gpt-5.4-nano",
+      "pricing_context": null,
+      "provider_name": "azure",
+      "schedules": [
+        {
+          "effective_from": "2026-03-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.01",
+              "input_per_million": "0.1",
+              "max_input_tokens": null,
+              "output_per_million": "0.625"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.02",
+                "input_per_million": "0.2",
+                "max_input_tokens": null,
+                "output_per_million": "1.25"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-09",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "gpt-5.5-20"
+      ],
+      "model": "gpt-5.5",
+      "pricing_context": null,
+      "provider_name": "azure",
+      "schedules": [
+        {
+          "effective_from": "2026-05-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "input_per_million": "5.0",
+                "max_input_tokens": 272000,
+                "output_per_million": "30.0"
+              },
+              {
+                "cache_read_input_per_million": "1.0",
+                "input_per_million": "10.0",
+                "max_input_tokens": null,
+                "output_per_million": "45.0"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-05",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "gpt-5.6-luna-20"
+      ],
+      "model": "gpt-5.6-luna",
+      "pricing_context": null,
+      "provider_name": "azure",
+      "schedules": [
+        {
+          "effective_from": "2026-07-01",
+          "effective_through": "2026-07-31",
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.1",
+                "cache_write_input_per_million": "1.25",
+                "input_per_million": "1",
+                "max_input_tokens": 272000,
+                "output_per_million": "6"
+              },
+              {
+                "cache_read_input_per_million": "0.2",
+                "cache_write_input_per_million": "2.5",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "9"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-08-03",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        },
+        {
+          "effective_from": "2026-08-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.02",
+                "cache_write_input_per_million": "0.25",
+                "input_per_million": "0.2",
+                "max_input_tokens": 272000,
+                "output_per_million": "1.2"
+              },
+              {
+                "cache_read_input_per_million": "0.04",
+                "cache_write_input_per_million": "0.5",
+                "input_per_million": "0.4",
+                "max_input_tokens": null,
+                "output_per_million": "1.8"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "gpt-5.6-sol-20"
+      ],
+      "model": "gpt-5.6-sol",
+      "pricing_context": null,
+      "provider_name": "azure",
+      "schedules": [
+        {
+          "effective_from": "2026-07-01",
+          "effective_through": "2026-10-11",
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "cache_write_input_per_million": "6.25",
+                "input_per_million": "5",
+                "max_input_tokens": 272000,
+                "output_per_million": "30"
+              },
+              {
+                "cache_read_input_per_million": "1",
+                "cache_write_input_per_million": "12.5",
+                "input_per_million": "10",
+                "max_input_tokens": null,
+                "output_per_million": "45"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-09-09",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        },
+        {
+          "effective_from": "2026-10-12",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.4",
+                "cache_write_input_per_million": "5",
+                "input_per_million": "4",
+                "max_input_tokens": 272000,
+                "output_per_million": "20"
+              },
+              {
+                "cache_read_input_per_million": "0.8",
+                "cache_write_input_per_million": "10",
+                "input_per_million": "8",
+                "max_input_tokens": null,
+                "output_per_million": "30"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "gpt-5.6-terra-20"
+      ],
+      "model": "gpt-5.6-terra",
+      "pricing_context": null,
+      "provider_name": "azure",
+      "schedules": [
+        {
+          "effective_from": "2026-07-01",
+          "effective_through": "2026-07-31",
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.25",
+                "cache_write_input_per_million": "3.125",
+                "input_per_million": "2.5",
+                "max_input_tokens": 272000,
+                "output_per_million": "15"
+              },
+              {
+                "cache_read_input_per_million": "0.5",
+                "cache_write_input_per_million": "6.25",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "22.5"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-08-03",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        },
+        {
+          "effective_from": "2026-08-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.2",
+                "cache_write_input_per_million": "2.5",
+                "input_per_million": "2",
+                "max_input_tokens": 272000,
+                "output_per_million": "12"
+              },
+              {
+                "cache_read_input_per_million": "0.4",
+                "cache_write_input_per_million": "5",
+                "input_per_million": "4",
+                "max_input_tokens": null,
+                "output_per_million": "18"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://prices.azure.com/api/retail/prices"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [
+        "5m",
+        "1h"
+      ],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "global.anthropic.claude-opus-5",
+      "pricing_context": {
+        "dimensions": {
+          "service_tier": [
+            "default"
+          ],
+          "source_region": [
+            "af-south-1",
+            "ap-east-2",
+            "ap-northeast-1",
+            "ap-northeast-2",
+            "ap-northeast-3",
+            "ap-south-1",
+            "ap-south-2",
+            "ap-southeast-1",
+            "ap-southeast-2",
+            "ap-southeast-3",
+            "ap-southeast-4",
+            "ap-southeast-5",
+            "ap-southeast-6",
+            "ap-southeast-7",
+            "ca-central-1",
+            "ca-west-1",
+            "eu-central-1",
+            "eu-central-2",
+            "eu-north-1",
+            "eu-south-1",
+            "eu-south-2",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+            "il-central-1",
+            "me-central-1",
+            "me-south-1",
+            "mx-central-1",
+            "sa-east-1",
+            "us-east-1",
+            "us-east-2",
+            "us-west-1",
+            "us-west-2"
+          ]
+        }
+      },
+      "provider_name": "bedrock",
+      "schedules": [
+        {
+          "effective_from": "2026-07-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "2.5",
+              "max_input_tokens": null,
+              "output_per_million": "12.5"
+            },
+            "cache_write_1h_per_million": "10",
+            "cache_write_5m_per_million": "6.25",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "25"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [
+        "5m",
+        "1h"
+      ],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "global.anthropic.claude-sonnet-4-6",
+      "pricing_context": {
+        "dimensions": {
+          "service_tier": [
+            "default"
+          ],
+          "source_region": [
+            "af-south-1",
+            "ap-east-2",
+            "ap-northeast-1",
+            "ap-northeast-2",
+            "ap-northeast-3",
+            "ap-south-1",
+            "ap-south-2",
+            "ap-southeast-1",
+            "ap-southeast-2",
+            "ap-southeast-3",
+            "ap-southeast-4",
+            "ap-southeast-5",
+            "ap-southeast-6",
+            "ap-southeast-7",
+            "ca-central-1",
+            "ca-west-1",
+            "eu-central-1",
+            "eu-central-2",
+            "eu-north-1",
+            "eu-south-1",
+            "eu-south-2",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+            "il-central-1",
+            "me-central-1",
+            "me-south-1",
+            "mx-central-1",
+            "sa-east-1",
+            "us-east-1",
+            "us-east-2",
+            "us-west-1",
+            "us-west-2"
+          ]
+        }
+      },
+      "provider_name": "bedrock",
+      "schedules": [
+        {
+          "effective_from": "2026-02-17",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "1.5",
+              "max_input_tokens": null,
+              "output_per_million": "7.5"
+            },
+            "cache_write_1h_per_million": "6",
+            "cache_write_5m_per_million": "3.75",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.30",
+                "input_per_million": "3",
+                "max_input_tokens": null,
+                "output_per_million": "15"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-12-07",
+            "source": "official",
+            "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "gemini-3.1-flash-lite-00"
+      ],
+      "model": "gemini-3.1-flash-lite",
+      "pricing_context": null,
+      "provider_name": "google",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.0125",
+              "input_per_million": "0.125",
+              "max_input_tokens": null,
+              "output_per_million": "0.75"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.025",
+                "input_per_million": "0.25",
+                "max_input_tokens": null,
+                "output_per_million": "1.5"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://aistudio.google.com/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "gemini-3.1-pro-preview-00"
+      ],
+      "model": "gemini-3.1-pro-preview",
+      "pricing_context": null,
+      "provider_name": "google",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.2",
+                "input_per_million": "2",
+                "max_input_tokens": 200000,
+                "output_per_million": "12"
+              },
+              {
+                "cache_read_input_per_million": "0.4",
+                "input_per_million": "4",
+                "max_input_tokens": null,
+                "output_per_million": "18"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://aistudio.google.com/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gemini-3.5-flash-lite",
+      "pricing_context": null,
+      "provider_name": "google",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-11-29",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.02",
+              "input_per_million": "0.15",
+              "max_input_tokens": null,
+              "output_per_million": "1.25"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.03",
+                "input_per_million": "0.30",
+                "max_input_tokens": null,
+                "output_per_million": "2.50"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-10-27",
+            "source": "official",
+            "url": "https://ai.google.dev/gemini-api/docs/pricing"
+          }
+        },
+        {
+          "effective_from": "2026-11-30",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.015",
+              "input_per_million": "0.15",
+              "max_input_tokens": null,
+              "output_per_million": "1.25"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.03",
+                "input_per_million": "0.30",
+                "max_input_tokens": null,
+                "output_per_million": "2.50"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://aistudio.google.com/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gemini-3.8-flash",
+      "pricing_context": null,
+      "provider_name": "google",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-12-31",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.0375",
+              "input_per_million": "0.375",
+              "max_input_tokens": null,
+              "output_per_million": "1.875"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.075",
+                "input_per_million": "0.75",
+                "max_input_tokens": null,
+                "output_per_million": "3.75"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://aistudio.google.com/docs/pricing.md"
+          }
+        },
+        {
+          "effective_from": "2027-01-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.075",
+              "input_per_million": "0.75",
+              "max_input_tokens": null,
+              "output_per_million": "3.75"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.15",
+                "input_per_million": "1.5",
+                "max_input_tokens": null,
+                "output_per_million": "7.5"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-10-27",
+            "source": "official",
+            "url": "https://ai.google.dev/gemini-api/docs/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gemini-4-argon",
+      "pricing_context": null,
+      "provider_name": "google",
+      "schedules": [
+        {
+          "effective_from": "2026-10-29",
+          "effective_through": "2026-11-30",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.05",
+              "input_per_million": "1",
+              "max_input_tokens": null,
+              "output_per_million": "5"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.1",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "10"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://aistudio.google.com/docs/pricing.md"
+          }
+        },
+        {
+          "effective_from": "2026-12-01",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.1",
+              "input_per_million": "2",
+              "max_input_tokens": null,
+              "output_per_million": "10"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.2",
+                "input_per_million": "4",
+                "max_input_tokens": null,
+                "output_per_million": "20"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://aistudio.google.com/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gemini-4-neon",
+      "pricing_context": null,
+      "provider_name": "google",
+      "schedules": [
+        {
+          "effective_from": "2026-11-30",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.075",
+              "input_per_million": "1.5",
+              "max_input_tokens": null,
+              "output_per_million": "7.5"
+            },
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.15",
+                "input_per_million": "3",
+                "max_input_tokens": null,
+                "output_per_million": "15"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://aistudio.google.com/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-5.6-luna",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-08-02",
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.1",
+                "cache_write_input_per_million": "1.25",
+                "input_per_million": "1",
+                "max_input_tokens": 272000,
+                "output_per_million": "6"
+              },
+              {
+                "cache_read_input_per_million": "0.2",
+                "cache_write_input_per_million": "2.5",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "9"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-07-14",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/models/gpt-5.6-luna"
+          }
+        },
+        {
+          "effective_from": "2026-08-03",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.02",
+                "cache_write_input_per_million": "0.25",
+                "input_per_million": "0.2",
+                "max_input_tokens": 272000,
+                "output_per_million": "1.2"
+              },
+              {
+                "cache_read_input_per_million": "0.04",
+                "cache_write_input_per_million": "0.5",
+                "input_per_million": "0.4",
+                "max_input_tokens": null,
+                "output_per_million": "1.8"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [
+        "gpt-5.6"
+      ],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-5.6-sol",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-08-02",
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "cache_write_input_per_million": "6.25",
+                "input_per_million": "5",
+                "max_input_tokens": 272000,
+                "output_per_million": "30"
+              },
+              {
+                "cache_read_input_per_million": "1",
+                "cache_write_input_per_million": "12.5",
+                "input_per_million": "10",
+                "max_input_tokens": null,
+                "output_per_million": "45"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-07-14",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+          }
+        },
+        {
+          "effective_from": "2026-08-03",
+          "effective_through": "2026-09-08",
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "cache_write_input_per_million": "6.25",
+                "input_per_million": "5",
+                "max_input_tokens": 272000,
+                "output_per_million": "30"
+              },
+              {
+                "cache_read_input_per_million": "1",
+                "cache_write_input_per_million": "12.5",
+                "input_per_million": "10",
+                "max_input_tokens": null,
+                "output_per_million": "45"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-08-03",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+          }
+        },
+        {
+          "effective_from": "2026-09-09",
+          "effective_through": "2026-12-10",
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.4",
+                "cache_write_input_per_million": "5",
+                "input_per_million": "4",
+                "max_input_tokens": 272000,
+                "output_per_million": "20"
+              },
+              {
+                "cache_read_input_per_million": "0.8",
+                "cache_write_input_per_million": "10",
+                "input_per_million": "8",
+                "max_input_tokens": null,
+                "output_per_million": "30"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-11-26",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        },
+        {
+          "effective_from": "2026-12-11",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "cache_write_input_per_million": "6.25",
+                "input_per_million": "5",
+                "max_input_tokens": 272000,
+                "output_per_million": "30"
+              },
+              {
+                "cache_read_input_per_million": "1",
+                "cache_write_input_per_million": "12.5",
+                "input_per_million": "10",
+                "max_input_tokens": null,
+                "output_per_million": "45"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-5.6-terra",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-08-02",
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.25",
+                "cache_write_input_per_million": "3.125",
+                "input_per_million": "2.5",
+                "max_input_tokens": 272000,
+                "output_per_million": "15"
+              },
+              {
+                "cache_read_input_per_million": "0.5",
+                "cache_write_input_per_million": "6.25",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "22.5"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-07-14",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/models/gpt-5.6-terra"
+          }
+        },
+        {
+          "effective_from": "2026-08-03",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.2",
+                "cache_write_input_per_million": "2.5",
+                "input_per_million": "2",
+                "max_input_tokens": 272000,
+                "output_per_million": "12"
+              },
+              {
+                "cache_read_input_per_million": "0.4",
+                "cache_write_input_per_million": "5",
+                "input_per_million": "4",
+                "max_input_tokens": null,
+                "output_per_million": "18"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-6-astra",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": "2026-09-03",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "1",
+                "cache_write_input_per_million": "12.5",
+                "input_per_million": "10",
+                "max_input_tokens": 272000,
+                "output_per_million": "50"
+              },
+              {
+                "cache_read_input_per_million": "2",
+                "cache_write_input_per_million": "25",
+                "input_per_million": "20",
+                "max_input_tokens": null,
+                "output_per_million": "75"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-11-26",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-6-luna",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": "2026-09-22",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.01",
+                "cache_write_input_per_million": "0.125",
+                "input_per_million": "0.10",
+                "max_input_tokens": 272000,
+                "output_per_million": "0.50"
+              },
+              {
+                "cache_read_input_per_million": "0.02",
+                "cache_write_input_per_million": "0.25",
+                "input_per_million": "0.20",
+                "max_input_tokens": null,
+                "output_per_million": "0.75"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-6-sol",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": "2026-09-22",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.2",
+                "cache_write_input_per_million": "2.5",
+                "input_per_million": "2",
+                "max_input_tokens": 272000,
+                "output_per_million": "10"
+              },
+              {
+                "cache_read_input_per_million": "0.4",
+                "cache_write_input_per_million": "5",
+                "input_per_million": "4",
+                "max_input_tokens": null,
+                "output_per_million": "15"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-6.1-sol",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": "2026-09-29",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.1",
+                "cache_write_input_per_million": "2.5",
+                "input_per_million": "2",
+                "max_input_tokens": 272000,
+                "output_per_million": "10"
+              },
+              {
+                "cache_read_input_per_million": "0.2",
+                "cache_write_input_per_million": "5",
+                "input_per_million": "4",
+                "max_input_tokens": null,
+                "output_per_million": "15"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-6.1-terra",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": "2026-10-26",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.05",
+                "cache_write_input_per_million": "1.25",
+                "input_per_million": "1",
+                "max_input_tokens": 272000,
+                "output_per_million": "5"
+              },
+              {
+                "cache_read_input_per_million": "0.1",
+                "cache_write_input_per_million": "2.5",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "7.5"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-6.2-astra",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": "2026-11-17",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.4",
+                "cache_write_input_per_million": "10",
+                "input_per_million": "8",
+                "max_input_tokens": 272000,
+                "output_per_million": "40"
+              },
+              {
+                "cache_read_input_per_million": "0.8",
+                "cache_write_input_per_million": "20",
+                "input_per_million": "16",
+                "max_input_tokens": null,
+                "output_per_million": "60"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-6.2-sol",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": "2026-11-17",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.1",
+                "cache_write_input_per_million": "2.5",
+                "input_per_million": "2",
+                "max_input_tokens": 272000,
+                "output_per_million": "10"
+              },
+              {
+                "cache_read_input_per_million": "0.2",
+                "cache_write_input_per_million": "5",
+                "input_per_million": "4",
+                "max_input_tokens": null,
+                "output_per_million": "15"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-12",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "gpt-6.3-astra",
+      "pricing_context": null,
+      "provider_name": "openai",
+      "schedules": [
+        {
+          "effective_from": "2026-12-11",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.4",
+                "cache_write_input_per_million": "10",
+                "input_per_million": "8",
+                "max_input_tokens": 272000,
+                "output_per_million": "40"
+              },
+              {
+                "cache_read_input_per_million": "0.8",
+                "cache_write_input_per_million": "20",
+                "input_per_million": "16",
+                "max_input_tokens": null,
+                "output_per_million": "60"
+              }
+            ],
+            "web_search_per_thousand": "10"
+          },
+          "provenance": {
+            "as_of": "2026-12-11",
+            "source": "official",
+            "url": "https://developers.openai.com/api/docs/pricing.md"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "claude-fable-5-20",
+        "claude-fable-5@20"
+      ],
+      "model": "claude-fable-5",
+      "pricing_context": null,
+      "provider_name": "vertex",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-10-11",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "5",
+              "max_input_tokens": null,
+              "output_per_million": "25"
+            },
+            "cache_write_1h_per_million": "20",
+            "cache_write_5m_per_million": "12.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "1",
+                "input_per_million": "10",
+                "max_input_tokens": null,
+                "output_per_million": "50"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-09-09",
+            "source": "official",
+            "url": "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+          }
+        },
+        {
+          "effective_from": "2026-10-12",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.5",
+              "input_per_million": "5",
+              "max_input_tokens": null,
+              "output_per_million": "25"
+            },
+            "cache_write_1h_per_million": "20",
+            "cache_write_5m_per_million": "12.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "1",
+                "input_per_million": "10",
+                "max_input_tokens": null,
+                "output_per_million": "50"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://cloud.google.com/model-garden/partner-models/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "claude-haiku-5-5",
+      "pricing_context": null,
+      "provider_name": "vertex",
+      "schedules": [
+        {
+          "effective_from": "2026-10-07",
+          "effective_through": null,
+          "pricing": {
+            "batch": null,
+            "cache_write_1h_per_million": null,
+            "cache_write_5m_per_million": null,
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.01",
+                "cache_write_input_per_million": "0.125",
+                "input_per_million": "0.10",
+                "max_input_tokens": 100000,
+                "output_per_million": "0.50"
+              },
+              {
+                "cache_read_input_per_million": "0.05",
+                "cache_write_input_per_million": "0.625",
+                "input_per_million": "0.50",
+                "max_input_tokens": null,
+                "output_per_million": "2.50"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://cloud.google.com/model-garden/partner-models/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "claude-opus-4-8-20",
+        "claude-opus-4-8@20"
+      ],
+      "model": "claude-opus-4-8",
+      "pricing_context": null,
+      "provider_name": "vertex",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-10-11",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "2.5",
+              "max_input_tokens": null,
+              "output_per_million": "12.5"
+            },
+            "cache_write_1h_per_million": "10",
+            "cache_write_5m_per_million": "6.25",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "25"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-09-09",
+            "source": "official",
+            "url": "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+          }
+        },
+        {
+          "effective_from": "2026-10-12",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.25",
+              "input_per_million": "2.5",
+              "max_input_tokens": null,
+              "output_per_million": "12.5"
+            },
+            "cache_write_1h_per_million": "10",
+            "cache_write_5m_per_million": "6.25",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "25"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://cloud.google.com/model-garden/partner-models/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "claude-opus-5",
+      "pricing_context": null,
+      "provider_name": "vertex",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-10-11",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "2.5",
+              "max_input_tokens": null,
+              "output_per_million": "12.5"
+            },
+            "cache_write_1h_per_million": "10",
+            "cache_write_5m_per_million": "6.25",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "25"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-09-09",
+            "source": "official",
+            "url": "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+          }
+        },
+        {
+          "effective_from": "2026-10-12",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.25",
+              "input_per_million": "2.5",
+              "max_input_tokens": null,
+              "output_per_million": "12.5"
+            },
+            "cache_write_1h_per_million": "10",
+            "cache_write_5m_per_million": "6.25",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.5",
+                "input_per_million": "5",
+                "max_input_tokens": null,
+                "output_per_million": "25"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://cloud.google.com/model-garden/partner-models/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "claude-sonnet-4-6-20",
+        "claude-sonnet-4-6@20"
+      ],
+      "model": "claude-sonnet-4-6",
+      "pricing_context": null,
+      "provider_name": "vertex",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": "2026-10-11",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "1.5",
+              "max_input_tokens": null,
+              "output_per_million": "7.5"
+            },
+            "cache_write_1h_per_million": "6",
+            "cache_write_5m_per_million": "3.75",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.3",
+                "input_per_million": "3",
+                "max_input_tokens": null,
+                "output_per_million": "15"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-09-09",
+            "source": "official",
+            "url": "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+          }
+        },
+        {
+          "effective_from": "2026-10-12",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.15",
+              "input_per_million": "1.5",
+              "max_input_tokens": null,
+              "output_per_million": "7.5"
+            },
+            "cache_write_1h_per_million": "6",
+            "cache_write_5m_per_million": "3.75",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.3",
+                "input_per_million": "3",
+                "max_input_tokens": null,
+                "output_per_million": "15"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://cloud.google.com/model-garden/partner-models/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [
+        "claude-sonnet-5-20",
+        "claude-sonnet-5@20"
+      ],
+      "model": "claude-sonnet-5",
+      "pricing_context": null,
+      "provider_name": "vertex",
+      "schedules": [
+        {
+          "effective_from": null,
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": null,
+              "input_per_million": "1",
+              "max_input_tokens": null,
+              "output_per_million": "5"
+            },
+            "cache_write_1h_per_million": "4",
+            "cache_write_5m_per_million": "2.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.2",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "10"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://cloud.google.com/model-garden/partner-models/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "aliases": [],
+      "cache_write_ttls": [],
+      "match": "exact",
+      "match_prefixes": [],
+      "model": "claude-sonnet-5-5",
+      "pricing_context": null,
+      "provider_name": "vertex",
+      "schedules": [
+        {
+          "effective_from": "2026-09-28",
+          "effective_through": "2026-10-08",
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.10",
+              "input_per_million": "1",
+              "max_input_tokens": 200000,
+              "output_per_million": "5"
+            },
+            "cache_write_1h_per_million": "4",
+            "cache_write_5m_per_million": "2.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.20",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "10"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-10-01",
+            "source": "official",
+            "url": "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+          }
+        },
+        {
+          "effective_from": "2026-10-09",
+          "effective_through": null,
+          "pricing": {
+            "batch": {
+              "cache_read_input_per_million": "0.05",
+              "input_per_million": "1",
+              "max_input_tokens": 200000,
+              "output_per_million": "5"
+            },
+            "cache_write_1h_per_million": "4",
+            "cache_write_5m_per_million": "2.5",
+            "currency": "USD",
+            "standard": [
+              {
+                "cache_read_input_per_million": "0.10",
+                "input_per_million": "2",
+                "max_input_tokens": null,
+                "output_per_million": "10"
+              }
+            ]
+          },
+          "provenance": {
+            "as_of": "2026-11-30",
+            "source": "official",
+            "url": "https://cloud.google.com/model-garden/partner-models/pricing"
+          }
+        }
+      ]
+    }
+  ],
+  "resource_mappings": []
+}

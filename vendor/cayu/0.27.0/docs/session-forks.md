@@ -1,0 +1,202 @@
+# Session forks
+
+`CayuApp.fork_session(ForkSessionRequest(...))` starts a new session from an existing one
+without changing the source. This page says what a fork takes from its source, what it
+leaves behind, and how to compare several forks of one source afterwards. The full
+contract is in [Runtime contracts](runtime-contracts.md) under `ForkSessionRequest`.
+
+## What a fork can start from
+
+Only a `completed`, `failed` or `interrupted` session can be forked; a running session
+can't. What else is allowed depends on whether the fork keeps the whole session or starts
+from a transcript cursor.
+
+- **A whole-session fork** (no `transcript_cursor`) can't start from a session waiting for a
+  tool approval or a person's answer, or one with an unresolved tool round: settle or resume
+  it first. An interrupted session is forked whole only with its checkpoint
+  (`copy_checkpoint=True`), since that is what tells its next run where it stopped.
+- **A cursor fork** (`transcript_cursor` with `copy_checkpoint=False`) can also start from an
+  interrupted session, including one waiting for a tool approval or an answer or stopped in
+  the middle of a tool round. It re-runs from the cursor and takes no checkpoint, so the
+  pause stays with the source: the fork holds no pending approval, question or tool round,
+  and the source's can still be settled as before. A paused turn's tool calls are not in the
+  transcript yet, so any cursor up to the transcript's length is before the pause.
+
+Neither kind can start from a session with an active operation, incomplete interruption
+evidence or a pending wake. `snapshot_fork_source(...)` refuses only what no fork may start
+from, so it succeeds for a session waiting on an approval; the fork itself then refuses
+what its own request may not copy.
+
+These refusals raise `ForkRefused` (`cayu.sessions.forks`), whose `reason` is a
+`ForkRefusalReason` such as `source_awaiting_approval` or `cursor_requires_no_checkpoint`.
+Each is still the `RuntimeError` or `ValueError` it was before, so existing handlers keep
+working. Show a caller the reason rather than the message, which may name private ids.
+
+## What a fork copies
+
+- **Transcript.** The whole transcript, or with `transcript_cursor` the messages before
+  that 1-based position.
+- **Checkpoint.** Copied by default, without the source's own run, publication, receipt
+  and recall records. A fork from the middle of a transcript must set
+  `copy_checkpoint=False`: the checkpoint may refer to messages the fork leaves out, so it
+  is dropped rather than restored at the fork point. A checkpoint holding a workload
+  secret is refused.
+- **Execution profile.** By default the parent's exact profile. `CURRENT_CHILD` resolves
+  the current registered agent, provider, environment and tools instead, and needs an
+  explicit, authorized adoption; agent, model and environment overrides require it.
+- **Tool ceiling.** The fork's ceiling never exceeds the source's. A controller fork's
+  overlay may add only the tools its grants name ([fork overlays](fork-overlays.md)).
+- **Taint.** The source's taint labels are carried over and joined with any the request
+  adds, so a fork can't shed them.
+- **Budget lineage.** The fork is charged to the source's `causal_budget_id` and records
+  the source as `parent_session_id`.
+- **Labels and display metadata.** The source's labels, title and summary. Other metadata
+  comes from the request, plus the task the source ran under, and the model slot and
+  session settings while the fork keeps the source's agent (and, for the slot, its model).
+- **Environment name.** The source's, unless the request names another.
+
+## What a fork does not copy
+
+- **Events.** The fork's events start with its own `session.forked`; the source's model
+  calls, tool calls and usage stay with the source.
+- **The workspace.** A fork gets no copy of the source's files. The `session.forked` event
+  records the relationship as `workspace_lineage`: `shared_or_ambiguous` when the fork
+  uses the same configured live workspace as the source, so both write the same files, and
+  `unproven` otherwise.
+- **Running state.** Until it runs, a fork keeps the status the source had.
+
+## Rolling a session over
+
+A session that sleeps and wakes for weeks keeps one growing transcript. Compaction bounds
+what the model is sent, but the transcript and everything pinned to the session still grow.
+`CayuApp.roll_over_session(session_id)` carries such a session into a fresh one: it forks
+the session into a successor that keeps only the system prompt and seeds the successor's
+`context_compaction` checkpoint with the session's summary, followed by the messages after
+that summary rendered as text. The model then sees the same history in a few messages, and
+the successor is charged to the same budget, keeps the same agent, execution profile,
+labels and task, and names the source as its `parent_session_id`. The successor's
+`session.checkpointed` event with `reason: "session_rollover"` marks it as a rollover, and
+the source's direct children (`session_lineage`) list it.
+
+- The source must be `completed`, with nothing pending: an approval, a person's answer, an
+  unsettled tool round or a sleep is refused, as for any fork.
+- Its agent must use `AdaptiveCompactionContextPolicy` or
+  `CheckpointCompactionContextPolicy`, and its checkpoint must hold a summary.
+  `compact_session` makes one on request. Under size-based compaction (always, for the
+  adaptive policy) the successor also keeps the original user task, which that mode always
+  sends verbatim.
+- The summary has no length cap of its own. Its successor's first request (what it keeps,
+  then the summary as the policy places it) must start below the input at which the policy
+  would compact, because a summary on its own has nothing left to compact. Under
+  `AdaptiveCompactionContextPolicy` that bound is the trigger the policy works out for the
+  session's model, from the model catalog's context window less the reply reserve, the
+  summary reserve and any margin, and the request is read as the policy reads its own: an
+  upper bound on the provider's count, or the provider's count once that bound reaches the
+  trigger. Under size-based `CheckpointCompactionContextPolicy` it is
+  `compact_after_estimated_context_tokens` less `reserved_output_tokens`, on the local
+  estimate. Tools and the input the successor is resumed with come on top.
+- When the seed doesn't fit, which happens when the source's last turn took it past its
+  trigger, the source is compacted first (`compact_session`, the policy's own compaction)
+  and the seed is built again from the new summary. When it still doesn't fit, or that
+  compaction refuses, the rollover raises `SuccessorContextTooLarge`, naming the bound, how
+  it is made up and where the window came from, before any successor exists. A retry from
+  the same position joins a compaction still running, but compacts again after one that
+  failed or didn't help, rather than replaying it. The reply reserve is the one the
+  session's own requests use: the adapter's output cap for the agent's provider options and
+  thinking budget.
+- A model the adaptive policy can't size (no catalog entry and no
+  `fallback_context_window`) is refused with `UnknownModelCapacityError`, as its own
+  requests would be. Under turn-based selection the policy sets no size bound and knows no
+  window: the successor is created, the result's `context_bound_tokens` is `None`, and the
+  provider's context window applies to the successor's first request, as to any other.
+- A session holding peer content is refused: the policy keeps that content typed under the
+  source's disclosure authority, and a summary in another session can't carry it.
+- Apart from that compaction the source is left as it was. Continue the successor; resuming
+  the source continues the old line of work beside it.
+- A successor belongs to the source's exact position: its run epoch, transcript length and
+  the seed built from them, recorded in the successor's `cayu:session_rollover` metadata.
+  Rolling over again from the same position returns the same successor; once the source
+  has moved on, a rollover starts a new one. A `successor_session_id` already used from
+  another position is refused with `ForkRequestConflict`.
+
+The result is a `SessionRollover` (`cayu.sessions`) with both session ids, how many source
+messages the successor kept, where the source's summary ended, how many later messages were
+written after it, and the summary's length; whether the source was compacted first
+(`compacted_source`); and the successor's first-request reading (`context_tokens`), its
+bound (`context_bound_tokens`) and the bound's source (`context_bound_source`:
+`model_catalog` or `fallback` for the adaptive policy's window, `policy_setting` for a fixed
+trigger, `None` under turn-based selection). From the terminal, against the project's
+application, or with `--application NAME` against a Cayu Cloud Agent, through the Agent's
+`POST /api/sessions/{session_id}/rollover` (a developer or admin; the route answers 404
+for an unknown session and 409 with the reason for one it refuses):
+
+```console
+cayu session rollover SESSION_ID --successor-id SESSION_ID-2 --table
+cayu session rollover SESSION_ID --application my-agent --json
+```
+
+A request that times out may still have rolled the session over; running it again from the
+same position returns the same successor.
+
+For recurring work, a scheduled task that starts a new session per run suits runs that share
+little; a session that sleeps between runs (`SleepUntilTool`) and is rolled over when it gets
+long suits work where each run builds on the last.
+
+## Comparing forks
+
+`compare_session_forks(store, source_session_id)` (`cayu.sessions`) reads a source's
+direct forks (sessions whose `session.forked` event names it as `source_session_id`) from
+the session store and returns a `SessionForkComparison`: the source's id and status, and
+one `SessionForkRow` per fork, oldest first. It needs only stored records, so it works in
+any process. Forks of a fork are compared from that fork. `CayuApp.compare_session_forks`
+does the same through the application's store, taking and returning public session ids.
+
+Each row gives the fork's status (and `failure_code` when it failed), agent, provider and
+model, its fork point (`transcript_cursor`, `None` for the whole transcript),
+`copy_checkpoint`, `workspace_lineage`, and `activity`: its own model calls, usage, cost
+(with a price book), tool calls and time, summed as `cayu session rollup` sums them.
+`workspace_delta` lists the paths the fork's tool calls were recorded changing, from its
+`workspace.mutation.recorded` events:
+
+| `status` | Meaning |
+| --- | --- |
+| `recorded` | Every mutation window recorded a complete delta. |
+| `none_recorded` | No workspace mutation evidence: nothing changed through a mutating tool, or the workspace isn't observed. |
+| `incomplete` | Some window's evidence was unsupported, failed, partial or truncated, a window kept its paths in a manifest artifact (more paths than a mutation event lists inline), or there were more windows than are read. |
+
+At most 100 paths are listed (`truncated`, `total_paths`). `exclusive_attribution` is true
+only when every window attributed its change to the fork's own tool; forks sharing a live
+workspace usually can't claim that. The comparison reports facts side by side and doesn't
+pick a winner.
+
+`verification` holds verifier decisions, which are kept with a task's work attempts in the
+task store, not in session records. For each verified task (one with a work contract) the
+session ran, oldest first and at most 20 (`truncated` when there were more), it gives the
+decision on the latest attempt's proposal: `task_id`, `attempt_id`, `decision_id`,
+`verdict` (`accepted`, `rejected`, `blocked` or `needs_review`), `verifier_id` and
+`decided_at`. `undecided_tasks` counts the tasks whose latest attempt has no decision yet.
+`source_verification` reads the source session the same way.
+
+| `status` | Meaning |
+| --- | --- |
+| `recorded` | At least one verified task has a decision. |
+| `none_recorded` | The session ran no verified task, or none has a decision yet. |
+| `unavailable` | No task store was given, or it doesn't keep verified work. |
+
+`compare_session_forks` reads decisions only when passed `task_store=`;
+`CayuApp.compare_session_forks`, a running server and a hosted Agent pass the
+application's task store. `cayu session forks` against a local store reads only the
+session store, so its `verification` is `unavailable`.
+
+From the terminal, against a local SQLite or PostgreSQL store, a running server or a
+hosted Agent, with the same output for each. A server or Agent answers
+`POST /api/sessions/{session_id}/forks` with the CLI's price book in the body
+(`{"limit": 50, "pricing": ...}`) and the same `SessionForkComparison`, under the access
+rules of its other session reads.
+
+```console
+cayu session forks SOURCE_SESSION_ID --sqlite cayu.db --table
+cayu session forks SOURCE_SESSION_ID --postgres "$DSN" --json --price-book prices.json
+cayu session forks SOURCE_SESSION_ID --server-url http://127.0.0.1:8000/
+cayu session forks SOURCE_SESSION_ID --application my-agent --table
+```
