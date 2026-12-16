@@ -1,14 +1,16 @@
-"""SCC Model Registry — almacenamiento SQLite propio. No usa tablas de CAYU."""
+"""SCC Model Registry — almacenamiento SQLite endurecido."""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .model_registry_models import RegisteredModel, ModelCapability
+from .model_registry_models import ModelCapability, RegisteredModel
 
 DEFAULT_DB_PATH = Path("/home/arki/SCC/var/model_registry/scc_model_registry.db")
+_MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,128}$")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scc_model_registry (
@@ -27,7 +29,15 @@ CREATE TABLE IF NOT EXISTS scc_model_registry (
 );
 CREATE INDEX IF NOT EXISTS idx_registry_provider ON scc_model_registry(provider_name);
 CREATE INDEX IF NOT EXISTS idx_registry_base_url ON scc_model_registry(base_url);
+CREATE INDEX IF NOT EXISTS idx_registry_family ON scc_model_registry(family);
 """
+
+
+def validate_model_id(model_id: str) -> None:
+    if not _MODEL_ID_RE.match(model_id):
+        raise ValueError(
+            f"model_id inválido: {model_id!r}. Debe coincidir con [a-zA-Z0-9._-]{{1,128}}"
+        )
 
 
 class ModelRegistryStore:
@@ -37,10 +47,12 @@ class ModelRegistryStore:
         self._ensure_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.db_path, timeout=5)
+        con = sqlite3.connect(self.db_path, timeout=10)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA journal_mode=WAL")
-        con.execute("PRAGMA synchronous=FULL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA busy_timeout=5000")
+        con.execute("PRAGMA foreign_keys=ON")
         return con
 
     def _ensure_schema(self) -> None:
@@ -48,6 +60,7 @@ class ModelRegistryStore:
             con.executescript(SCHEMA)
 
     def register(self, model: RegisteredModel) -> None:
+        validate_model_id(model.model_id)
         caps = json.dumps([c.to_dict() for c in model.capabilities], ensure_ascii=False)
         meta = json.dumps(model.metadata, ensure_ascii=False)
         with self._connect() as con:
@@ -81,6 +94,7 @@ class ModelRegistryStore:
             )
 
     def get(self, model_id: str) -> RegisteredModel | None:
+        validate_model_id(model_id)
         with self._connect() as con:
             row = con.execute(
                 "SELECT * FROM scc_model_registry WHERE model_id = ?", (model_id,)
@@ -95,12 +109,29 @@ class ModelRegistryStore:
         return [self._row_to_model(r) for r in rows]
 
     def resolve(self, provider_name: str, model_name: str) -> RegisteredModel | None:
+        validate_model_id(model_name)
         with self._connect() as con:
             row = con.execute(
                 "SELECT * FROM scc_model_registry WHERE provider_name = ? AND model_id = ?",
                 (provider_name, model_name),
             ).fetchone()
         return self._row_to_model(row) if row else None
+
+    def health(self) -> dict[str, Any]:
+        try:
+            with self._connect() as con:
+                count = con.execute(
+                    "SELECT COUNT(*) FROM scc_model_registry"
+                ).fetchone()[0]
+                integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
+            return {
+                "db": "ok",
+                "integrity": integrity,
+                "model_count": count,
+                "db_path": str(self.db_path),
+            }
+        except Exception as exc:
+            return {"db": "error", "error": str(exc)}
 
     def _row_to_model(self, row: sqlite3.Row) -> RegisteredModel:
         caps_raw = json.loads(row["capabilities_json"] or "[]")

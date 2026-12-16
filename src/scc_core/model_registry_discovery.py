@@ -1,9 +1,13 @@
-"""SCC Model Registry — descubrimiento de modelos locales vía HTTP."""
+"""SCC Model Registry — descubrimiento de modelos locales resiliente."""
 from __future__ import annotations
 
 import json
+import logging
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
+
+logger = logging.getLogger("scc.registry.discovery")
 
 
 @dataclass(frozen=True)
@@ -14,11 +18,22 @@ class DiscoveredModel:
     raw_id: str
 
 
-def discover_endpoint(base_url: str, provider_name: str, timeout: float = 5.0) -> list[DiscoveredModel]:
+def discover_endpoint(
+    base_url: str, provider_name: str, timeout: float = 5.0
+) -> list[DiscoveredModel]:
     url = base_url.rstrip("/") + "/models"
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        json.JSONDecodeError,
+    ) as exc:
+        logger.warning("discovery failed for %s: %s", base_url, exc)
+        return []
     out: list[DiscoveredModel] = []
     for item in data.get("data", []):
         raw_id = item.get("id", "")

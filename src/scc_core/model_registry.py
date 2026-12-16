@@ -7,6 +7,8 @@ from pathlib import Path
 from .model_registry_models import ModelCapability, RegisteredModel
 from .model_registry_store import ModelRegistryStore
 
+_KNOWN_CAPABILITIES = {"text_generation", "long_context", "coding", "tool_calling", "review", "reasoning_content"}
+
 
 class ModelRegistry:
     def __init__(self, db_path: Path | str | None = None) -> None:
@@ -25,12 +27,16 @@ class ModelRegistry:
         return self.store.resolve(provider_name, model_name)
 
     def mark_verified(self, model_id: str, capability_name: str, evidence: str) -> None:
+        if capability_name not in _KNOWN_CAPABILITIES:
+            raise ValueError(f"capability desconocida: {capability_name}")
+        if not evidence or len(evidence.strip()) < 10:
+            raise ValueError("evidence debe tener al menos 10 caracteres")
         model = self.store.get(model_id)
         if model is None:
             raise KeyError(f"modelo no registrado: {model_id}")
         caps = [c for c in model.capabilities if c.name != capability_name]
         caps.append(
-            ModelCapability(name=capability_name, status="verified", evidence=evidence)
+            ModelCapability(name=capability_name, status="verified", evidence=evidence.strip())
         )
         model.capabilities = caps
         model.last_verified_at = datetime.now(timezone.utc).isoformat()

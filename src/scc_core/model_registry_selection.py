@@ -1,16 +1,11 @@
-"""SCC Model Registry — selección automática de modelo por tarea.
-
-SCC decide qué modelo usar según capacidades verificadas y evidencia medida.
-CAYU solo consume el modelo seleccionado.
-"""
+"""SCC Model Registry — selección automática endurecida."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable
 
-from .model_registry_models import RegisteredModel
 from .model_registry import ModelRegistry
+from .model_registry_models import RegisteredModel
 
 _TPS_RE = re.compile(r"TPS\s+(?:sostenido\s+)?([0-9]+(?:\.[0-9]+)?)")
 _CONTEXT_RE = re.compile(r"([0-9]{4,})\s+prompt_tokens")
@@ -21,6 +16,13 @@ class SelectionConstraints:
     min_tps: float | None = None
     min_context_window: int | None = None
     require_reasoning: bool = False
+
+
+@dataclass(frozen=True)
+class SelectionResult:
+    selected: RegisteredModel | None
+    reason: str
+    candidates_considered: int
 
 
 def _extract_tps(model: RegisteredModel) -> float | None:
@@ -54,11 +56,14 @@ def select_for_task(
     registry: ModelRegistry,
     task_type: str,
     constraints: SelectionConstraints | None = None,
-) -> RegisteredModel | None:
-    """Devuelve el mejor modelo verificado para la tarea, o None."""
+) -> SelectionResult:
     c = constraints or SelectionConstraints()
-    candidates: list[RegisteredModel] = []
+    if c.min_tps is not None and c.min_tps < 0:
+        raise ValueError("min_tps debe ser >= 0")
+    if c.min_context_window is not None and c.min_context_window < 1:
+        raise ValueError("min_context_window debe ser >= 1")
 
+    candidates: list[RegisteredModel] = []
     for model in registry.list():
         if not _has_verified(model, task_type):
             continue
@@ -75,7 +80,9 @@ def select_for_task(
         candidates.append(model)
 
     if not candidates:
-        return None
+        return SelectionResult(
+            None, f"no verified model for task_type={task_type}", 0
+        )
 
     def score(m: RegisteredModel) -> tuple[float, int]:
         tps = _extract_tps(m) or 0.0
@@ -83,7 +90,9 @@ def select_for_task(
         return (tps, ctx)
 
     candidates.sort(key=score, reverse=True)
-    return candidates[0]
+    return SelectionResult(
+        candidates[0], "selected by TPS then context", len(candidates)
+    )
 
 
 def rank_for_task(
@@ -91,7 +100,6 @@ def rank_for_task(
     task_type: str,
     constraints: SelectionConstraints | None = None,
 ) -> list[RegisteredModel]:
-    """Devuelve todos los candidatos ordenados por evidencia."""
     c = constraints or SelectionConstraints()
     out: list[RegisteredModel] = []
     for model in registry.list():
