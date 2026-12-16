@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 from .errors import RuntimeUnavailableError, ValidationError
 from .models import OperationRequest
+from .cayu_result_store import get_execution
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,4 +235,7 @@ class CayuRuntimeAdapter:
         status = result.get("status")
         if isinstance(status, str):
             result = {**result, "scc_status": self._STATUS_MAP.get(status, "UNKNOWN")}
+        durable_result = get_execution(runtime_execution_id)
+        if durable_result is not None:
+            result = {**result, "scc_execution": durable_result}
         return result

@@ -6,6 +6,7 @@ not call Cayu or start workers. All mutations are transactional in SQLite.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -718,6 +719,72 @@ class ExecutionGovernanceStore:
                         })
             updated = conn.execute(
                 "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def mark_submitted_succeeded(
+        self, intent_id: str, *, worker_id: str, terminal_status: str,
+        evidence_digest: str,
+    ) -> DispatchIntent:
+        """Close a SUBMITTED execution whose runtime outcome is terminal.
+
+        The runtime_execution_id must already be persisted (record_runtime_submission
+        must have been called). terminal_status must be SUCCEEDED, FAILED or CANCELLED.
+        evidence_digest must be a lowercase sha256 digest. The caller must be the
+        current claim_owner (the dispatcher that submitted the task).
+        """
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if terminal_status not in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            raise ValidationError(
+                "terminal_status must be SUCCEEDED, FAILED or CANCELLED"
+            )
+        if not isinstance(evidence_digest, str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", evidence_digest
+        ):
+            raise ValidationError(
+                "evidence_digest must be a lowercase sha256 digest"
+            )
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "SUBMITTED":
+                raise ConflictError(
+                    "Only SUBMITTED executions can be closed via mark_submitted_succeeded"
+                )
+            if row["claim_owner"] != worker_id.strip():
+                raise ConflictError(
+                    "worker_id does not match the current claim owner"
+                )
+            if not row["runtime_execution_id"]:
+                raise ConflictError(
+                    "Cannot close execution without a persisted runtime_execution_id"
+                )
+            now_text = utc_now()
+            conn.execute(
+                """UPDATE dispatch_intents SET state=?,updated_at=?
+                   WHERE intent_id=?""",
+                (terminal_status, now_text, intent_id),
+            )
+            self._event(
+                conn, "dispatch_intent", intent_id,
+                "execution.submitted_closed",
+                {
+                    "worker_id": worker_id.strip(),
+                    "terminal_status": terminal_status,
+                    "evidence_digest": evidence_digest,
+                    "runtime_execution_id": row["runtime_execution_id"],
+                },
+            )
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?",
+                (intent_id,),
             ).fetchone()
             conn.commit()
         return self._intent(updated)

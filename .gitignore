@@ -18,3 +18,7 @@ htmlcov/
 .DS_Store
 *.egg-info/
 .venv-scc/
+
+# Estado local, bases de datos y evidencias de ejecución
+var/
+.preservation/

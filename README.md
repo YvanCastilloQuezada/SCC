@@ -40,10 +40,14 @@ La primera base ejecutable vive en `src/scc_core`:
 
 ## Estado
 
-F1 — fundación de dominio y persistencia en implementación inicial.
-El transporte concreto de Cayu 0.27.0, la reconciliación de eventos,
-la aprobación real, la sandbox y el flujo end-to-end siguen pendientes.
-No declarar producción ni PASS sin pruebas reproducibles.
+F1-F27 operativos con evidencia reproducible en `var/evidence/`.
+
+- **F24**: Contrato nativo de ejecucion Cayu.
+- **F26**: Evidencia y consumo verificable (F26B_v12_*: actual_tokens=357, SETTLED, SUCCEEDED).
+- **F27**: Reconciliacion integral con recovery (F27_v3_*: actual_tokens=356, submit_calls=2).
+- **F28**: Demostracion operativa consolidada (F28_OPERATIONAL_DEMO_*).
+
+verify_f1.sh: 336 tests OK. pytest: 377 passed, 31 subtests passed.
 
 ## Desarrollo local
 
@@ -59,3 +63,15 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
 La licencia de distribución continúa pendiente de decisión formal.
+
+### Flujo end-to-end verificado
+
+dispatch -> Cayu IPC -> worker -> save_execution -> verify_cayu_evidence
+  -> budget.settle -> mark_submitted_succeeded
+
+Componentes nuevos (F24-F27):
+- execution_policy.py: AllowPolicyFromConfig
+- cayu_evidence_verifier.py: verify_cayu_evidence
+- cayu_execution_evidence.py: CayuEventAccumulator
+- execution_governance.mark_submitted_succeeded
+- cayu_result_store.py

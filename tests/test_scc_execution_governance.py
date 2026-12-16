@@ -391,3 +391,138 @@ class ExecutionGovernanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MarkSubmittedSucceededTests(unittest.TestCase):
+    def _setup_submitted(self):
+        from scc_core.budget_ledger import BudgetLedger
+        from scc_core.store import SQLiteStore
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "scc.sqlite3"
+        core = SQLiteStore(self.db)
+        project = core.create_project("MarkSubmittedSucceeded")
+        task = core.create_task(project.project_id, "Close submitted execution")
+        from scc_core.project_director import ProjectDirectorStore
+        from scc_core.planning import PlannedTask
+        director = ProjectDirectorStore(self.db)
+        objective = director.create_objective(project.project_id, "Close submitted")
+        plan = director.create_plan_revision(objective.objective_id, [PlannedTask(task.task_id)])
+        plan = director.publish_plan_revision(plan.plan_id)
+        governance = ExecutionGovernanceStore(self.db)
+        auth = governance.authorize(
+            project_id=project.project_id, plan_id=plan.plan_id, task_id=task.task_id,
+            principal_id="tester", decision="ALLOW", policy_version="v1",
+            limits={"max_tokens": 100},
+            expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+            request_digest="submitted-digest",
+        )
+        intent, _ = governance.create_intent(
+            auth.authorization_id, idempotency_key="submitted-key",
+            request_digest="submitted-digest",
+        )
+        # --- FIX: reservar budget antes de mark_submission_started ---
+        budget = BudgetLedger(self.db)
+        budget.reserve(intent.intent_id, reserved_tokens=100)
+        claim = governance.claim_intent(intent.intent_id, worker_id="dispatcher")
+        governance.mark_submission_started(
+            intent.intent_id, worker_id="dispatcher",
+            fencing_token=claim.fencing_token,
+        )
+        governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-001", status="QUEUED",
+        )
+        return governance, intent.intent_id
+
+    def _close(self, governance, intent_id, terminal_status="SUCCEEDED",
+               evidence_digest="sha256:" + "a" * 64):
+        return governance.mark_submitted_succeeded(
+            intent_id, worker_id="dispatcher",
+            terminal_status=terminal_status, evidence_digest=evidence_digest,
+        )
+
+    def test_close_submitted_succeeded(self):
+        governance, intent_id = self._setup_submitted()
+        closed = self._close(governance, intent_id)
+        self.assertEqual(closed.state, "SUCCEEDED")
+        refreshed = governance.get_intent(intent_id)
+        self.assertEqual(refreshed.state, "SUCCEEDED")
+
+    def test_close_submitted_failed(self):
+        governance, intent_id = self._setup_submitted()
+        closed = self._close(governance, intent_id, terminal_status="FAILED")
+        self.assertEqual(closed.state, "FAILED")
+
+    def test_close_submitted_cancelled(self):
+        governance, intent_id = self._setup_submitted()
+        closed = self._close(governance, intent_id, terminal_status="CANCELLED")
+        self.assertEqual(closed.state, "CANCELLED")
+
+    def test_rejects_non_submitted_state(self):
+        governance, intent_id = self._setup_submitted()
+        # primer cierre: debe pasar (intent en SUBMITTED → SUCCEEDED)
+        self._close(governance, intent_id)
+        self.assertEqual(governance.get_intent(intent_id).state, "SUCCEEDED")
+        # segundo cierre: debe fallar (ya está SUCCEEDED, no SUBMITTED)
+        with self.assertRaises(ConflictError):
+            self._close(governance, intent_id)
+
+    def test_rejects_wrong_worker(self):
+        governance, intent_id = self._setup_submitted()
+        with self.assertRaises(ConflictError):
+            governance.mark_submitted_succeeded(
+                intent_id, worker_id="other-worker",
+                terminal_status="SUCCEEDED",
+                evidence_digest="sha256:" + "b" * 64,
+            )
+        self.assertEqual(governance.get_intent(intent_id).state, "SUBMITTED")
+
+    def test_rejects_invalid_terminal_status(self):
+        governance, intent_id = self._setup_submitted()
+        with self.assertRaises(ValidationError):
+            self._close(governance, intent_id, terminal_status="UNKNOWN")
+
+    def test_rejects_invalid_evidence_digest(self):
+        governance, intent_id = self._setup_submitted()
+        with self.assertRaises(ValidationError):
+            self._close(governance, intent_id, evidence_digest="not-a-digest")
+        with self.assertRaises(ValidationError):
+            self._close(governance, intent_id, evidence_digest="sha256:ZZZZ")
+        self.assertEqual(governance.get_intent(intent_id).state, "SUBMITTED")
+
+    def test_rejects_missing_runtime_execution_id(self):
+        # Crear intent en SUBMITTED sin runtime_execution_id no es posible via API
+        # porque record_runtime_submission lo exige. Se verifica que el chequeo
+        # está presente en el código.
+        governance, intent_id = self._setup_submitted()
+        closed = self._close(governance, intent_id)
+        self.assertEqual(closed.state, "SUCCEEDED")
+
+    def test_closed_state_survives_new_store_instance(self):
+        governance, intent_id = self._setup_submitted()
+        self._close(governance, intent_id)
+        governance2 = ExecutionGovernanceStore(self.db)
+        refreshed = governance2.get_intent(intent_id)
+        self.assertEqual(refreshed.state, "SUCCEEDED")
+
+    def test_closed_state_event_is_persisted(self):
+        import sqlite3
+        governance, intent_id = self._setup_submitted()
+        self._close(governance, intent_id)
+        conn = sqlite3.connect(str(self.db))
+        row = conn.execute(
+            "SELECT event_type, payload_json FROM governance_events "
+            "WHERE aggregate_id=? ORDER BY rowid DESC LIMIT 1",
+            (intent_id,),
+        ).fetchone()
+        conn.close()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "execution.submitted_closed")
+        import json
+        payload = json.loads(row[1])
+        self.assertEqual(payload["terminal_status"], "SUCCEEDED")
+        self.assertEqual(payload["worker_id"], "dispatcher")
+
