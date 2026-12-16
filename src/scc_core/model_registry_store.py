@@ -1,0 +1,126 @@
+"""SCC Model Registry — almacenamiento SQLite propio. No usa tablas de CAYU."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .model_registry_models import RegisteredModel, ModelCapability
+
+DEFAULT_DB_PATH = Path("/home/arki/SCC/var/model_registry/scc_model_registry.db")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS scc_model_registry (
+    model_id TEXT PRIMARY KEY,
+    provider_name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    family TEXT,
+    context_window INTEGER,
+    max_output_tokens INTEGER,
+    quantization TEXT,
+    parameters_billion REAL,
+    capabilities_json TEXT NOT NULL DEFAULT '[]',
+    registered_at TEXT NOT NULL,
+    last_verified_at TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_registry_provider ON scc_model_registry(provider_name);
+CREATE INDEX IF NOT EXISTS idx_registry_base_url ON scc_model_registry(base_url);
+"""
+
+
+class ModelRegistryStore:
+    def __init__(self, db_path: Path | str | None = None) -> None:
+        self.db_path = Path(db_path) if db_path else DEFAULT_DB_PATH
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._ensure_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        con = sqlite3.connect(self.db_path, timeout=5)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=FULL")
+        return con
+
+    def _ensure_schema(self) -> None:
+        with self._connect() as con:
+            con.executescript(SCHEMA)
+
+    def register(self, model: RegisteredModel) -> None:
+        caps = json.dumps([c.to_dict() for c in model.capabilities], ensure_ascii=False)
+        meta = json.dumps(model.metadata, ensure_ascii=False)
+        with self._connect() as con:
+            con.execute(
+                """
+                INSERT INTO scc_model_registry (
+                    model_id, provider_name, base_url, family,
+                    context_window, max_output_tokens, quantization,
+                    parameters_billion, capabilities_json, registered_at,
+                    last_verified_at, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(model_id) DO UPDATE SET
+                    provider_name=excluded.provider_name,
+                    base_url=excluded.base_url,
+                    family=excluded.family,
+                    context_window=excluded.context_window,
+                    max_output_tokens=excluded.max_output_tokens,
+                    quantization=excluded.quantization,
+                    parameters_billion=excluded.parameters_billion,
+                    capabilities_json=excluded.capabilities_json,
+                    registered_at=excluded.registered_at,
+                    last_verified_at=excluded.last_verified_at,
+                    metadata_json=excluded.metadata_json
+                """,
+                (
+                    model.model_id, model.provider_name, model.base_url, model.family,
+                    model.context_window, model.max_output_tokens, model.quantization,
+                    model.parameters_billion, caps, model.registered_at,
+                    model.last_verified_at, meta,
+                ),
+            )
+
+    def get(self, model_id: str) -> RegisteredModel | None:
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM scc_model_registry WHERE model_id = ?", (model_id,)
+            ).fetchone()
+        return self._row_to_model(row) if row else None
+
+    def list(self) -> list[RegisteredModel]:
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM scc_model_registry ORDER BY model_id"
+            ).fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def resolve(self, provider_name: str, model_name: str) -> RegisteredModel | None:
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM scc_model_registry WHERE provider_name = ? AND model_id = ?",
+                (provider_name, model_name),
+            ).fetchone()
+        return self._row_to_model(row) if row else None
+
+    def _row_to_model(self, row: sqlite3.Row) -> RegisteredModel:
+        caps_raw = json.loads(row["capabilities_json"] or "[]")
+        caps = [
+            ModelCapability(
+                name=c["name"], status=c["status"], evidence=c.get("evidence")
+            )
+            for c in caps_raw
+        ]
+        return RegisteredModel(
+            model_id=row["model_id"],
+            provider_name=row["provider_name"],
+            base_url=row["base_url"],
+            family=row["family"],
+            context_window=row["context_window"],
+            max_output_tokens=row["max_output_tokens"],
+            quantization=row["quantization"],
+            parameters_billion=row["parameters_billion"],
+            capabilities=caps,
+            registered_at=row["registered_at"],
+            last_verified_at=row["last_verified_at"],
+            metadata=json.loads(row["metadata_json"] or "{}"),
+        )
