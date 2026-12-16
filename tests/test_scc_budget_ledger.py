@@ -31,7 +31,7 @@ class BudgetLedgerTests(unittest.TestCase):
             principal_id="budget-test", decision="ALLOW", policy_version="v1",
             limits={"max_tokens": 1000, "max_cost_microunits": 5000},
             expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
-            request_digest="budget-auth",
+            request_digest="budget-run",
         )
         self.intent, _ = governance.create_intent(
             self.auth.authorization_id, idempotency_key="budget-1", request_digest="budget-run"
@@ -92,7 +92,7 @@ class BudgetLedgerTests(unittest.TestCase):
     def test_concurrent_reservations_cannot_exceed_authorization_budget(self):
         second, _ = ExecutionGovernanceStore(self.database).create_intent(
             self.auth.authorization_id, idempotency_key="budget-concurrent",
-            request_digest="budget-concurrent-run",
+            request_digest="budget-run",
         )
 
         def reserve(intent_id):
@@ -249,7 +249,7 @@ class BudgetLedgerTests(unittest.TestCase):
 
     def test_aggregate_reservations_cannot_exceed_authorization_budget(self):
         second, _ = ExecutionGovernanceStore(self.database).create_intent(
-            self.auth.authorization_id, idempotency_key="budget-2", request_digest="budget-run-2"
+            self.auth.authorization_id, idempotency_key="budget-2", request_digest="budget-run"
         )
         self.ledger.reserve(self.intent.intent_id, reserved_tokens=700)
         with self.assertRaises(ConflictError):
@@ -257,7 +257,7 @@ class BudgetLedgerTests(unittest.TestCase):
 
     def test_unknown_reservation_is_not_released_for_new_work(self):
         second, _ = ExecutionGovernanceStore(self.database).create_intent(
-            self.auth.authorization_id, idempotency_key="budget-3", request_digest="budget-run-3"
+            self.auth.authorization_id, idempotency_key="budget-3", request_digest="budget-run"
         )
         self.ledger.reserve(self.intent.intent_id, reserved_tokens=800)
         self.ledger.mark_unknown(self.intent.intent_id, reason="lost response")

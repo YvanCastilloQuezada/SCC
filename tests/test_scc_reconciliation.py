@@ -50,7 +50,7 @@ class CayuReconciliationTests(unittest.TestCase):
             principal_id="reconciler-test", decision="ALLOW", policy_version="v1",
             limits={"max_tokens": 1000, "max_cost_microunits": 5000},
             expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
-            request_digest="auth-reconcile",
+            request_digest="existing-run-digest",
         )
         self.intent, _ = self.governance.create_intent(
             auth.authorization_id, idempotency_key="existing-run",

@@ -32,7 +32,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _authorize(self, *, decision="ALLOW", expires=None, limits=None):
+    def _authorize(self, *, decision="ALLOW", expires=None, limits=None, request_digest="auth-request-digest"):
         expiry = expires or (
             datetime.now(timezone.utc) + timedelta(minutes=10)
         ).isoformat()
@@ -45,7 +45,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
             policy_version="test-policy-v1",
             limits=limits if limits is not None else {"max_concurrency": 1, "allowed_actions": ["code.change"]},
             expires_at=expiry,
-            request_digest="auth-request-digest",
+            request_digest=request_digest,
         )
 
     def test_recovery_candidate_query_is_bounded_and_includes_uncertain_states(self):
@@ -53,11 +53,11 @@ class ExecutionGovernanceTests(unittest.TestCase):
         auth = self._authorize(limits={})
         unknown, _ = self.governance.create_intent(
             auth.authorization_id, idempotency_key="recovery-unknown",
-            request_digest="unknown",
+            request_digest="auth-request-digest",
         )
         terminal, _ = self.governance.create_intent(
             auth.authorization_id, idempotency_key="recovery-terminal",
-            request_digest="terminal",
+            request_digest="auth-request-digest",
         )
         with sqlite3.connect(self.database) as conn:
             conn.execute(
@@ -89,7 +89,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
                 task_id=self.task.task_id, principal_id="p", decision="ALLOW",
                 policy_version="v1", limits={},
                 expires_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
-                request_digest="digest",
+                request_digest="auth-request-digest",
             )
 
     def test_task_must_belong_to_published_plan(self):
@@ -100,23 +100,34 @@ class ExecutionGovernanceTests(unittest.TestCase):
                 task_id=other.task_id, principal_id="p", decision="ALLOW",
                 policy_version="v1", limits={},
                 expires_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
-                request_digest="digest",
+                request_digest="auth-request-digest",
             )
 
     def test_deny_decision_cannot_create_dispatch_intent(self):
         auth = self._authorize(decision="DENY")
         with self.assertRaises(AuthorizationError):
             self.governance.create_intent(
-                auth.authorization_id, idempotency_key="deny-1", request_digest="r1"
+                auth.authorization_id, idempotency_key="deny-1", request_digest="auth-request-digest"
+            )
+
+    def test_new_intent_requires_authorization_digest_match(self):
+        auth = self._authorize()
+        with self.assertRaisesRegex(
+            AuthorizationError, "digest does not match"
+        ):
+            self.governance.create_intent(
+                auth.authorization_id,
+                idempotency_key="digest-mismatch",
+                request_digest="unauthorized-request",
             )
 
     def test_intent_creation_is_idempotent_and_digest_conflicts(self):
         auth = self._authorize()
         first, created = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="task-run-1", request_digest="same"
+            auth.authorization_id, idempotency_key="task-run-1", request_digest="auth-request-digest"
         )
         second, created_again = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="task-run-1", request_digest="same"
+            auth.authorization_id, idempotency_key="task-run-1", request_digest="auth-request-digest"
         )
         self.assertTrue(created)
         self.assertFalse(created_again)
@@ -129,7 +140,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_claim_is_exclusive_and_submission_requires_current_fence(self):
         auth = self._authorize()
         intent, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="claim-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="claim-1", request_digest="auth-request-digest"
         )
         claim = self.governance.claim_intent(intent.intent_id, worker_id="worker-a")
         with self.assertRaises(ConflictError):
@@ -148,7 +159,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_revocation_blocks_claim_and_submission(self):
         auth = self._authorize()
         intent, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="revoke-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="revoke-1", request_digest="auth-request-digest"
         )
         self.governance.revoke(auth.authorization_id, reason="approval withdrawn")
         with self.assertRaises(AuthorizationError):
@@ -157,7 +168,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_expired_claim_can_be_reclaimed_with_new_fencing_token(self):
         auth = self._authorize()
         intent, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="lease-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="lease-1", request_digest="auth-request-digest"
         )
         first = self.governance.claim_intent(
             intent.intent_id, worker_id="worker-a", lease_seconds=1
@@ -186,10 +197,10 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_project_concurrency_limit_is_enforced_across_intents(self):
         auth = self._authorize(limits={})
         first, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="project-cap-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="project-cap-1", request_digest="auth-request-digest"
         )
         second, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="project-cap-2", request_digest="r2"
+            auth.authorization_id, idempotency_key="project-cap-2", request_digest="auth-request-digest"
         )
         self.governance.set_capacity_limit(
             project_id=self.project.project_id, max_concurrency=1
@@ -201,10 +212,10 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_authorization_concurrency_limit_is_enforced(self):
         auth = self._authorize(limits={"max_concurrency": 1})
         first, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="auth-cap-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="auth-cap-1", request_digest="auth-request-digest"
         )
         second, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="auth-cap-2", request_digest="r2"
+            auth.authorization_id, idempotency_key="auth-cap-2", request_digest="auth-request-digest"
         )
         self.governance.claim_intent(first.intent_id, worker_id="worker-a")
         with self.assertRaisesRegex(ConflictError, "Authorization concurrency limit"):
@@ -219,7 +230,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
             self.governance.create_intent(
                 auth.authorization_id,
                 idempotency_key=f"race-cap-{index}",
-                request_digest=f"race-{index}",
+                request_digest="auth-request-digest",
             )[0]
             for index in range(2)
         ]
@@ -245,10 +256,10 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_global_concurrency_limit_is_enforced(self):
         auth = self._authorize(limits={})
         first, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="global-cap-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="global-cap-1", request_digest="auth-request-digest"
         )
         second, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="global-cap-2", request_digest="r2"
+            auth.authorization_id, idempotency_key="global-cap-2", request_digest="auth-request-digest"
         )
         self.governance.set_capacity_limit(max_concurrency=1)
         self.governance.claim_intent(first.intent_id, worker_id="worker-a")
@@ -258,7 +269,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_runtime_identity_is_persisted_after_submission(self):
         auth = self._authorize(limits={})
         intent, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="runtime-id-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="runtime-id-1", request_digest="auth-request-digest"
         )
         claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
         self.governance.mark_submission_started(
@@ -275,7 +286,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_unknown_reconciliation_requires_terminal_evidence_and_current_fence(self):
         auth = self._authorize(limits={})
         intent, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="reconcile-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="reconcile-1", request_digest="auth-request-digest"
         )
         claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
         self.governance.mark_submission_started(
@@ -310,7 +321,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_expired_reconciliation_lease_is_reclaimed_with_new_fence(self):
         auth = self._authorize(limits={})
         intent, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="reconcile-reclaim-1", request_digest="r1"
+            auth.authorization_id, idempotency_key="reconcile-reclaim-1", request_digest="auth-request-digest"
         )
         submit_claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
         self.governance.mark_submission_started(
@@ -344,7 +355,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def test_unknown_without_external_identity_cannot_be_reconciled(self):
         auth = self._authorize(limits={})
         intent, _ = self.governance.create_intent(
-            auth.authorization_id, idempotency_key="reconcile-no-id", request_digest="r1"
+            auth.authorization_id, idempotency_key="reconcile-no-id", request_digest="auth-request-digest"
         )
         claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
         self.governance.mark_submission_started(
