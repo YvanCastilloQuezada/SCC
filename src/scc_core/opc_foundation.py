@@ -70,6 +70,15 @@ class OPCFoundation:
         return conn
 
     @contextmanager
+    def _read(self) -> Iterator[sqlite3.Connection]:
+        """Open a read connection and always close it after use."""
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         conn = self._connect()
         try:
@@ -270,7 +279,7 @@ class OPCFoundation:
 
     def get_organization_structure(self) -> dict[str, Any]:
         """Return a deterministic tree of units, positions and active occupants."""
-        with self._connect() as c:
+        with self._read() as c:
             company = c.execute("SELECT * FROM opc_company LIMIT 1").fetchone()
             if not company:
                 raise NotFoundError("Create the OPC company first")
@@ -642,7 +651,7 @@ class OPCFoundation:
             return contract_id
 
     def get_active_agent_contract(self, agent_id: str, position_id: str) -> dict[str, Any]:
-        with self._connect() as c:
+        with self._read() as c:
             row = c.execute("""SELECT * FROM agent_contracts
                 WHERE agent_id=? AND position_id=? AND status='ACTIVE'
                 ORDER BY version DESC LIMIT 1""", (agent_id, position_id)).fetchone()
@@ -749,7 +758,7 @@ class OPCFoundation:
         self, agent_id: str, contract_id: str, *, period: str | None = None,
     ) -> dict[str, Any]:
         """Summarize declared metrics; only VERIFIED observations count as results."""
-        with self._connect() as c:
+        with self._read() as c:
             contract = c.execute("""SELECT metrics_json FROM agent_contracts
                 WHERE id=? AND agent_id=?""", (contract_id, agent_id)).fetchone()
             if not contract:
@@ -802,9 +811,9 @@ class OPCFoundation:
         period = _required(period, "period")
         reviewer_id = _required(reviewer_id, "reviewer_id")
         findings = _required(findings, "findings")
-        strengths = strengths or []
-        gaps = gaps or []
-        recommendations = recommendations or []
+        strengths = [] if strengths is None else strengths
+        gaps = [] if gaps is None else gaps
+        recommendations = [] if recommendations is None else recommendations
         for field, values in (
             ("strengths", strengths), ("gaps", gaps),
             ("recommendations", recommendations),
@@ -867,7 +876,7 @@ class OPCFoundation:
     def get_performance_reviews(
         self, agent_id: str, *, contract_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        with self._connect() as c:
+        with self._read() as c:
             query = "SELECT * FROM agent_performance_reviews WHERE agent_id=?"
             params: list[Any] = [agent_id]
             if contract_id is not None:
@@ -914,7 +923,7 @@ class OPCFoundation:
     def list_audit_events(self, *, limit: int = 100) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValidationError("limit must be between 1 and 1000")
-        with self._connect() as c:
+        with self._read() as c:
             rows = c.execute("""SELECT * FROM audit_events
                 ORDER BY occurred_at DESC LIMIT ?""", (limit,)).fetchall()
             return [dict(row) for row in rows]
