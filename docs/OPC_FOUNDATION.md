@@ -1,3 +1,38 @@
+# OPC Foundation — One-Person Company operating model
+
+## Core constitutional model
+
+This foundation governs a **One-Person Company (OPC)**: one human owner
+retains the company's legal ownership and non-transferable reserved authority,
+while AI agents perform the company's delegated operational work. The agents
+may collectively operate day-to-day workflows, but they do not become legal
+owners, directors, shareholders, bank signatories or authenticated human
+principals by virtue of their agent records.
+
+The organizational chart is therefore an operational command structure, not
+a multi-owner corporate governance board. Positions represent functions and
+responsibilities; agents are assigned to those positions. A single agent may
+hold more than one position only where the assignment and mandate model
+explicitly permits it. The owner remains the final escalation point and
+retains decisions that the policy marks as reserved.
+
+The intended operating pattern is **human ownership with agent-operated
+execution**:
+- The owner establishes the company, strategy, risk appetite, budgets,
+  reserved decisions and delegation boundaries.
+- Agents plan and perform routine work within versioned mandates, active
+  assignments, bounded delegations, available budgets and technical grants.
+- Agents report evidence, metrics, deviations and risks; they cannot verify
+  their own performance or decide owner-reserved escalations.
+- High-risk, exceptional, legally binding or out-of-policy decisions return
+  to the owner for an explicit decision.
+- CAYU performs execution only after SCC governance gates are satisfied.
+
+This is not a claim that an agent can legally represent the company. External
+legal representation, tax obligations, banking authority, contracts and
+regulatory duties remain subject to the applicable law and the owner's actual
+legal status and instruments.
+
 # OPC Foundation v1
 
 ## Scope
@@ -249,6 +284,31 @@ receipt, but they cannot decide them. Recording a decision does not execute
 anything; any resulting operation must pass normal permission checks and
 consume its operation-bound approval at CAYU dispatch time.
 
+
+## Combined governed-operation evaluation
+
+`evaluate_governed_operation(...)` evaluates the three independent gates
+needed before an agent-operated financial operation can proceed:
+
+1. **Delegated decision authority:** active agent, assignment, mandate,
+   decision type, resource scope and delegation limit.
+2. **Technical execution permission:** the existing permission grant and any
+   operation-bound owner approval policy.
+3. **Budget capacity:** active budget, company, applicable scope, valid period,
+   currency and remaining unspent/unreserved capacity.
+
+The method returns each gate separately and denies the combined decision if
+any gate is not `ALLOW`. It is a read/evaluation operation only: it does not
+create a reservation, purchase, payment or external side effect. A subsequent
+dispatch workflow must re-evaluate immediately before dispatch, create a
+reservation under its own atomic control, and consume any required
+operation-bound approval. The current evaluator and the later reservation are
+not yet one atomic transaction; concurrent spending therefore requires a
+dedicated transactional dispatch/reservation service before production use.
+
+For an OPC, this allows agents to operate autonomously inside owner-defined
+limits without transferring legal ownership or reserved authority to them.
+It does not eliminate the owner's legal responsibilities.
 
 ## Budget allocation and resource control
 
