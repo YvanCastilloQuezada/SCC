@@ -699,6 +699,8 @@ class OPCFoundation:
                 raise NotFoundError("metric observation not found")
             if row["status"] != "PENDING":
                 raise ConflictError("only pending observations can be verified")
+            if row["agent_id"] == verified_by:
+                raise ValidationError("an agent cannot verify its own performance observation")
             c.execute("""UPDATE agent_metric_observations
                 SET status='VERIFIED',evidence_ref=?,verified_at=?,verified_by=?,
                     verification_note=? WHERE id=? AND status='PENDING'""",
