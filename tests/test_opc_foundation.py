@@ -142,6 +142,28 @@ class OPCFoundationTests(unittest.TestCase):
         self.assertEqual(active["purpose"], "Supervisar control financiero")
         self.assertNotEqual(first, second)
 
+    def test_ending_assignment_revokes_active_mandate_and_blocks_authorization(self):
+        self.db.grant_permission(self.agent, self.position, "finance.report")
+        contract = self.db.create_agent_contract(
+            self.agent, self.position, purpose="Reportar finanzas",
+            responsibilities=["Preparar reportes"], objectives=[], constraints=[],
+            metrics=[],
+        )
+        assignment = self.db._connect().execute(
+            "SELECT id FROM agent_assignments WHERE agent_id=? AND position_id=? AND ends_at IS NULL",
+            (self.agent, self.position),
+        ).fetchone()["id"]
+        self.db.end_agent_assignment(assignment, reason="Cambio de estructura")
+        self.assertEqual(
+            self.db.authorize(self.agent, "finance.report", "budget:2026")["decision"],
+            "DENY",
+        )
+        with self.assertRaises(NotFoundError):
+            self.db.get_active_agent_contract(self.agent, self.position)
+        with self.assertRaises(ConflictError):
+            self.db.end_agent_assignment(assignment)
+        self.assertTrue(contract)
+
     def test_agent_contract_requires_active_assignment(self):
         other = self.db.register_agent("unassigned", "Agente sin cargo")
         with self.assertRaises(ValidationError):
