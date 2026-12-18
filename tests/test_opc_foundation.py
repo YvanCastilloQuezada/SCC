@@ -244,6 +244,71 @@ class OPCFoundationTests(unittest.TestCase):
                 self.agent, contract, "M-DELIVERY", "2026-12", 6
             )
 
+    def test_performance_review_freezes_only_verified_evidence(self):
+        contract = self._performance_contract()
+        pending = self.db.record_metric_observation(
+            self.agent, contract, "M-DELIVERY", "2026-12", 9
+        )
+        verified = self.db.record_metric_observation(
+            self.agent, contract, "M-DELIVERY", "2026-11", 7
+        )
+        self.db.verify_metric_observation(
+            verified, verified_by=self.owner_id,
+            evidence_ref="scc://evidence/accepted-nov",
+        )
+        review_id = self.db.create_performance_review(
+            self.agent, contract, "2026-12", reviewer_id=self.owner_id,
+            findings="Desempeño en revisión; falta evidencia aceptada.",
+            strengths=["Entrega regular"], gaps=["Evidencia pendiente"],
+            recommendations=["Completar trazabilidad"],
+        )
+        review = self.db.get_performance_reviews(self.agent, contract_id=contract)[0]
+        self.assertEqual(review["id"], review_id)
+        self.assertEqual(review["evidence_snapshot"]["verified_observation_count"], 0)
+        self.assertEqual(review["evidence_snapshot"]["metrics"], [])
+        self.assertEqual(review["recommendations"], ["Completar trazabilidad"])
+        self.assertEqual(
+            self.db.get_agent_performance_summary(self.agent, contract)["metrics"][0]["pending_count"],
+            1,
+        )
+
+    def test_performance_review_includes_verified_observations_for_its_period(self):
+        contract = self._performance_contract()
+        observation = self.db.record_metric_observation(
+            self.agent, contract, "M-DELIVERY", "2026-12", 8
+        )
+        self.db.verify_metric_observation(
+            observation, verified_by=self.owner_id,
+            evidence_ref="scc://evidence/accepted-dec",
+        )
+        review_id = self.db.create_performance_review(
+            self.agent, contract, "2026-12", reviewer_id=self.owner_id,
+            findings="Meta evaluada con evidencia.",
+        )
+        review = self.db.get_performance_reviews(self.agent, contract_id=contract)[0]
+        self.assertEqual(review["id"], review_id)
+        snapshot = review["evidence_snapshot"]
+        self.assertEqual(snapshot["verified_observation_count"], 1)
+        self.assertEqual(snapshot["metrics"][0]["value"], 8)
+        self.assertEqual(snapshot["metrics"][0]["evidence_ref"], "scc://evidence/accepted-dec")
+
+    def test_agent_cannot_review_itself_and_period_review_is_unique(self):
+        contract = self._performance_contract()
+        with self.assertRaises(ValidationError):
+            self.db.create_performance_review(
+                self.agent, contract, "2026-12", reviewer_id=self.agent,
+                findings="Autoevaluación",
+            )
+        self.db.create_performance_review(
+            self.agent, contract, "2026-12", reviewer_id=self.owner_id,
+            findings="Evaluación del propietario",
+        )
+        with self.assertRaises(ConflictError):
+            self.db.create_performance_review(
+                self.agent, contract, "2026-12", reviewer_id=self.owner_id,
+                findings="Segunda evaluación del mismo periodo",
+            )
+
     def test_agent_contract_requires_active_assignment(self):
         other = self.db.register_agent("unassigned", "Agente sin cargo")
         with self.assertRaises(ValidationError):
