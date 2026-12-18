@@ -223,11 +223,69 @@ class OPCFoundation:
                 (parent_id, company["id"]),
             ).fetchone():
                 raise NotFoundError("parent org unit not found in this company")
+            duplicate = c.execute("""SELECT 1 FROM org_units
+                WHERE company_id=? AND name=? AND
+                ((parent_id IS NULL AND ? IS NULL) OR parent_id=?)""",
+                (company["id"], name, parent_id, parent_id)).fetchone()
+            if duplicate:
+                raise ConflictError("organizational unit already exists under this parent")
             key = _id()
             c.execute("INSERT INTO org_units VALUES(?,?,?,?,?)",
                       (key, company["id"], parent_id, name, _now()))
             self._audit(c, "OWNER", "org_unit.created", "org_unit", key, "ALLOW")
             return key
+
+    def get_organization_structure(self) -> dict[str, Any]:
+        """Return a deterministic tree of units, positions and active occupants."""
+        with self._connect() as c:
+            company = c.execute("SELECT * FROM opc_company LIMIT 1").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            units = c.execute("""SELECT id,parent_id,name,created_at FROM org_units
+                WHERE company_id=? ORDER BY name,id""", (company["id"],)).fetchall()
+            positions = c.execute("""SELECT p.id,p.org_unit_id,p.code,p.title,p.mandate,p.active,
+                g.id AS agent_id,g.agent_key,g.display_name AS agent_name,
+                g.provider,g.model_ref,g.status AS agent_status
+                FROM positions p
+                LEFT JOIN agent_assignments a ON a.position_id=p.id AND a.ends_at IS NULL
+                LEFT JOIN agents g ON g.id=a.agent_id
+                WHERE p.company_id=? ORDER BY p.code,g.agent_key""",
+                (company["id"],)).fetchall()
+            nodes = {row["id"]: {
+                "id": row["id"], "name": row["name"], "positions": [], "children": []
+            } for row in units}
+            roots = []
+            for row in units:
+                node = nodes[row["id"]]
+                if row["parent_id"] is None:
+                    roots.append(node)
+                elif row["parent_id"] in nodes:
+                    nodes[row["parent_id"]]["children"].append(node)
+            unassigned_positions = []
+            for row in positions:
+                position = {
+                    "id": row["id"], "code": row["code"], "title": row["title"],
+                    "mandate": row["mandate"], "active": bool(row["active"]),
+                    "occupants": [],
+                }
+                if row["agent_id"]:
+                    position["occupants"].append({
+                        "agent_id": row["agent_id"], "agent_key": row["agent_key"],
+                        "display_name": row["agent_name"], "provider": row["provider"],
+                        "model_ref": row["model_ref"], "status": row["agent_status"],
+                    })
+                if row["org_unit_id"] and row["org_unit_id"] in nodes:
+                    nodes[row["org_unit_id"]]["positions"].append(position)
+                else:
+                    unassigned_positions.append(position)
+            return {
+                "company": {
+                    "id": company["id"], "legal_name": company["legal_name"],
+                    "country_code": company["country_code"], "currency": company["currency"],
+                },
+                "units": roots,
+                "unassigned_positions": unassigned_positions,
+            }
 
     def create_position(self, code: str, title: str, *, mandate: str = "",
                         org_unit_id: str | None = None) -> str:
