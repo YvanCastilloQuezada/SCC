@@ -85,7 +85,7 @@ until those integrations have their own tested enforcement and owner authenticat
 2. Replace caller-supplied owner IDs with authenticated owner principals at the API boundary.
 3. Add policy versioning and bind approvals to the exact policy revision.
 4. Add agent performance contracts and independent audit workflows.
-5. Add delegation expiry, budgets and spending controls.
+5. Expose and enforce bounded decision delegations at the authenticated API and CAYU dispatch boundary.
 6. Expose API and Cockpit views only after backend contracts are integrated.
 
 
@@ -249,6 +249,43 @@ receipt, but they cannot decide them. Recording a decision does not execute
 anything; any resulting operation must pass normal permission checks and
 consume its operation-bound approval at CAYU dispatch time.
 
+
+## Delegated decision authority and limits
+
+Delegations define bounded decision authority; they do not grant tool or
+execution permissions. The existing agent-position permission grant remains a
+separate mandatory gate. A CAYU dispatch must check both governance authority
+and execution permission, then consume any required operation-bound approval
+immediately before execution.
+
+- `grant_delegation(...)` records a delegation to one agent or one position,
+  for an exact decision type and exact resource (or wildcard) scope.
+- `evaluate_delegated_decision(...)` evaluates the current agent status,
+  active assignment, active mandate, delegation scope, dates and supported
+  limits. Missing or ambiguous matches are denied.
+- `set_delegation_status(...)` suspends, reactivates or revokes a delegation;
+  revocation is terminal and status is rechecked on every evaluation.
+
+The initial limit vocabulary is intentionally narrow: `max_amount` and
+`currency` must appear together, and the currency must match the company's
+base currency. The boundary is inclusive. No currency conversion, arbitrary
+JSON expressions, scripts, or implicit policy inheritance are evaluated.
+Only one matching delegation may apply; simultaneous agent and position
+delegations are treated as ambiguous and denied rather than resolved by
+guesswork.
+
+Company ownership, legal commitments, contract signing, bank-account
+administration, payment release, company administration and unbounded spend
+are reserved to the human owner and cannot be delegated through this module.
+The list is a conservative initial policy, not a complete legal taxonomy.
+
+**Security boundary:** the persistence methods record actor identifiers but
+do not authenticate them. The API must authenticate the owner before granting,
+suspending, reactivating or revoking delegations. A caller-supplied
+`granted_by` or `changed_by` string is not proof of owner identity. This
+module evaluates decision authority only; it does not authorize or execute
+the corresponding operation. The dispatch layer must independently enforce
+the existing permission grant and approval-consumption contract.
 
 ## Executive supervision summary
 
