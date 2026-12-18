@@ -149,10 +149,11 @@ class OPCFoundationTests(unittest.TestCase):
             responsibilities=["Preparar reportes"], objectives=[], constraints=[],
             metrics=[],
         )
-        assignment = self.db._connect().execute(
-            "SELECT id FROM agent_assignments WHERE agent_id=? AND position_id=? AND ends_at IS NULL",
-            (self.agent, self.position),
-        ).fetchone()["id"]
+        with self.db._connect() as conn:
+            assignment = conn.execute(
+                "SELECT id FROM agent_assignments WHERE agent_id=? AND position_id=? AND ends_at IS NULL",
+                (self.agent, self.position),
+            ).fetchone()["id"]
         self.db.end_agent_assignment(assignment, reason="Cambio de estructura")
         self.assertEqual(
             self.db.authorize(self.agent, "finance.report", "budget:2026")["decision"],
