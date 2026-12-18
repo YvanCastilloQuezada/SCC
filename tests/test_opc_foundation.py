@@ -437,5 +437,76 @@ class OPCFoundationTests(unittest.TestCase):
                 objective, self.agent, contract, "M-UNKNOWN", created_by=self.owner_id,
             )
 
+
+    def test_risk_register_validates_scale_and_tracks_inherent_residual_risk(self):
+        objective = self.db.create_objective(
+            "STRATEGIC", "COMPANY", None, "Continuidad operativa",
+            target_period="2027", responsible_id=self.owner_id,
+        )
+        risk = self.db.create_risk(
+            "Dependencia de proveedor crítico", "TECHNOLOGY", 4, 5,
+            owner_ref=self.owner_id, response_strategy="MITIGATE",
+            created_by=self.owner_id, objective_id=objective,
+        )
+        item = self.db.list_risks(objective_id=objective)[0]
+        self.assertEqual(item["inherent_score"], 20)
+        self.assertIsNone(item["residual_score"])
+        with self.assertRaises(ValidationError):
+            self.db.create_risk(
+                "Escala inválida", "OPERATIONS", 6, 2,
+                owner_ref=self.owner_id, response_strategy="ACCEPT",
+                created_by=self.owner_id,
+            )
+        with self.assertRaises(ValidationError):
+            self.db.update_risk_assessment(risk, changed_by=self.owner_id, status="CLOSED")
+        self.db.update_risk_assessment(
+            risk, changed_by=self.owner_id, status="CLOSED",
+            residual_likelihood=2, residual_impact=3,
+        )
+        closed = self.db.list_risks(status="CLOSED")[0]
+        self.assertEqual(closed["residual_score"], 6)
+
+    def test_corrective_action_requires_reference_and_evidence_to_complete(self):
+        risk = self.db.create_risk(
+            "Riesgo operativo", "OPERATIONS", 3, 4,
+            owner_ref=self.owner_id, response_strategy="MITIGATE",
+            created_by=self.owner_id,
+        )
+        with self.assertRaises(ValidationError):
+            self.db.create_corrective_action(
+                "Sin origen", "CORRECTIVE", "OWNER",
+                assignee_id=None, created_by=self.owner_id,
+            )
+        action = self.db.create_corrective_action(
+            "Documentar procedimiento alternativo", "PREVENTIVE", "AGENT",
+            assignee_id=self.agent, created_by=self.owner_id, risk_id=risk,
+        )
+        with self.assertRaises(ConflictError):
+            self.db.transition_corrective_action(
+                action, "IN_PROGRESS", changed_by=self.owner_id,
+            )
+        self.db.transition_corrective_action(action, "APPROVED", changed_by=self.owner_id)
+        self.db.transition_corrective_action(action, "IN_PROGRESS", changed_by=self.owner_id)
+        with self.assertRaises(ValidationError):
+            self.db.transition_corrective_action(action, "COMPLETED", changed_by=self.owner_id)
+        self.db.transition_corrective_action(
+            action, "COMPLETED", changed_by=self.owner_id,
+            completion_evidence_ref="scc://evidence/procedure-v1",
+        )
+        result = self.db.list_corrective_actions(status="COMPLETED", risk_id=risk)
+        self.assertEqual(result[0]["completion_evidence_ref"], "scc://evidence/procedure-v1")
+
+    def test_risk_and_action_updates_are_audited(self):
+        risk = self.db.create_risk(
+            "Riesgo de retraso", "DELIVERY", 2, 3,
+            owner_ref=self.owner_id, response_strategy="MITIGATE",
+            created_by=self.owner_id,
+        )
+        self.db.update_risk_assessment(
+            risk, changed_by=self.owner_id, likelihood=3, impact=4,
+        )
+        events = self.db.list_audit_events()
+        self.assertTrue(any(e["action"] == "risk.assessment_updated" for e in events))
+
 if __name__ == "__main__":
     unittest.main()
