@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import json
 from contextlib import closing
 from pathlib import Path
 
@@ -950,8 +951,7 @@ class OPCFoundationTests(unittest.TestCase):
             "OPERATIONAL", "AGENT", self.agent, "Adquirir equipamiento",
             target_period="2027", responsible_id=self.agent, created_by=self.owner_id,
         )
-        self.db.set_objective_status(objective, "ACTIVE", changed_by=self.owner_id,
-                                     reason="Objetivo aprobado")
+        self.db.set_objective_status(objective, "ACTIVE", changed_by=self.owner_id)
         budget = self.db.create_budget(
             "WORK-ORDER-2027", "Presupuesto de orden", "COMPANY", None,
             period_start="2020-01-01", period_end="2099-12-31",
