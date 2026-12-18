@@ -1,0 +1,371 @@
+"""SCC OPC Foundation: minimal, auditable organizational and authorization core.
+
+Uses only the Python standard library. This module is deliberately independent
+of execution runtimes (including CAYU); it governs identities, assignments and
+authorization decisions but never executes external actions.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+
+SCHEMA_VERSION = 1
+DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
+
+
+class OPCError(Exception):
+    """Base exception for OPC Foundation."""
+
+
+class ValidationError(OPCError):
+    """Invalid domain input."""
+
+
+class NotFoundError(OPCError):
+    """Requested entity does not exist."""
+
+
+class ConflictError(OPCError):
+    """A uniqueness or state conflict occurred."""
+
+
+def _id() -> str:
+    return str(uuid.uuid4())
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _required(value: str, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"{field} is required")
+    return value.strip()
+
+
+class OPCFoundation:
+    """Persistent OPC registry and policy decision point.
+
+    All writes are transactional. Authorization is default-deny. Grants are
+    bound to an agent and a position; optional resource_scope is exact-match.
+    """
+
+    def __init__(self, database: str | Path):
+        self.database = str(database)
+        if self.database != ":memory:":
+            Path(self.database).parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.database, timeout=10, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 10000")
+        return conn
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _initialize(self) -> None:
+        with self._tx() as c:
+            c.executescript("""
+            CREATE TABLE IF NOT EXISTS opc_company (
+              id TEXT PRIMARY KEY, legal_name TEXT NOT NULL,
+              country_code TEXT NOT NULL, currency TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS opc_owner (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL UNIQUE
+                REFERENCES opc_company(id),
+              display_name TEXT NOT NULL, legal_identifier_ref TEXT,
+              created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS org_units (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              parent_id TEXT REFERENCES org_units(id), name TEXT NOT NULL,
+              created_at TEXT NOT NULL, UNIQUE(company_id, name, parent_id)
+            );
+            CREATE TABLE IF NOT EXISTS positions (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              org_unit_id TEXT REFERENCES org_units(id), code TEXT NOT NULL,
+              title TEXT NOT NULL, mandate TEXT NOT NULL DEFAULT '',
+              active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+              created_at TEXT NOT NULL, UNIQUE(company_id, code)
+            );
+            CREATE TABLE IF NOT EXISTS agents (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              agent_key TEXT NOT NULL, display_name TEXT NOT NULL,
+              provider TEXT, model_ref TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE'
+                CHECK(status IN ('ACTIVE','SUSPENDED','RETIRED')),
+              created_at TEXT NOT NULL, UNIQUE(company_id, agent_key)
+            );
+            CREATE TABLE IF NOT EXISTS agent_assignments (
+              id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
+              position_id TEXT NOT NULL REFERENCES positions(id),
+              starts_at TEXT NOT NULL, ends_at TEXT,
+              UNIQUE(agent_id, position_id, starts_at)
+            );
+            CREATE TABLE IF NOT EXISTS permission_grants (
+              id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
+              position_id TEXT NOT NULL REFERENCES positions(id),
+              permission TEXT NOT NULL, resource_scope TEXT NOT NULL DEFAULT '*',
+              valid_until TEXT, granted_by TEXT NOT NULL,
+              created_at TEXT NOT NULL, revoked_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS approval_policies (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              permission TEXT NOT NULL, resource_scope TEXT NOT NULL DEFAULT '*',
+              required_approver TEXT NOT NULL DEFAULT 'OWNER',
+              active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
+            );
+            CREATE TABLE IF NOT EXISTS approvals (
+              id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
+              permission TEXT NOT NULL, resource TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN ('PENDING','APPROVED','REJECTED')),
+              requested_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT, note TEXT
+            );
+            CREATE TABLE IF NOT EXISTS audit_events (
+              id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
+              action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
+              decision TEXT NOT NULL, details_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_assignment_active
+              ON agent_assignments(agent_id, ends_at);
+            CREATE INDEX IF NOT EXISTS idx_grants_lookup
+              ON permission_grants(agent_id, position_id, permission, revoked_at);
+            CREATE INDEX IF NOT EXISTS idx_audit_resource
+              ON audit_events(resource_type, resource_id, occurred_at);
+            PRAGMA user_version = 1;
+            """)
+
+    def _audit(self, c: sqlite3.Connection, actor: str, action: str,
+               resource_type: str, resource_id: str, decision: str,
+               details: dict[str, Any] | None = None) -> None:
+        c.execute(
+            """INSERT INTO audit_events
+            (id,occurred_at,actor_id,action,resource_type,resource_id,decision,details_json)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            (_id(), _now(), actor, action, resource_type, resource_id,
+             decision, json.dumps(details or {}, sort_keys=True)),
+        )
+
+    def create_company(self, legal_name: str, owner_name: str, *,
+                       country_code: str = "PE", currency: str = "PEN",
+                       legal_identifier_ref: str | None = None) -> dict[str, str]:
+        legal_name = _required(legal_name, "legal_name")
+        owner_name = _required(owner_name, "owner_name")
+        country_code = _required(country_code, "country_code").upper()
+        currency = _required(currency, "currency").upper()
+        if len(country_code) != 2 or len(currency) != 3:
+            raise ValidationError("country_code must be ISO alpha-2 and currency ISO alpha-3")
+        company_id, owner_id = _id(), _id()
+        with self._tx() as c:
+            if c.execute("SELECT 1 FROM opc_company").fetchone():
+                raise ConflictError("This SCC instance supports exactly one OPC company")
+            c.execute("INSERT INTO opc_company VALUES(?,?,?,?,?)",
+                      (company_id, legal_name, country_code, currency, _now()))
+            c.execute("INSERT INTO opc_owner VALUES(?,?,?,?,?)",
+                      (owner_id, company_id, owner_name, legal_identifier_ref, _now()))
+            self._audit(c, owner_id, "company.created", "company", company_id, "ALLOW")
+        return {"company_id": company_id, "owner_id": owner_id}
+
+    def create_org_unit(self, name: str, *, parent_id: str | None = None) -> str:
+        name = _required(name, "name")
+        with self._tx() as c:
+            company = c.execute("SELECT id FROM opc_company").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            if parent_id and not c.execute(
+                "SELECT 1 FROM org_units WHERE id=? AND company_id=?",
+                (parent_id, company["id"]),
+            ).fetchone():
+                raise NotFoundError("parent org unit not found in this company")
+            key = _id()
+            c.execute("INSERT INTO org_units VALUES(?,?,?,?,?)",
+                      (key, company["id"], parent_id, name, _now()))
+            self._audit(c, "OWNER", "org_unit.created", "org_unit", key, "ALLOW")
+            return key
+
+    def create_position(self, code: str, title: str, *, mandate: str = "",
+                        org_unit_id: str | None = None) -> str:
+        code, title = _required(code, "code"), _required(title, "title")
+        with self._tx() as c:
+            company = c.execute("SELECT id FROM opc_company").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            if org_unit_id and not c.execute(
+                "SELECT 1 FROM org_units WHERE id=? AND company_id=?",
+                (org_unit_id, company["id"]),
+            ).fetchone():
+                raise NotFoundError("org unit not found")
+            key = _id()
+            try:
+                c.execute("INSERT INTO positions VALUES(?,?,?,?,?,?,?,?)",
+                          (key, company["id"], org_unit_id, code, title, mandate, 1, _now()))
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"Position code already exists: {code}") from exc
+            self._audit(c, "OWNER", "position.created", "position", key, "ALLOW")
+            return key
+
+    def register_agent(self, agent_key: str, display_name: str, *,
+                       provider: str | None = None, model_ref: str | None = None) -> str:
+        agent_key = _required(agent_key, "agent_key")
+        display_name = _required(display_name, "display_name")
+        with self._tx() as c:
+            company = c.execute("SELECT id FROM opc_company").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            key = _id()
+            try:
+                c.execute("INSERT INTO agents VALUES(?,?,?,?,?,?,?,?)",
+                          (key, company["id"], agent_key, display_name,
+                           provider, model_ref, "ACTIVE", _now()))
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"Agent key already exists: {agent_key}") from exc
+            self._audit(c, "OWNER", "agent.registered", "agent", key, "ALLOW")
+            return key
+
+    def assign_agent(self, agent_id: str, position_id: str) -> str:
+        with self._tx() as c:
+            agent = c.execute("SELECT company_id,status FROM agents WHERE id=?",
+                              (agent_id,)).fetchone()
+            position = c.execute("SELECT company_id,active FROM positions WHERE id=?",
+                                 (position_id,)).fetchone()
+            if not agent or not position:
+                raise NotFoundError("agent or position not found")
+            if agent["company_id"] != position["company_id"]:
+                raise ValidationError("cross-company assignment is forbidden")
+            if agent["status"] != "ACTIVE" or not position["active"]:
+                raise ValidationError("inactive agent or position cannot be assigned")
+            assignment_id = _id()
+            c.execute("INSERT INTO agent_assignments VALUES(?,?,?,?,?)",
+                      (assignment_id, agent_id, position_id, _now(), None))
+            self._audit(c, "OWNER", "agent.assigned", "assignment", assignment_id, "ALLOW")
+            return assignment_id
+
+    def grant_permission(self, agent_id: str, position_id: str, permission: str, *,
+                         resource_scope: str = "*", granted_by: str = "OWNER",
+                         valid_until: str | None = None) -> str:
+        permission = _required(permission, "permission")
+        resource_scope = _required(resource_scope, "resource_scope")
+        with self._tx() as c:
+            active = c.execute("""SELECT 1 FROM agent_assignments
+                WHERE agent_id=? AND position_id=? AND ends_at IS NULL""",
+                (agent_id, position_id)).fetchone()
+            if not active:
+                raise ValidationError("permission requires an active agent-position assignment")
+            key = _id()
+            c.execute("INSERT INTO permission_grants VALUES(?,?,?,?,?,?,?,?,?)",
+                      (key, agent_id, position_id, permission, resource_scope,
+                       valid_until, _required(granted_by, "granted_by"), _now(), None))
+            self._audit(c, granted_by, "permission.granted", "grant", key, "ALLOW",
+                        {"permission": permission, "scope": resource_scope})
+            return key
+
+    def add_approval_policy(self, permission: str, *, resource_scope: str = "*",
+                            required_approver: str = "OWNER") -> str:
+        permission = _required(permission, "permission")
+        with self._tx() as c:
+            company = c.execute("SELECT id FROM opc_company").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            key = _id()
+            c.execute("INSERT INTO approval_policies VALUES(?,?,?,?,1)",
+                      (key, company["id"], permission, resource_scope,
+                       _required(required_approver, "required_approver")))
+            self._audit(c, "OWNER", "approval_policy.created", "policy", key, "ALLOW")
+            return key
+
+    def authorize(self, agent_id: str, permission: str, resource: str) -> dict[str, Any]:
+        permission, resource = _required(permission, "permission"), _required(resource, "resource")
+        with self._tx() as c:
+            agent = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if not agent or agent["status"] != "ACTIVE":
+                decision, reason, position_id = "DENY", "agent_missing_or_inactive", None
+            else:
+                assignments = c.execute("""SELECT p.id FROM agent_assignments a
+                    JOIN positions p ON p.id=a.position_id
+                    WHERE a.agent_id=? AND a.ends_at IS NULL AND p.active=1""",
+                    (agent_id,)).fetchall()
+                position_id = None
+                granted = False
+                for row in assignments:
+                    position_id = row["id"]
+                    grants = c.execute("""SELECT 1 FROM permission_grants
+                        WHERE agent_id=? AND position_id=? AND permission=?
+                        AND revoked_at IS NULL
+                        AND (resource_scope='*' OR resource_scope=?)
+                        AND (valid_until IS NULL OR valid_until>?)""",
+                        (agent_id, position_id, permission, resource, _now())).fetchone()
+                    if grants:
+                        granted = True
+                        break
+                if not granted:
+                    decision, reason = "DENY", "no_matching_active_grant"
+                else:
+                    policy = c.execute("""SELECT 1 FROM approval_policies ap
+                        JOIN agents ag ON ag.company_id=ap.company_id
+                        WHERE ag.id=? AND ap.permission=? AND ap.active=1
+                        AND (ap.resource_scope='*' OR ap.resource_scope=?)""",
+                        (agent_id, permission, resource)).fetchone()
+                    if policy:
+                        decision, reason = "REQUIRES_APPROVAL", "approval_policy_matches"
+                    else:
+                        decision, reason = "ALLOW", "active_grant_matches"
+            self._audit(c, agent_id, "authorization.checked", "resource", resource,
+                        decision, {"permission": permission, "reason": reason})
+            return {"decision": decision, "reason": reason, "agent_id": agent_id,
+                    "permission": permission, "resource": resource}
+
+    def request_approval(self, agent_id: str, permission: str, resource: str) -> str:
+        result = self.authorize(agent_id, permission, resource)
+        if result["decision"] != "REQUIRES_APPROVAL":
+            raise ValidationError("approval request requires REQUIRES_APPROVAL decision")
+        key = _id()
+        with self._tx() as c:
+            c.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?,?,?)",
+                      (key, agent_id, permission, resource, "PENDING", _now(),
+                       None, None, None))
+            self._audit(c, agent_id, "approval.requested", "approval", key, "ALLOW")
+        return key
+
+    def decide_approval(self, approval_id: str, *, approved: bool,
+                        decided_by: str, note: str = "") -> None:
+        decided_by = _required(decided_by, "decided_by")
+        with self._tx() as c:
+            row = c.execute("SELECT status FROM approvals WHERE id=?",
+                            (approval_id,)).fetchone()
+            if not row:
+                raise NotFoundError("approval not found")
+            if row["status"] != "PENDING":
+                raise ConflictError("approval is already decided")
+            status = "APPROVED" if approved else "REJECTED"
+            c.execute("""UPDATE approvals SET status=?,decided_at=?,decided_by=?,note=?
+                         WHERE id=? AND status='PENDING'""",
+                      (status, _now(), decided_by, note, approval_id))
+            self._audit(c, decided_by, "approval.decided", "approval", approval_id,
+                        status, {"note": note})
+
+    def list_audit_events(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValidationError("limit must be between 1 and 1000")
+        with self._connect() as c:
+            rows = c.execute("""SELECT * FROM audit_events
+                ORDER BY occurred_at DESC LIMIT ?""", (limit,)).fetchall()
+            return [dict(row) for row in rows]
