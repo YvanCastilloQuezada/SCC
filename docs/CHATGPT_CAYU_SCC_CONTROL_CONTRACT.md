@@ -7,7 +7,7 @@ Architecture contract proposal for the OPC Foundation. This document does not cl
 ## 1. Authority model
 
 - The human owner is the only company owner and retains reserved legal and strategic decisions.
-- ChatGPT is an external planning and task-authoring client. It translates owner intent into bounded work packages, decomposes objectives, defines acceptance criteria, reviews returned evidence and proposes follow-up work.
+- ChatGPT is the strategic intake and planning interface to the owner. It clarifies the owner's objective, defines the expected outcome and constraints, and submits an initial project brief to the Project Manager agent. ChatGPT does not dispatch each specialist task or supervise routine task execution.
 - CAYU is the sole operational execution runtime. It owns agent runtime lifecycle, worker scheduling, capability matching, assignment, queues, retries, execution state, tool invocation, and operational telemetry.
 - SCC is the governance authority and system of record for company objectives, organizational positions, agent identity, mandates, delegations, permissions, approvals, budgets, work orders, verification and audit.
 - Agents are operational identities. They do not acquire company ownership, legal representation, bank authority or owner identity.
@@ -19,7 +19,7 @@ ChatGPT must not connect to individual agent runtimes or bypass CAYU. CAYU must 
 | Capability | ChatGPT planner | CAYU runtime | SCC governance |
 |---|---|---|---|
 | Interpret owner intent | Responsible | — | Records approved objectives |
-| Decompose work and define acceptance criteria | Responsible | May suggest technical subtasks | Validates objective/work-order linkage |
+| Define objective brief, desired outcome and owner constraints | Responsible | — | Records approved objective |\n| Decompose project into specialist work packages | Provides initial brief and reviews plan | Hosts execution | Project Manager agent is governed by SCC position/mandate |\n| Direct specialist agents and coordinate dependencies | Reviews consolidated plan/results | Project Manager agent delegates through native CAYU mechanisms | Mandates and work orders constrain each task |
 | Maintain agent runtime and availability | — | Responsible | Stores governed identity and assignment |
 | Match task to agent capabilities | May request capabilities | Responsible | Mandate and assignment constraints |
 | Queue, schedule, retry and execute | — | Responsible | No duplicate scheduler/runtime |
@@ -200,3 +200,20 @@ The integration is not operational until:
 - A complete integration test demonstrates the lifecycle from ChatGPT submission through CAYU execution to SCC verification.
 
 Until those criteria are met, this remains a design and partial governance foundation, not a working autonomous workforce.
+
+
+## 11. Native CAYU 0.28.0 implementation mapping
+
+The public `v0.28.0` source exposes native mechanisms that should be reused rather than replaced:
+
+- `AgentSpec` and `CayuApp.register_agent(...)` define/register agents, model/provider configuration and tool manifests. SCC position/mandate remains a separate governance identity and must be bound by trusted application configuration.
+- `SubagentTool`, `SubagentSpec` and `SubagentResultTool` support a lead agent invoking specialist agents, including parallel background and durable modes. This is the closest native mechanism for the Project Manager → specialists hierarchy.
+- `TaskCreate` and the durable task store support task identity, input, lifecycle and durable worker execution.
+- `TaskGraphCreate` / `TaskGraphNode` provide bounded task dependencies and atomic graph admission. The task store owns readiness and dependency terminal propagation.
+- `TaskGroupCreate` provides completion policies over a subset of a graph; it does not introduce another scheduler.
+- `CayuApp` is process-scoped and must be built by the configured application factory. Durable stores coordinate independent worker/server processes.
+- `cayu serve` is available with the server extra and requires explicit authentication configuration (or loopback-only development mode). `cayu worker` starts configured worker entrypoints.
+
+Important design boundary: the Project Manager is itself a governed CAYU agent. Its subagent calls and generated task graph must carry SCC work-order references and authority context to each actual specialist execution. A Project Manager assignment does not automatically authorize its specialists. Do not assume native CAYU subagent invocation automatically enforces SCC permissions; implement and test the binding at the application/tool boundary.
+
+The exact source-level interfaces and tests must be inspected in the pinned `v0.28.0` checkout before writing the integration adapter. This mapping is based on the public tagged source, not on a test run against the user's local installation.
