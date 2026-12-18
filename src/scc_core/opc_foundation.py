@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -294,6 +294,38 @@ class OPCFoundation:
             );
             CREATE INDEX IF NOT EXISTS idx_opc_delegations_lookup
               ON opc_delegations(company_id,target_type,target_id,decision_type,status);
+            CREATE TABLE IF NOT EXISTS opc_budgets (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              code TEXT NOT NULL, title TEXT NOT NULL, scope_type TEXT NOT NULL
+                CHECK(scope_type IN ('COMPANY','ORG_UNIT','POSITION','AGENT','OBJECTIVE')),
+              scope_id TEXT, period_start TEXT NOT NULL, period_end TEXT NOT NULL,
+              currency TEXT NOT NULL, allocated_amount REAL NOT NULL CHECK(allocated_amount>0),
+              status TEXT NOT NULL CHECK(status IN ('DRAFT','ACTIVE','CLOSED')),
+              created_by TEXT NOT NULL, activated_by TEXT, created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL, UNIQUE(company_id,code)
+            );
+            CREATE INDEX IF NOT EXISTS idx_opc_budgets_scope
+              ON opc_budgets(company_id,scope_type,scope_id,status,period_start,period_end);
+            CREATE TABLE IF NOT EXISTS opc_budget_reservations (
+              id TEXT PRIMARY KEY, budget_id TEXT NOT NULL REFERENCES opc_budgets(id),
+              reference TEXT NOT NULL, description TEXT NOT NULL,
+              amount REAL NOT NULL CHECK(amount>0), currency TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN ('OPEN','PARTIALLY_USED','CONSUMED','RELEASED')),
+              created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+              UNIQUE(budget_id,reference)
+            );
+            CREATE INDEX IF NOT EXISTS idx_budget_reservations_status
+              ON opc_budget_reservations(budget_id,status);
+            CREATE TABLE IF NOT EXISTS opc_budget_expenses (
+              id TEXT PRIMARY KEY, budget_id TEXT NOT NULL REFERENCES opc_budgets(id),
+              reservation_id TEXT NOT NULL REFERENCES opc_budget_reservations(id),
+              reference TEXT NOT NULL, description TEXT NOT NULL,
+              amount REAL NOT NULL CHECK(amount>0), currency TEXT NOT NULL,
+              evidence_ref TEXT NOT NULL, recorded_by TEXT NOT NULL, recorded_at TEXT NOT NULL,
+              UNIQUE(budget_id,reference)
+            );
+            CREATE INDEX IF NOT EXISTS idx_budget_expenses_reservation
+              ON opc_budget_expenses(reservation_id);
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
@@ -322,7 +354,7 @@ class OPCFoundation:
             if "deviation_id" not in action_columns:
                 c.execute("ALTER TABLE opc_corrective_actions ADD COLUMN deviation_id TEXT REFERENCES opc_objective_deviations(id)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_corrective_actions_deviation ON opc_corrective_actions(deviation_id,status)")
-            c.execute("PRAGMA user_version = 7")
+            c.execute("PRAGMA user_version = 8")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
@@ -334,6 +366,217 @@ class OPCFoundation:
             (_id(), _now(), actor, action, resource_type, resource_id,
              decision, json.dumps(details or {}, sort_keys=True)),
         )
+
+    def create_budget(
+        self, code: str, title: str, scope_type: str, scope_id: str | None, *,
+        period_start: str, period_end: str, allocated_amount: float,
+        currency: str, created_by: str,
+    ) -> str:
+        """Create a draft allocation. It is not spendable until owner activation."""
+        code, title = _required(code, "code"), _required(title, "title")
+        scope_type = _required(scope_type, "scope_type").upper()
+        currency = _required(currency, "currency").upper()
+        created_by = _required(created_by, "created_by")
+        if scope_type not in {"COMPANY", "ORG_UNIT", "POSITION", "AGENT", "OBJECTIVE"}:
+            raise ValidationError("invalid budget scope_type")
+        if scope_type == "COMPANY":
+            if scope_id is not None:
+                raise ValidationError("COMPANY budget scope_id must be None")
+        else:
+            scope_id = _required(scope_id or "", "scope_id")
+        if len(currency) != 3:
+            raise ValidationError("currency must be an ISO alpha-3 code")
+        for field, value in (("period_start", period_start), ("period_end", period_end)):
+            try:
+                datetime.fromisoformat(value)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError(f"{field} must be an ISO date or timestamp") from exc
+        if period_end < period_start:
+            raise ValidationError("period_end must not precede period_start")
+        if (isinstance(allocated_amount, bool) or not isinstance(allocated_amount, (int, float))
+                or not math.isfinite(allocated_amount) or allocated_amount <= 0):
+            raise ValidationError("allocated_amount must be a finite positive number")
+        with self._tx() as c:
+            company = c.execute("SELECT id,currency FROM opc_company LIMIT 1").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            if currency != company["currency"]:
+                raise ValidationError("budget currency must match the company's base currency")
+            entity_tables = {
+                "ORG_UNIT": ("org_units", "id"),
+                "POSITION": ("positions", "id"),
+                "AGENT": ("agents", "id"),
+                "OBJECTIVE": ("corporate_objectives", "id"),
+            }
+            if scope_type != "COMPANY":
+                table, key_column = entity_tables[scope_type]
+                entity = c.execute(
+                    f"SELECT 1 FROM {table} WHERE {key_column}=? AND company_id=?",
+                    (scope_id, company["id"]),
+                ).fetchone()
+                if not entity:
+                    raise NotFoundError("budget scope entity not found in this company")
+            key, now = _id(), _now()
+            try:
+                c.execute("""INSERT INTO opc_budgets
+                    (id,company_id,code,title,scope_type,scope_id,period_start,period_end,
+                     currency,allocated_amount,status,created_by,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?,?)""",
+                    (key, company["id"], code, title, scope_type, scope_id,
+                     period_start, period_end, currency, allocated_amount, created_by, now, now))
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"budget code already exists: {code}") from exc
+            self._audit(c, created_by, "budget.created", "budget", key, "ALLOW",
+                        {"scope_type": scope_type, "scope_id": scope_id,
+                         "allocated_amount": allocated_amount, "currency": currency})
+            return key
+
+    def activate_budget(self, budget_id: str, *, activated_by: str) -> None:
+        activated_by = _required(activated_by, "activated_by")
+        with self._tx() as c:
+            owner = c.execute("SELECT id FROM opc_owner LIMIT 1").fetchone()
+            row = c.execute("SELECT status FROM opc_budgets WHERE id=?", (budget_id,)).fetchone()
+            if not row:
+                raise NotFoundError("budget not found")
+            if not owner or activated_by != owner["id"]:
+                raise ValidationError("only the registered owner may activate a budget")
+            if row["status"] != "DRAFT":
+                raise ConflictError("only draft budgets can be activated")
+            c.execute("UPDATE opc_budgets SET status='ACTIVE',activated_by=?,updated_at=? WHERE id=?",
+                      (activated_by, _now(), budget_id))
+            self._audit(c, activated_by, "budget.activated", "budget", budget_id, "ALLOW")
+
+    def close_budget(self, budget_id: str, *, closed_by: str, reason: str) -> None:
+        closed_by, reason = _required(closed_by, "closed_by"), _required(reason, "reason")
+        with self._tx() as c:
+            owner = c.execute("SELECT id FROM opc_owner LIMIT 1").fetchone()
+            row = c.execute("SELECT status FROM opc_budgets WHERE id=?", (budget_id,)).fetchone()
+            if not row:
+                raise NotFoundError("budget not found")
+            if not owner or closed_by != owner["id"]:
+                raise ValidationError("only the registered owner may close a budget")
+            if row["status"] != "ACTIVE":
+                raise ConflictError("only active budgets can be closed")
+            open_reservations = c.execute("""SELECT COUNT(*) FROM opc_budget_reservations
+                WHERE budget_id=? AND status IN ('OPEN','PARTIALLY_USED')""", (budget_id,)).fetchone()[0]
+            if open_reservations:
+                raise ConflictError("release or consume all reservations before closing the budget")
+            c.execute("UPDATE opc_budgets SET status='CLOSED',updated_at=? WHERE id=?",
+                      (_now(), budget_id))
+            self._audit(c, closed_by, "budget.closed", "budget", budget_id, "ALLOW",
+                        {"reason": reason})
+
+    def reserve_budget(
+        self, budget_id: str, reference: str, description: str, amount: float, *,
+        currency: str, reserved_by: str,
+    ) -> str:
+        """Reserve budget capacity; this does not place an order or release payment."""
+        reference, description = _required(reference, "reference"), _required(description, "description")
+        currency, reserved_by = _required(currency, "currency").upper(), _required(reserved_by, "reserved_by")
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount <= 0:
+            raise ValidationError("reservation amount must be a finite positive number")
+        with self._tx() as c:
+            budget = c.execute("SELECT * FROM opc_budgets WHERE id=?", (budget_id,)).fetchone()
+            if not budget:
+                raise NotFoundError("budget not found")
+            if budget["status"] != "ACTIVE":
+                raise ValidationError("budget must be active before reserving funds")
+            if currency != budget["currency"]:
+                raise ValidationError("reservation currency must match budget currency")
+            spent = c.execute("SELECT COALESCE(SUM(amount),0) FROM opc_budget_expenses WHERE budget_id=?",
+                              (budget_id,)).fetchone()[0]
+            reserved = c.execute("""SELECT COALESCE(SUM(amount),0) FROM opc_budget_reservations
+                WHERE budget_id=? AND status IN ('OPEN','PARTIALLY_USED')""", (budget_id,)).fetchone()[0]
+            available = budget["allocated_amount"] - spent - reserved
+            if amount > available + 1e-9:
+                raise ValidationError("reservation exceeds available budget")
+            key, now = _id(), _now()
+            try:
+                c.execute("""INSERT INTO opc_budget_reservations
+                    (id,budget_id,reference,description,amount,currency,status,created_by,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,'OPEN',?,?,?)""",
+                    (key, budget_id, reference, description, amount, currency, reserved_by, now, now))
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError("reservation reference already exists in this budget") from exc
+            self._audit(c, reserved_by, "budget.reserved", "budget_reservation", key, "ALLOW",
+                        {"amount": amount, "currency": currency, "available_after": available - amount})
+            return key
+
+    def record_budget_expense(
+        self, reservation_id: str, reference: str, description: str,
+        amount: float, *, evidence_ref: str, recorded_by: str,
+    ) -> str:
+        """Record evidenced expenditure against a reservation; never performs payment."""
+        reference, description = _required(reference, "reference"), _required(description, "description")
+        evidence_ref, recorded_by = _required(evidence_ref, "evidence_ref"), _required(recorded_by, "recorded_by")
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount <= 0:
+            raise ValidationError("expense amount must be a finite positive number")
+        with self._tx() as c:
+            reservation = c.execute("""SELECT r.*,b.status AS budget_status
+                FROM opc_budget_reservations r JOIN opc_budgets b ON b.id=r.budget_id
+                WHERE r.id=?""", (reservation_id,)).fetchone()
+            if not reservation:
+                raise NotFoundError("budget reservation not found")
+            if reservation["budget_status"] != "ACTIVE" or reservation["status"] not in {"OPEN","PARTIALLY_USED"}:
+                raise ValidationError("reservation is not available for expense recording")
+            used = c.execute("SELECT COALESCE(SUM(amount),0) FROM opc_budget_expenses WHERE reservation_id=?",
+                             (reservation_id,)).fetchone()[0]
+            remaining = reservation["amount"] - used
+            if amount > remaining + 1e-9:
+                raise ValidationError("expense exceeds remaining reservation")
+            key, now = _id(), _now()
+            try:
+                c.execute("""INSERT INTO opc_budget_expenses
+                    (id,budget_id,reservation_id,reference,description,amount,currency,
+                     evidence_ref,recorded_by,recorded_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (key, reservation["budget_id"], reservation_id, reference, description,
+                     amount, reservation["currency"], evidence_ref, recorded_by, now))
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError("expense reference already exists in this budget") from exc
+            new_used = used + amount
+            new_status = "CONSUMED" if new_used >= reservation["amount"] - 1e-9 else "PARTIALLY_USED"
+            c.execute("UPDATE opc_budget_reservations SET status=?,updated_at=? WHERE id=?",
+                      (new_status, now, reservation_id))
+            self._audit(c, recorded_by, "budget.expense_recorded", "budget_expense", key,
+                        "ALLOW", {"reservation_id": reservation_id, "amount": amount,
+                                  "currency": reservation["currency"], "evidence_ref": evidence_ref})
+            return key
+
+    def release_budget_reservation(
+        self, reservation_id: str, *, released_by: str, reason: str,
+    ) -> None:
+        released_by, reason = _required(released_by, "released_by"), _required(reason, "reason")
+        with self._tx() as c:
+            row = c.execute("SELECT status FROM opc_budget_reservations WHERE id=?",
+                            (reservation_id,)).fetchone()
+            if not row:
+                raise NotFoundError("budget reservation not found")
+            if row["status"] not in {"OPEN","PARTIALLY_USED"}:
+                raise ConflictError("reservation has no releasable balance")
+            c.execute("UPDATE opc_budget_reservations SET status='RELEASED',updated_at=? WHERE id=?",
+                      (_now(), reservation_id))
+            self._audit(c, released_by, "budget.reservation_released", "budget_reservation",
+                        reservation_id, "ALLOW", {"reason": reason})
+
+    def get_budget_summary(self, budget_id: str) -> dict[str, Any]:
+        with self._read() as c:
+            budget = c.execute("SELECT * FROM opc_budgets WHERE id=?", (budget_id,)).fetchone()
+            if not budget:
+                raise NotFoundError("budget not found")
+            spent = c.execute("SELECT COALESCE(SUM(amount),0) FROM opc_budget_expenses WHERE budget_id=?",
+                              (budget_id,)).fetchone()[0]
+            reserved = c.execute("""SELECT COALESCE(SUM(r.amount),0) -
+                COALESCE((SELECT SUM(e.amount) FROM opc_budget_expenses e
+                          JOIN opc_budget_reservations r2 ON r2.id=e.reservation_id
+                          WHERE r2.budget_id=? AND r2.status IN ('OPEN','PARTIALLY_USED')),0)
+                FROM opc_budget_reservations r
+                WHERE r.budget_id=? AND r.status IN ('OPEN','PARTIALLY_USED')""",
+                (budget_id,budget_id)).fetchone()[0]
+            available = budget["allocated_amount"] - spent - reserved
+            return {"budget": dict(budget), "spent": spent, "reserved_remaining": reserved,
+                    "available": available, "currency": budget["currency"],
+                    "utilization_ratio": spent / budget["allocated_amount"]}
 
     OWNER_RESERVED_DECISIONS = {
         "COMPANY_OWNERSHIP", "LEGAL_COMMITMENT", "CONTRACT_SIGNING",
