@@ -125,3 +125,26 @@ score is calculated because metric meaning and direction differ by role.
 
 The reviewer ID is an audit attribution field, not authentication or proof of
 review authority. The authenticated API must enforce who may evaluate an agent.
+
+
+## Corporate and departmental objectives
+
+Objectives are separate governance records, not copies of an agent contract's
+local objective notes. They support three levels: STRATEGIC, TACTICAL and
+OPERATIONAL, with explicit COMPANY, ORG_UNIT, POSITION or AGENT scope. A child
+must be at a lower hierarchy level and remain within its parent's scope.
+Objective assignment does not grant permissions or execution authority.
+
+The lifecycle is DRAFT -> ACTIVE -> ON_HOLD -> ACTIVE, with terminal
+ACHIEVED or CANCELLED states. Invalid transitions are rejected and audited.
+
+- `create_objective(...)` creates a scoped objective and optional parent link.
+- `set_objective_status(...)` enforces the lifecycle.
+- `link_objective_metric(...)` maps a declared contract metric to an objective.
+- `get_objective_progress(...)` returns only VERIFIED observations for linked
+  metrics. It deliberately does not compute a percentage or combine
+  heterogeneous metrics into a synthetic score.
+
+Metric links are evidence mappings, not claims that unlike units are
+interchangeable. A future planning layer must define targets, units,
+directionality, weighting and acceptance rules before calculating attainment.
