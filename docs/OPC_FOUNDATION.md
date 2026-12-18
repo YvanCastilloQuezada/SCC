@@ -17,7 +17,9 @@ position assignments, grants, approvals and audit records.
   active agent-position assignment.
 - Authorization is default-deny and resource-scoped.
 - Matching approval policies return REQUIRES_APPROVAL until the registered
-  human owner approves that exact agent, permission and resource.
+  human owner approves an exact operation ID and payload digest.
+- An approval can be consumed once, is optionally time-limited, and cannot be
+  reused for a different operation or modified payload.
 - Agents cannot approve their own requests or grant themselves permissions.
 - All domain mutations and authorization decisions create audit events.
 
@@ -32,8 +34,9 @@ position assignments, grants, approvals and audit records.
 - `assign_agent(agent_id, position_id)`
 - `grant_permission(agent_id, position_id, permission, resource_scope="*")`
 - `add_approval_policy(permission, resource_scope="*")`
-- `authorize(agent_id, permission, resource)`
-- `request_approval(agent_id, permission, resource)`
+- `authorize(agent_id, permission, resource, operation_id=None, payload_digest=None)`
+- `request_approval(agent_id, permission, resource, operation_id, payload_digest, expires_at=None)`
+- `consume_approval(approval_id, operation_id, payload_digest)`
 - `decide_approval(approval_id, approved, decided_by, note="")`
 - `revoke_permission(grant_id)`
 - `set_agent_status(agent_id, status)`
@@ -55,8 +58,11 @@ This is a first backend foundation, not a complete ERP, accounting system,
 legal compliance engine, agent executor, or production identity provider.
 The initial SQLite audit table is append-only by application convention,
 not cryptographically tamper-evident against a database administrator.
-Approval is a governance gate; the caller must still enforce the returned
-decision before dispatching any external operation. Do not connect money
+Approval is a governance gate. The dispatch service must verify the decision
+and atomically consume its approval immediately before execution. The current
+`decided_by` argument is only an identity comparison, not authentication; a
+trusted API layer must derive the owner principal from an authenticated session.
+The migration to schema version 2 adds operation-bound approval fields. Do not connect money
 movement, signing, production deployment or destructive tools until those
 integrations have their own tested enforcement and owner authentication.
 
@@ -65,7 +71,8 @@ integrations have their own tested enforcement and owner authentication.
 1. Integrate this module with the existing SCC persistence and authorization
    services after repository reconciliation; do not create parallel sources
    of truth.
-2. Add authenticated owner sessions and immutable approval provenance.
-3. Add policy versioning, delegation expiry, budgets and spending controls.
+2. Replace caller-supplied owner IDs with authenticated owner principals at the API boundary.
+3. Add policy versioning and bind approvals to the exact policy revision.
+4. Add delegation expiry, budgets and spending controls.
 4. Add agent performance contracts and independent audit workflows.
 5. Expose API and Cockpit views only after backend contracts are integrated.
