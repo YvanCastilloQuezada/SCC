@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -233,6 +233,23 @@ class OPCFoundation:
             );
             CREATE INDEX IF NOT EXISTS idx_opc_risks_status ON opc_risks(company_id,status);
             CREATE INDEX IF NOT EXISTS idx_opc_risks_objective ON opc_risks(objective_id,status);
+            CREATE TABLE IF NOT EXISTS opc_objective_deviations (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              objective_id TEXT NOT NULL REFERENCES corporate_objectives(id),
+              risk_id TEXT REFERENCES opc_risks(id),
+              period TEXT NOT NULL, deviation_type TEXT NOT NULL,
+              severity TEXT NOT NULL CHECK(severity IN ('LOW','MODERATE','HIGH','CRITICAL')),
+              description TEXT NOT NULL, expected_value_json TEXT, actual_value_json TEXT,
+              cause TEXT NOT NULL DEFAULT '', owner_ref TEXT NOT NULL,
+              due_date TEXT, status TEXT NOT NULL
+                CHECK(status IN ('OPEN','UNDER_REVIEW','ACTION_PROPOSED','ADDRESSED','WAIVED','CLOSED')),
+              evidence_ref TEXT, resolution_evidence_ref TEXT,
+              created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_objective_deviations_status
+              ON opc_objective_deviations(company_id,status,severity);
+            CREATE INDEX IF NOT EXISTS idx_objective_deviations_objective
+              ON opc_objective_deviations(objective_id,period,status);
             CREATE TABLE IF NOT EXISTS opc_corrective_actions (
               id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
               risk_id TEXT REFERENCES opc_risks(id),
@@ -271,7 +288,11 @@ class OPCFoundation:
                 if column not in approval_columns:
                     c.execute(f"ALTER TABLE approvals ADD COLUMN {column} {definition}")
             c.execute("CREATE INDEX IF NOT EXISTS idx_approval_operation ON approvals(agent_id, permission, resource, operation_id, status)")
-            c.execute("PRAGMA user_version = 4")
+            action_columns = {row[1] for row in c.execute("PRAGMA table_info(opc_corrective_actions)")}
+            if "deviation_id" not in action_columns:
+                c.execute("ALTER TABLE opc_corrective_actions ADD COLUMN deviation_id TEXT REFERENCES opc_objective_deviations(id)")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_corrective_actions_deviation ON opc_corrective_actions(deviation_id,status)")
+            c.execute("PRAGMA user_version = 5")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
@@ -1265,8 +1286,18 @@ class OPCFoundation:
                 (objective_id, company["id"]),
             ).fetchone():
                 raise NotFoundError("objective not found in this company")
-            if not risk_id and not objective_id:
-                raise ValidationError("corrective action must reference a risk or objective")
+            if deviation_id:
+                deviation = c.execute(
+                    "SELECT objective_id,company_id FROM opc_objective_deviations WHERE id=?",
+                    (deviation_id,),
+                ).fetchone()
+                if not deviation or deviation["company_id"] != company["id"]:
+                    raise NotFoundError("objective deviation not found in this company")
+                if objective_id and objective_id != deviation["objective_id"]:
+                    raise ValidationError("action objective must match deviation objective")
+                objective_id = deviation["objective_id"]
+            if not risk_id and not objective_id and not deviation_id:
+                raise ValidationError("corrective action must reference a risk, objective or deviation")
             if assignee_type == "AGENT":
                 exists = c.execute("SELECT 1 FROM agents WHERE id=? AND company_id=?",
                                     (assignee_id, company["id"])).fetchone()
@@ -1283,13 +1314,14 @@ class OPCFoundation:
             key, now = _id(), _now()
             c.execute("""INSERT INTO opc_corrective_actions
                 (id,company_id,risk_id,objective_id,title,description,action_type,
-                 assignee_type,assignee_id,due_date,status,created_by,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,'PROPOSED',?,?,?)""",
+                 assignee_type,assignee_id,due_date,status,created_by,created_at,updated_at,deviation_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,'PROPOSED',?,?,?,?)""",
                 (key, company["id"], risk_id, objective_id, title, description,
-                 action_type, assignee_type, assignee_id, due_date, created_by, now, now))
+                 action_type, assignee_type, assignee_id, due_date, created_by, now, now, deviation_id))
             self._audit(c, created_by, "corrective_action.proposed",
                         "corrective_action", key, "ALLOW",
                         {"risk_id": risk_id, "objective_id": objective_id,
+                         "deviation_id": deviation_id,
                          "assignee_type": assignee_type, "assignee_id": assignee_id})
             return key
 
@@ -1330,7 +1362,7 @@ class OPCFoundation:
 
     def list_corrective_actions(
         self, *, status: str | None = None, risk_id: str | None = None,
-        objective_id: str | None = None,
+        objective_id: str | None = None, deviation_id: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._read() as c:
             query = "SELECT * FROM opc_corrective_actions WHERE 1=1"
@@ -1344,9 +1376,142 @@ class OPCFoundation:
             if objective_id is not None:
                 query += " AND objective_id=?"
                 params.append(objective_id)
+            if deviation_id is not None:
+                query += " AND deviation_id=?"
+                params.append(deviation_id)
             query += " ORDER BY CASE status WHEN 'PROPOSED' THEN 0 WHEN 'APPROVED' THEN 1 WHEN 'IN_PROGRESS' THEN 2 ELSE 3 END,due_date"
             return [dict(row) for row in c.execute(query, params).fetchall()]
 
+
+
+    def record_objective_deviation(
+        self, objective_id: str, period: str, deviation_type: str,
+        severity: str, description: str, *, owner_ref: str,
+        created_by: str, cause: str = "", risk_id: str | None = None,
+        expected_value: Any | None = None, actual_value: Any | None = None,
+        due_date: str | None = None, evidence_ref: str | None = None,
+    ) -> str:
+        """Record a traceable variance; values are stored, never generically scored."""
+        objective_id = _required(objective_id, "objective_id")
+        period = _required(period, "period")
+        deviation_type = _required(deviation_type, "deviation_type")
+        severity = _required(severity, "severity").upper()
+        description = _required(description, "description")
+        owner_ref = _required(owner_ref, "owner_ref")
+        created_by = _required(created_by, "created_by")
+        if severity not in {"LOW", "MODERATE", "HIGH", "CRITICAL"}:
+            raise ValidationError("invalid deviation severity")
+        if not isinstance(cause, str):
+            raise ValidationError("cause must be a string")
+        if (expected_value is None) != (actual_value is None):
+            raise ValidationError("expected_value and actual_value must be supplied together")
+        try:
+            expected_json = json.dumps(expected_value, sort_keys=True) if expected_value is not None else None
+            actual_json = json.dumps(actual_value, sort_keys=True) if actual_value is not None else None
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("deviation values must be JSON serializable") from exc
+        if evidence_ref is not None:
+            evidence_ref = _required(evidence_ref, "evidence_ref")
+        with self._tx() as c:
+            objective = c.execute(
+                "SELECT company_id FROM corporate_objectives WHERE id=?", (objective_id,)
+            ).fetchone()
+            if not objective:
+                raise NotFoundError("objective not found")
+            if risk_id:
+                risk = c.execute(
+                    "SELECT company_id,objective_id FROM opc_risks WHERE id=?", (risk_id,)
+                ).fetchone()
+                if not risk or risk["company_id"] != objective["company_id"]:
+                    raise NotFoundError("risk not found in objective company")
+                if risk["objective_id"] not in (None, objective_id):
+                    raise ValidationError("linked risk belongs to a different objective")
+            key, now = _id(), _now()
+            c.execute("""INSERT INTO opc_objective_deviations
+                (id,company_id,objective_id,risk_id,period,deviation_type,severity,
+                 description,expected_value_json,actual_value_json,cause,owner_ref,
+                 due_date,status,evidence_ref,created_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?,?)""",
+                (key, objective["company_id"], objective_id, risk_id, period,
+                 deviation_type, severity, description, expected_json, actual_json,
+                 cause.strip(), owner_ref, due_date, evidence_ref, created_by, now, now))
+            self._audit(c, created_by, "objective_deviation.recorded",
+                        "objective_deviation", key, "ALLOW",
+                        {"objective_id": objective_id, "risk_id": risk_id,
+                         "severity": severity, "period": period})
+            return key
+
+    def transition_objective_deviation(
+        self, deviation_id: str, new_status: str, *, changed_by: str,
+        resolution_evidence_ref: str | None = None,
+    ) -> None:
+        new_status = _required(new_status, "new_status").upper()
+        changed_by = _required(changed_by, "changed_by")
+        transitions = {
+            "OPEN": {"UNDER_REVIEW", "WAIVED"},
+            "UNDER_REVIEW": {"ACTION_PROPOSED", "ADDRESSED", "WAIVED"},
+            "ACTION_PROPOSED": {"UNDER_REVIEW", "ADDRESSED", "WAIVED"},
+            "ADDRESSED": {"CLOSED", "UNDER_REVIEW"},
+            "WAIVED": {"CLOSED", "UNDER_REVIEW"},
+            "CLOSED": set(),
+        }
+        if new_status not in transitions:
+            raise ValidationError("invalid objective deviation status")
+        if new_status in {"ADDRESSED", "WAIVED", "CLOSED"}:
+            resolution_evidence_ref = _required(
+                resolution_evidence_ref or "", "resolution_evidence_ref"
+            )
+        elif resolution_evidence_ref is not None:
+            resolution_evidence_ref = _required(
+                resolution_evidence_ref, "resolution_evidence_ref"
+            )
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT status FROM opc_objective_deviations WHERE id=?", (deviation_id,)
+            ).fetchone()
+            if not row:
+                raise NotFoundError("objective deviation not found")
+            if new_status not in transitions[row["status"]]:
+                raise ConflictError(
+                    f"invalid objective deviation transition: {row['status']} -> {new_status}"
+                )
+            c.execute("""UPDATE opc_objective_deviations
+                SET status=?,resolution_evidence_ref=COALESCE(?,resolution_evidence_ref),
+                    updated_at=? WHERE id=?""",
+                (new_status, resolution_evidence_ref, _now(), deviation_id))
+            self._audit(c, changed_by, "objective_deviation.status_changed",
+                        "objective_deviation", deviation_id, "ALLOW",
+                        {"from": row["status"], "to": new_status,
+                         "resolution_evidence_ref": resolution_evidence_ref})
+
+    def list_objective_deviations(
+        self, *, objective_id: str | None = None, risk_id: str | None = None,
+        status: str | None = None, severity: str | None = None,
+        period: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._read() as c:
+            query = "SELECT * FROM opc_objective_deviations WHERE 1=1"
+            params: list[Any] = []
+            for column, value, field in (
+                ("objective_id", objective_id, "objective_id"),
+                ("risk_id", risk_id, "risk_id"),
+                ("status", status.upper() if status else None, "status"),
+                ("severity", severity.upper() if severity else None, "severity"),
+                ("period", period, "period"),
+            ):
+                if value is not None:
+                    query += f" AND {column}=?"
+                    params.append(value)
+            query += """ ORDER BY CASE severity WHEN 'CRITICAL' THEN 0
+                WHEN 'HIGH' THEN 1 WHEN 'MODERATE' THEN 2 ELSE 3 END,created_at DESC"""
+            rows = c.execute(query, params).fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["expected_value"] = json.loads(item.pop("expected_value_json")) if item["expected_value_json"] is not None else None
+                item["actual_value"] = json.loads(item.pop("actual_value_json")) if item["actual_value_json"] is not None else None
+                result.append(item)
+            return result
 
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
