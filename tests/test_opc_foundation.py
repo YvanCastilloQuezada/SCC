@@ -100,6 +100,36 @@ class OPCFoundationTests(unittest.TestCase):
             self.db.consume_approval(approval_id, operation_id="op-revoked",
                                      payload_digest="sha256:purchase")
 
+    def test_agent_contract_is_versioned_and_replaces_previous_active_contract(self):
+        first = self.db.create_agent_contract(
+            self.agent, self.position, purpose="Administrar control financiero",
+            responsibilities=["Preparar reportes", "Detectar desviaciones"],
+            objectives=[{"id": "OBJ-1", "target": "reporte mensual"}],
+            constraints=["No ejecutar pagos", "No alterar libros contables"],
+            metrics=[{"id": "M-1", "name": "reportes entregados", "target": 12}],
+        )
+        second = self.db.create_agent_contract(
+            self.agent, self.position, purpose="Supervisar control financiero",
+            responsibilities=["Preparar reportes", "Alertar riesgos"],
+            objectives=[{"id": "OBJ-2", "target": "alertas oportunas"}],
+            constraints=["No ejecutar pagos"],
+            metrics=[{"id": "M-2", "name": "alertas", "target": 100}],
+        )
+        active = self.db.get_active_agent_contract(self.agent, self.position)
+        self.assertEqual(active["id"], second)
+        self.assertEqual(active["version"], 2)
+        self.assertEqual(active["purpose"], "Supervisar control financiero")
+        self.assertNotEqual(first, second)
+
+    def test_agent_contract_requires_active_assignment(self):
+        other = self.db.register_agent("unassigned", "Agente sin cargo")
+        with self.assertRaises(ValidationError):
+            self.db.create_agent_contract(
+                other, self.position, purpose="Sin asignación",
+                responsibilities=["Ninguna"], objectives=[], constraints=[],
+                metrics=[],
+            )
+
     def test_agent_cannot_be_assigned_across_company_or_without_position(self):
         other = self.db.register_agent("other", "Otro agente")
         with self.assertRaises(ValidationError):
