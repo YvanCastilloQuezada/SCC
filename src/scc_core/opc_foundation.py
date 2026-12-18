@@ -7,6 +7,7 @@ authorization decisions but never executes external actions.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -368,14 +369,26 @@ class OPCFoundation:
         if "max_amount" in limits:
             amount = limits["max_amount"]
             currency = _required(limits["currency"], "currency").upper()
-            if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount < 0:
-                raise ValidationError("max_amount must be a non-negative number")
+            if (isinstance(amount, bool) or not isinstance(amount, (int, float))
+                    or not math.isfinite(amount) or amount < 0):
+                raise ValidationError("max_amount must be a finite non-negative number")
             if len(currency) != 3:
                 raise ValidationError("currency must be an ISO alpha-3 code")
             normalized_limits = {"max_amount": amount, "currency": currency}
-        effective_from = effective_from or _now()
-        if effective_until is not None and effective_until <= effective_from:
-            raise ValidationError("effective_until must be later than effective_from")
+        def normalized_timestamp(value: str, field: str) -> str:
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError(f"{field} must be an ISO-8601 timestamp") from exc
+            if parsed.tzinfo is None:
+                raise ValidationError(f"{field} must include a timezone")
+            return parsed.astimezone(timezone.utc).isoformat()
+
+        effective_from = normalized_timestamp(effective_from or _now(), "effective_from")
+        if effective_until is not None:
+            effective_until = normalized_timestamp(effective_until, "effective_until")
+            if effective_until <= effective_from:
+                raise ValidationError("effective_until must be later than effective_from")
         with self._tx() as c:
             company = c.execute("SELECT id,currency FROM opc_company LIMIT 1").fetchone()
             if not company:
@@ -436,8 +449,11 @@ class OPCFoundation:
                     "agent_id": agent_id, "decision_type": decision_type, "delegation_id": None}
         if (amount is None) != (currency is None):
             raise ValidationError("amount and currency must be supplied together")
-        if amount is not None and (isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount < 0):
-            raise ValidationError("amount must be a non-negative number")
+        if amount is not None and (
+            isinstance(amount, bool) or not isinstance(amount, (int, float))
+            or not math.isfinite(amount) or amount < 0
+        ):
+            raise ValidationError("amount must be a finite non-negative number")
         if currency is not None:
             currency = _required(currency, "currency").upper()
             if len(currency) != 3:
