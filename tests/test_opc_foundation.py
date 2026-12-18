@@ -211,6 +211,11 @@ class OPCFoundationTests(unittest.TestCase):
             self.db.verify_metric_observation(
                 observation, verified_by=self.owner_id, evidence_ref=" "
             )
+        with self.assertRaises(ValidationError):
+            self.db.verify_metric_observation(
+                observation, verified_by=self.agent,
+                evidence_ref="scc://evidence/self-certified",
+            )
         self.db.verify_metric_observation(
             observation, verified_by=self.owner_id,
             evidence_ref="scc://evidence/delivery-report-2026-12",
