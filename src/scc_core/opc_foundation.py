@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -250,6 +250,22 @@ class OPCFoundation:
               ON opc_objective_deviations(company_id,status,severity);
             CREATE INDEX IF NOT EXISTS idx_objective_deviations_objective
               ON opc_objective_deviations(objective_id,period,status);
+            CREATE TABLE IF NOT EXISTS opc_executive_escalations (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              objective_id TEXT REFERENCES corporate_objectives(id),
+              risk_id TEXT REFERENCES opc_risks(id),
+              deviation_id TEXT REFERENCES opc_objective_deviations(id),
+              corrective_action_id TEXT REFERENCES opc_corrective_actions(id),
+              title TEXT NOT NULL, reason TEXT NOT NULL, decision_required TEXT NOT NULL,
+              priority TEXT NOT NULL CHECK(priority IN ('NORMAL','HIGH','URGENT','CRITICAL')),
+              requested_by TEXT NOT NULL, due_date TEXT,
+              status TEXT NOT NULL CHECK(status IN ('OPEN','ACKNOWLEDGED','DECIDED','DISMISSED')),
+              decision TEXT, decision_rationale TEXT, decided_by TEXT,
+              decision_evidence_ref TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+              decided_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_executive_escalations_inbox
+              ON opc_executive_escalations(company_id,status,priority,due_date);
             CREATE TABLE IF NOT EXISTS opc_corrective_actions (
               id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
               risk_id TEXT REFERENCES opc_risks(id),
@@ -292,7 +308,7 @@ class OPCFoundation:
             if "deviation_id" not in action_columns:
                 c.execute("ALTER TABLE opc_corrective_actions ADD COLUMN deviation_id TEXT REFERENCES opc_objective_deviations(id)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_corrective_actions_deviation ON opc_corrective_actions(deviation_id,status)")
-            c.execute("PRAGMA user_version = 5")
+            c.execute("PRAGMA user_version = 6")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
@@ -1513,6 +1529,149 @@ class OPCFoundation:
                 item["actual_value"] = json.loads(item.pop("actual_value_json")) if item["actual_value_json"] is not None else None
                 result.append(item)
             return result
+
+
+    def create_executive_escalation(
+        self, title: str, reason: str, decision_required: str, *,
+        requested_by: str, priority: str = "HIGH", due_date: str | None = None,
+        objective_id: str | None = None, risk_id: str | None = None,
+        deviation_id: str | None = None, corrective_action_id: str | None = None,
+    ) -> str:
+        """Place a documented decision request in the owner's executive inbox."""
+        title = _required(title, "title")
+        reason = _required(reason, "reason")
+        decision_required = _required(decision_required, "decision_required")
+        requested_by = _required(requested_by, "requested_by")
+        priority = _required(priority, "priority").upper()
+        if priority not in {"NORMAL", "HIGH", "URGENT", "CRITICAL"}:
+            raise ValidationError("invalid escalation priority")
+        if not any((objective_id, risk_id, deviation_id, corrective_action_id)):
+            raise ValidationError("escalation must reference at least one governed record")
+        with self._tx() as c:
+            company = c.execute("SELECT id FROM opc_company LIMIT 1").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            checks = (
+                (objective_id, "corporate_objectives"),
+                (risk_id, "opc_risks"),
+                (deviation_id, "opc_objective_deviations"),
+                (corrective_action_id, "opc_corrective_actions"),
+            )
+            for value, table in checks:
+                if value and not c.execute(
+                    f"SELECT 1 FROM {table} WHERE id=? AND company_id=?",
+                    (value, company["id"]),
+                ).fetchone():
+                    raise NotFoundError(f"{table} record not found in this company")
+            key, now = _id(), _now()
+            c.execute("""INSERT INTO opc_executive_escalations
+                (id,company_id,objective_id,risk_id,deviation_id,corrective_action_id,
+                 title,reason,decision_required,priority,requested_by,due_date,status,
+                 created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?)""",
+                (key, company["id"], objective_id, risk_id, deviation_id,
+                 corrective_action_id, title, reason, decision_required, priority,
+                 requested_by, due_date, now, now))
+            self._audit(c, requested_by, "executive_escalation.created",
+                        "executive_escalation", key, "REQUIRES_APPROVAL",
+                        {"priority": priority, "decision_required": decision_required,
+                         "objective_id": objective_id, "risk_id": risk_id,
+                         "deviation_id": deviation_id,
+                         "corrective_action_id": corrective_action_id})
+            return key
+
+    def acknowledge_executive_escalation(
+        self, escalation_id: str, *, acknowledged_by: str,
+    ) -> None:
+        acknowledged_by = _required(acknowledged_by, "acknowledged_by")
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT status FROM opc_executive_escalations WHERE id=?",
+                (escalation_id,),
+            ).fetchone()
+            if not row:
+                raise NotFoundError("executive escalation not found")
+            if row["status"] != "OPEN":
+                raise ConflictError("only an open escalation can be acknowledged")
+            c.execute("""UPDATE opc_executive_escalations
+                SET status='ACKNOWLEDGED',updated_at=? WHERE id=?""",
+                (_now(), escalation_id))
+            self._audit(c, acknowledged_by, "executive_escalation.acknowledged",
+                        "executive_escalation", escalation_id, "ALLOW")
+
+    def decide_executive_escalation(
+        self, escalation_id: str, decision: str, *, decided_by: str,
+        rationale: str, decision_evidence_ref: str | None = None,
+    ) -> None:
+        decision = _required(decision, "decision").upper()
+        decided_by = _required(decided_by, "decided_by")
+        rationale = _required(rationale, "rationale")
+        if decision not in {"APPROVE", "REJECT", "DEFER", "ACCEPT_RISK", "OTHER"}:
+            raise ValidationError("invalid executive decision")
+        if decision_evidence_ref is not None:
+            decision_evidence_ref = _required(decision_evidence_ref, "decision_evidence_ref")
+        with self._tx() as c:
+            row = c.execute("""SELECT e.status,o.id AS owner_id
+                FROM opc_executive_escalations e
+                JOIN opc_owner o ON o.company_id=e.company_id
+                WHERE e.id=?""", (escalation_id,)).fetchone()
+            if not row:
+                raise NotFoundError("executive escalation not found")
+            if decided_by != row["owner_id"]:
+                raise ValidationError("only the registered owner may decide an escalation")
+            if row["status"] not in {"OPEN", "ACKNOWLEDGED"}:
+                raise ConflictError("escalation is not awaiting a decision")
+            now = _now()
+            c.execute("""UPDATE opc_executive_escalations SET status='DECIDED',
+                decision=?,decision_rationale=?,decided_by=?,decision_evidence_ref=?,
+                decided_at=?,updated_at=? WHERE id=?""",
+                (decision, rationale, decided_by, decision_evidence_ref, now, now, escalation_id))
+            self._audit(c, decided_by, "executive_escalation.decided",
+                        "executive_escalation", escalation_id, "ALLOW",
+                        {"decision": decision, "rationale": rationale,
+                         "decision_evidence_ref": decision_evidence_ref})
+
+    def dismiss_executive_escalation(
+        self, escalation_id: str, *, dismissed_by: str, rationale: str,
+    ) -> None:
+        dismissed_by = _required(dismissed_by, "dismissed_by")
+        rationale = _required(rationale, "rationale")
+        with self._tx() as c:
+            row = c.execute("""SELECT e.status,o.id AS owner_id
+                FROM opc_executive_escalations e
+                JOIN opc_owner o ON o.company_id=e.company_id
+                WHERE e.id=?""", (escalation_id,)).fetchone()
+            if not row:
+                raise NotFoundError("executive escalation not found")
+            if dismissed_by != row["owner_id"]:
+                raise ValidationError("only the registered owner may dismiss an escalation")
+            if row["status"] not in {"OPEN", "ACKNOWLEDGED"}:
+                raise ConflictError("escalation is not open")
+            now = _now()
+            c.execute("""UPDATE opc_executive_escalations SET status='DISMISSED',
+                decision='OTHER',decision_rationale=?,decided_by=?,decided_at=?,
+                updated_at=? WHERE id=?""",
+                (rationale, dismissed_by, now, now, escalation_id))
+            self._audit(c, dismissed_by, "executive_escalation.dismissed",
+                        "executive_escalation", escalation_id, "ALLOW",
+                        {"rationale": rationale})
+
+    def list_executive_escalations(
+        self, *, status: str | None = None, priority: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._read() as c:
+            query = "SELECT * FROM opc_executive_escalations WHERE 1=1"
+            params: list[Any] = []
+            if status is not None:
+                query += " AND status=?"
+                params.append(_required(status, "status").upper())
+            if priority is not None:
+                query += " AND priority=?"
+                params.append(_required(priority, "priority").upper())
+            query += """ ORDER BY CASE priority WHEN 'CRITICAL' THEN 0
+                WHEN 'URGENT' THEN 1 WHEN 'HIGH' THEN 2 ELSE 3 END,
+                due_date IS NULL,due_date,created_at"""
+            return [dict(row) for row in c.execute(query, params).fetchall()]
 
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
