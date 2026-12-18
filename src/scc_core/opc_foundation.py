@@ -138,7 +138,9 @@ class OPCFoundation:
               id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
               permission TEXT NOT NULL, resource TEXT NOT NULL,
               status TEXT NOT NULL CHECK(status IN ('PENDING','APPROVED','REJECTED')),
-              requested_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT, note TEXT
+              requested_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT, note TEXT,
+              operation_id TEXT, payload_digest TEXT, policy_version INTEGER NOT NULL DEFAULT 1,
+              expires_at TEXT, consumed_at TEXT
             );
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
@@ -151,8 +153,20 @@ class OPCFoundation:
               ON permission_grants(agent_id, position_id, permission, revoked_at);
             CREATE INDEX IF NOT EXISTS idx_audit_resource
               ON audit_events(resource_type, resource_id, occurred_at);
-            PRAGMA user_version = 1;
             """)
+            # Additive migration for databases created by OPC Foundation v1.
+            approval_columns = {row[1] for row in c.execute("PRAGMA table_info(approvals)")}
+            for column, definition in (
+                ("operation_id", "TEXT"),
+                ("payload_digest", "TEXT"),
+                ("policy_version", "INTEGER NOT NULL DEFAULT 1"),
+                ("expires_at", "TEXT"),
+                ("consumed_at", "TEXT"),
+            ):
+                if column not in approval_columns:
+                    c.execute(f"ALTER TABLE approvals ADD COLUMN {column} {definition}")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_approval_operation ON approvals(agent_id, permission, resource, operation_id, status)")
+            c.execute("PRAGMA user_version = 2")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
@@ -292,8 +306,15 @@ class OPCFoundation:
             self._audit(c, "OWNER", "approval_policy.created", "policy", key, "ALLOW")
             return key
 
-    def authorize(self, agent_id: str, permission: str, resource: str) -> dict[str, Any]:
+    def authorize(self, agent_id: str, permission: str, resource: str, *,
+                  operation_id: str | None = None,
+                  payload_digest: str | None = None) -> dict[str, Any]:
         permission, resource = _required(permission, "permission"), _required(resource, "resource")
+        if (operation_id is None) != (payload_digest is None):
+            raise ValidationError("operation_id and payload_digest must be supplied together")
+        if operation_id is not None:
+            operation_id = _required(operation_id, "operation_id")
+            payload_digest = _required(payload_digest, "payload_digest")
         with self._tx() as c:
             agent = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
             if not agent or agent["status"] != "ACTIVE":
@@ -325,12 +346,18 @@ class OPCFoundation:
                         AND (ap.resource_scope='*' OR ap.resource_scope=?)""",
                         (agent_id, permission, resource)).fetchone()
                     if policy:
-                        approved = c.execute("""SELECT 1 FROM approvals
-                            WHERE agent_id=? AND permission=? AND resource=?
-                            AND status='APPROVED' LIMIT 1""",
-                            (agent_id, permission, resource)).fetchone()
+                        approved = None
+                        if operation_id is not None:
+                            approved = c.execute("""SELECT id FROM approvals
+                                WHERE agent_id=? AND permission=? AND resource=?
+                                AND operation_id=? AND payload_digest=?
+                                AND status='APPROVED' AND consumed_at IS NULL
+                                AND (expires_at IS NULL OR expires_at>?)
+                                ORDER BY decided_at DESC LIMIT 1""",
+                                (agent_id, permission, resource, operation_id,
+                                 payload_digest, _now())).fetchone()
                         if approved:
-                            decision, reason = "ALLOW", "owner_approval_recorded"
+                            decision, reason = "ALLOW", "operation_bound_owner_approval"
                         else:
                             decision, reason = "REQUIRES_APPROVAL", "approval_policy_matches"
                     else:
@@ -338,17 +365,34 @@ class OPCFoundation:
             self._audit(c, agent_id, "authorization.checked", "resource", resource,
                         decision, {"permission": permission, "reason": reason})
             return {"decision": decision, "reason": reason, "agent_id": agent_id,
-                    "permission": permission, "resource": resource}
+                    "permission": permission, "resource": resource,
+                    "operation_id": operation_id, "payload_digest": payload_digest,
+                    "approval_id": approved["id"] if decision == "ALLOW" and policy else None}
 
-    def request_approval(self, agent_id: str, permission: str, resource: str) -> str:
-        result = self.authorize(agent_id, permission, resource)
+    def request_approval(self, agent_id: str, permission: str, resource: str, *,
+                         operation_id: str, payload_digest: str,
+                         expires_at: str | None = None) -> str:
+        operation_id = _required(operation_id, "operation_id")
+        payload_digest = _required(payload_digest, "payload_digest")
+        if expires_at is not None:
+            try:
+                expiry = datetime.fromisoformat(expires_at)
+            except ValueError as exc:
+                raise ValidationError("expires_at must be an ISO-8601 datetime") from exc
+            if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
+                raise ValidationError("expires_at must be a future timezone-aware datetime")
+        result = self.authorize(agent_id, permission, resource,
+                                operation_id=operation_id, payload_digest=payload_digest)
         if result["decision"] != "REQUIRES_APPROVAL":
             raise ValidationError("approval request requires REQUIRES_APPROVAL decision")
         key = _id()
         with self._tx() as c:
-            c.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?,?,?)",
-                      (key, agent_id, permission, resource, "PENDING", _now(),
-                       None, None, None))
+            c.execute("""INSERT INTO approvals
+                (id,agent_id,permission,resource,status,requested_at,decided_at,
+                 decided_by,note,operation_id,payload_digest,policy_version,expires_at,consumed_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)""",
+                (key, agent_id, permission, resource, "PENDING", _now(),
+                 None, None, None, operation_id, payload_digest, 1, expires_at))
             self._audit(c, agent_id, "approval.requested", "approval", key, "ALLOW")
         return key
 
@@ -372,6 +416,35 @@ class OPCFoundation:
                       (status, _now(), decided_by, note, approval_id))
             self._audit(c, decided_by, "approval.decided", "approval", approval_id,
                         status, {"note": note})
+
+    def consume_approval(self, approval_id: str, *, operation_id: str,
+                         payload_digest: str) -> None:
+        """Atomically consume a one-time approval immediately before dispatch.
+
+        The dispatching service must call this successfully before executing the
+        operation. It must independently authenticate the owner at decision time.
+        """
+        operation_id = _required(operation_id, "operation_id")
+        payload_digest = _required(payload_digest, "payload_digest")
+        with self._tx() as c:
+            row = c.execute("""SELECT status,operation_id,payload_digest,expires_at,consumed_at
+                FROM approvals WHERE id=?""", (approval_id,)).fetchone()
+            if not row:
+                raise NotFoundError("approval not found")
+            if row["status"] != "APPROVED":
+                raise ValidationError("only approved requests can be consumed")
+            if row["consumed_at"] is not None:
+                raise ConflictError("approval has already been consumed")
+            if row["operation_id"] != operation_id or row["payload_digest"] != payload_digest:
+                raise ValidationError("approval does not match this operation and payload")
+            if row["expires_at"] and row["expires_at"] <= _now():
+                raise ValidationError("approval has expired")
+            consumed_at = _now()
+            c.execute("UPDATE approvals SET consumed_at=? WHERE id=? AND consumed_at IS NULL",
+                      (consumed_at, approval_id))
+            self._audit(c, "SYSTEM", "approval.consumed", "approval", approval_id,
+                        "ALLOW", {"operation_id": operation_id,
+                                  "payload_digest": payload_digest})
 
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
