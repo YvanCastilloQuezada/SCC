@@ -100,6 +100,27 @@ class OPCFoundationTests(unittest.TestCase):
             self.db.consume_approval(approval_id, operation_id="op-revoked",
                                      payload_digest="sha256:purchase")
 
+    def test_organization_structure_returns_nested_units_positions_and_occupants(self):
+        root = self.db.create_org_unit("Dirección General")
+        finance = self.db.create_org_unit("Finanzas", parent_id=root)
+        position = self.db.create_position(
+            "CFO-01", "Director Financiero", org_unit_id=finance
+        )
+        agent = self.db.register_agent("cfo-agent", "Agente CFO")
+        self.db.assign_agent(agent, position)
+        structure = self.db.get_organization_structure()
+        self.assertEqual(len(structure["units"]), 1)
+        self.assertEqual(structure["units"][0]["name"], "Dirección General")
+        finance_node = structure["units"][0]["children"][0]
+        self.assertEqual(finance_node["name"], "Finanzas")
+        self.assertEqual(finance_node["positions"][0]["code"], "CFO-01")
+        self.assertEqual(finance_node["positions"][0]["occupants"][0]["agent_id"], agent)
+
+    def test_duplicate_root_org_unit_is_rejected(self):
+        self.db.create_org_unit("Dirección General")
+        with self.assertRaises(ConflictError):
+            self.db.create_org_unit("Dirección General")
+
     def test_agent_contract_is_versioned_and_replaces_previous_active_contract(self):
         first = self.db.create_agent_contract(
             self.agent, self.position, purpose="Administrar control financiero",
