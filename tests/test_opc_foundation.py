@@ -361,8 +361,13 @@ class OPCFoundationTests(unittest.TestCase):
             "STRATEGIC", "COMPANY", None, "Crecimiento sostenible",
             target_period="2027", responsible_id=self.owner_id,
         )
+        commercial = self.db.create_org_unit("Comercial")
+        commercial_position = self.db.create_position(
+            "COM-01", "Ejecutivo Comercial", org_unit_id=commercial
+        )
+        self.db.assign_agent(self.agent, commercial_position)
         tactical = self.db.create_objective(
-            "TACTICAL", "ORG_UNIT", self.db.create_org_unit("Comercial"),
+            "TACTICAL", "ORG_UNIT", commercial,
             "Aumentar ventas", target_period="2027-Q1",
             responsible_id=self.owner_id, parent_id=strategic,
         )
