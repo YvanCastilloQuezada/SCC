@@ -584,5 +584,48 @@ class OPCFoundationTests(unittest.TestCase):
                 expected_value=1,
             )
 
+
+    def test_executive_escalation_requires_governed_reference_and_owner_decision(self):
+        objective = self.db.create_objective(
+            "OPERATIONAL", "COMPANY", None, "Aprobar presupuesto",
+            target_period="2027-Q1", responsible_id=self.owner_id,
+        )
+        escalation = self.db.create_executive_escalation(
+            "Aprobación de presupuesto", "Supera límite delegado",
+            "Autorizar presupuesto adicional", requested_by=self.agent,
+            priority="CRITICAL", objective_id=objective,
+        )
+        self.assertEqual(self.db.list_executive_escalations(status="OPEN")[0]["id"], escalation)
+        with self.assertRaises(ValidationError):
+            self.db.decide_executive_escalation(
+                escalation, "APPROVE", decided_by=self.agent,
+                rationale="No autorizado",
+            )
+        self.db.acknowledge_executive_escalation(escalation, acknowledged_by=self.agent)
+        self.db.decide_executive_escalation(
+            escalation, "APPROVE", decided_by=self.owner_id,
+            rationale="Aprobado dentro del límite revisado",
+            decision_evidence_ref="scc://decisions/budget-approval",
+        )
+        self.assertEqual(self.db.list_executive_escalations(status="DECIDED")[0]["decision"], "APPROVE")
+
+    def test_executive_escalation_cannot_be_decided_twice(self):
+        objective = self.db.create_objective(
+            "OPERATIONAL", "COMPANY", None, "Objetivo",
+            target_period="2027", responsible_id=self.owner_id,
+        )
+        escalation = self.db.create_executive_escalation(
+            "Decisión reservada", "Fuera de mandato",
+            "Definir continuidad", requested_by=self.agent,
+            objective_id=objective,
+        )
+        self.db.decide_executive_escalation(
+            escalation, "DEFER", decided_by=self.owner_id, rationale="Revisar",
+        )
+        with self.assertRaises(ConflictError):
+            self.db.decide_executive_escalation(
+                escalation, "APPROVE", decided_by=self.owner_id, rationale="Cambiar",
+            )
+
 if __name__ == "__main__":
     unittest.main()
