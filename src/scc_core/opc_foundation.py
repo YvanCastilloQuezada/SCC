@@ -1064,6 +1064,8 @@ class OPCFoundation:
             operation_id = _required(operation_id, "operation_id")
             payload_digest = _required(payload_digest, "payload_digest")
         with self._tx() as c:
+            policy = None
+            approved = None
             agent = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
             if not agent or agent["status"] != "ACTIVE":
                 decision, reason, position_id = "DENY", "agent_missing_or_inactive", None
