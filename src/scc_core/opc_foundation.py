@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -354,7 +354,7 @@ class OPCFoundation:
             if "deviation_id" not in action_columns:
                 c.execute("ALTER TABLE opc_corrective_actions ADD COLUMN deviation_id TEXT REFERENCES opc_objective_deviations(id)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_corrective_actions_deviation ON opc_corrective_actions(deviation_id,status)")
-            c.execute("PRAGMA user_version = 8")
+            c.execute("PRAGMA user_version = 9")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
@@ -577,6 +577,97 @@ class OPCFoundation:
             return {"budget": dict(budget), "spent": spent, "reserved_remaining": reserved,
                     "available": available, "currency": budget["currency"],
                     "utilization_ratio": spent / budget["allocated_amount"]}
+
+    def evaluate_governed_operation(
+        self, agent_id: str, decision_type: str, permission: str, resource: str, *,
+        amount: float, currency: str, budget_id: str,
+        operation_id: str | None = None, payload_digest: str | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate OPC governance gates without executing or reserving anything.
+
+        A single human owner retains legal authority. Agents operate only within
+        explicit mandates, delegations, budgets and technical permission grants.
+        """
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount <= 0:
+            raise ValidationError("amount must be a finite positive number")
+        currency = _required(currency, "currency").upper()
+        budget_id = _required(budget_id, "budget_id")
+        delegation = self.evaluate_delegated_decision(
+            agent_id, decision_type, resource, amount=amount, currency=currency,
+        )
+        permission_result = self.authorize(
+            agent_id, permission, resource,
+            operation_id=operation_id, payload_digest=payload_digest,
+        )
+        with self._read() as c:
+            budget = c.execute("SELECT * FROM opc_budgets WHERE id=?", (budget_id,)).fetchone()
+            if not budget:
+                raise NotFoundError("budget not found")
+            agent = c.execute("SELECT company_id FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if not agent or agent["company_id"] != budget["company_id"]:
+                budget_result = {"decision": "DENY", "reason": "budget_company_mismatch"}
+            elif budget["status"] != "ACTIVE":
+                budget_result = {"decision": "DENY", "reason": "budget_not_active"}
+            elif currency != budget["currency"]:
+                budget_result = {"decision": "DENY", "reason": "budget_currency_mismatch"}
+            else:
+                today = datetime.now(timezone.utc).date().isoformat()
+                start = budget["period_start"][:10]
+                end = budget["period_end"][:10]
+                if not start <= today <= end:
+                    budget_result = {"decision": "DENY", "reason": "budget_outside_valid_period"}
+                else:
+                    assignments = c.execute("""SELECT p.id,p.org_unit_id FROM agent_assignments a
+                        JOIN positions p ON p.id=a.position_id AND p.active=1
+                        WHERE a.agent_id=? AND a.ends_at IS NULL""", (agent_id,)).fetchall()
+                    applicable = budget["scope_type"] == "COMPANY"
+                    if budget["scope_type"] == "AGENT":
+                        applicable = budget["scope_id"] == agent_id
+                    elif budget["scope_type"] == "POSITION":
+                        applicable = any(x["id"] == budget["scope_id"] for x in assignments)
+                    elif budget["scope_type"] == "ORG_UNIT":
+                        applicable = any(x["org_unit_id"] == budget["scope_id"] for x in assignments)
+                    elif budget["scope_type"] == "OBJECTIVE":
+                        objective = c.execute("""SELECT 1 FROM corporate_objectives
+                            WHERE id=? AND responsible_id=?""",
+                            (budget["scope_id"], agent_id)).fetchone()
+                        applicable = bool(objective)
+                    if not applicable:
+                        budget_result = {"decision": "DENY", "reason": "budget_scope_mismatch"}
+                    else:
+                        spent = c.execute("SELECT COALESCE(SUM(amount),0) FROM opc_budget_expenses WHERE budget_id=?",
+                                          (budget_id,)).fetchone()[0]
+                        reserved = c.execute("""SELECT COALESCE(SUM(r.amount),0) -
+                            COALESCE((SELECT SUM(e.amount) FROM opc_budget_expenses e
+                              JOIN opc_budget_reservations r2 ON r2.id=e.reservation_id
+                              WHERE r2.budget_id=? AND r2.status IN ('OPEN','PARTIALLY_USED')),0)
+                            FROM opc_budget_reservations r
+                            WHERE r.budget_id=? AND r.status IN ('OPEN','PARTIALLY_USED')""",
+                            (budget_id,budget_id)).fetchone()[0]
+                        available = budget["allocated_amount"] - spent - reserved
+                        if amount > available + 1e-9:
+                            budget_result = {"decision": "DENY", "reason": "insufficient_budget",
+                                             "available": available}
+                        else:
+                            budget_result = {"decision": "ALLOW", "reason": "budget_capacity_available",
+                                             "available": available}
+        gates = {
+            "delegation": delegation["decision"],
+            "permission": permission_result["decision"],
+            "budget": budget_result["decision"],
+        }
+        overall = "ALLOW" if all(value == "ALLOW" for value in gates.values()) else "DENY"
+        return {
+            "decision": overall,
+            "reason": "all_governance_gates_satisfied" if overall == "ALLOW" else "one_or_more_governance_gates_denied",
+            "gates": gates,
+            "delegation": delegation,
+            "permission": permission_result,
+            "budget": budget_result,
+            "execution_performed": False,
+            "reservation_created": False,
+            "owner_authority_retained": True,
+        }
 
     OWNER_RESERVED_DECISIONS = {
         "COMPANY_OWNERSHIP", "LEGAL_COMMITMENT", "CONTRACT_SIGNING",
