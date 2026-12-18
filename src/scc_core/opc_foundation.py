@@ -172,6 +172,22 @@ class OPCFoundation:
             );
             CREATE INDEX IF NOT EXISTS idx_metric_observation_lookup
               ON agent_metric_observations(agent_id, contract_id, metric_id, period, status);
+            CREATE TABLE IF NOT EXISTS agent_performance_reviews (
+              id TEXT PRIMARY KEY,
+              agent_id TEXT NOT NULL REFERENCES agents(id),
+              contract_id TEXT NOT NULL REFERENCES agent_contracts(id),
+              period TEXT NOT NULL,
+              reviewer_id TEXT NOT NULL,
+              findings TEXT NOT NULL,
+              strengths_json TEXT NOT NULL,
+              gaps_json TEXT NOT NULL,
+              recommendations_json TEXT NOT NULL,
+              evidence_snapshot_json TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              UNIQUE(agent_id, contract_id, period)
+            );
+            CREATE INDEX IF NOT EXISTS idx_performance_reviews_agent_period
+              ON agent_performance_reviews(agent_id, period, created_at);
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
@@ -770,6 +786,105 @@ class OPCFoundation:
                 "period": period, "metrics": summaries,
                 "verified_observation_count": sum(x["verified_count"] for x in summaries),
             }
+
+    def create_performance_review(
+        self, agent_id: str, contract_id: str, period: str, *,
+        reviewer_id: str, findings: str,
+        strengths: list[str] | None = None,
+        gaps: list[str] | None = None,
+        recommendations: list[str] | None = None,
+    ) -> str:
+        """Create a human-authored review with a frozen verified-evidence snapshot.
+
+        Reviewer authentication and review authority must be enforced by the API.
+        No automatic score is generated because metric semantics vary by contract.
+        """
+        period = _required(period, "period")
+        reviewer_id = _required(reviewer_id, "reviewer_id")
+        findings = _required(findings, "findings")
+        strengths = strengths or []
+        gaps = gaps or []
+        recommendations = recommendations or []
+        for field, values in (
+            ("strengths", strengths), ("gaps", gaps),
+            ("recommendations", recommendations),
+        ):
+            if not isinstance(values, list) or any(
+                not isinstance(item, str) or not item.strip() for item in values
+            ):
+                raise ValidationError(f"{field} must contain non-empty strings")
+        with self._tx() as c:
+            contract = c.execute("""SELECT agent_id,metrics_json FROM agent_contracts
+                WHERE id=? AND agent_id=?""", (contract_id, agent_id)).fetchone()
+            if not contract:
+                raise NotFoundError("agent contract not found")
+            if reviewer_id == agent_id:
+                raise ValidationError("an agent cannot review its own performance")
+            agent = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if not agent:
+                raise NotFoundError("agent not found")
+            metrics = json.loads(contract["metrics_json"])
+            observation_rows = c.execute("""SELECT metric_id,value_json,evidence_ref,
+                period,verified_at,verified_by FROM agent_metric_observations
+                WHERE agent_id=? AND contract_id=? AND period=? AND status='VERIFIED'
+                ORDER BY metric_id""", (agent_id, contract_id, period)).fetchall()
+            verified = [dict(row) for row in observation_rows]
+            for item in verified:
+                item["value"] = json.loads(item.pop("value_json"))
+            metric_index = {
+                item["id"]: item for item in metrics
+                if isinstance(item, dict) and item.get("id")
+            }
+            snapshot = {
+                "period": period,
+                "metrics": [
+                    {"definition": metric_index[item["metric_id"]], **item}
+                    for item in verified if item["metric_id"] in metric_index
+                ],
+                "verified_observation_count": len(verified),
+            }
+            review_id = _id()
+            try:
+                c.execute("""INSERT INTO agent_performance_reviews
+                    (id,agent_id,contract_id,period,reviewer_id,findings,
+                     strengths_json,gaps_json,recommendations_json,
+                     evidence_snapshot_json,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (review_id, agent_id, contract_id, period, reviewer_id,
+                     findings,
+                     json.dumps(strengths, ensure_ascii=False),
+                     json.dumps(gaps, ensure_ascii=False),
+                     json.dumps(recommendations, ensure_ascii=False),
+                     json.dumps(snapshot, ensure_ascii=False, sort_keys=True), _now()))
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError("a performance review already exists for this agent, contract and period") from exc
+            self._audit(c, reviewer_id, "agent_performance.review_created",
+                        "agent_performance_review", review_id, "ALLOW",
+                        {"agent_id": agent_id, "contract_id": contract_id,
+                         "period": period, "verified_observation_count": len(verified)})
+            return review_id
+
+    def get_performance_reviews(
+        self, agent_id: str, *, contract_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as c:
+            query = "SELECT * FROM agent_performance_reviews WHERE agent_id=?"
+            params: list[Any] = [agent_id]
+            if contract_id is not None:
+                query += " AND contract_id=?"
+                params.append(contract_id)
+            query += " ORDER BY period DESC,created_at DESC"
+            rows = c.execute(query, params).fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                for field in (
+                    "strengths_json", "gaps_json", "recommendations_json",
+                    "evidence_snapshot_json",
+                ):
+                    item[field.removesuffix("_json")] = json.loads(item.pop(field))
+                result.append(item)
+            return result
 
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
