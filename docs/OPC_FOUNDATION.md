@@ -12,6 +12,8 @@ position assignments, grants, approvals and audit records.
 - One OPC company per SCC database.
 - One registered human owner per company.
 - Agent identity is independent of provider and model reference.
+- Every agent mandate is versioned and bound to an active organizational position.
+- A contract records purpose, responsibilities, objectives, constraints and measurable indicators.
 - A position is an organizational responsibility, not a permission set.
 - An agent receives permissions only through explicit grants bound to an
   active agent-position assignment.
@@ -37,6 +39,8 @@ position assignments, grants, approvals and audit records.
 - `authorize(agent_id, permission, resource, operation_id=None, payload_digest=None)`
 - `request_approval(agent_id, permission, resource, operation_id, payload_digest, expires_at=None)`
 - `consume_approval(approval_id, operation_id, payload_digest)`
+- `create_agent_contract(agent_id, position_id, purpose, responsibilities, objectives, constraints, metrics)`
+- `get_active_agent_contract(agent_id, position_id)`
 - `decide_approval(approval_id, approved, decided_by, note="")`
 - `revoke_permission(grant_id)`
 - `set_agent_status(agent_id, status)`
