@@ -969,7 +969,7 @@ class OPCFoundation:
             c.execute("""INSERT INTO corporate_objectives
                 (id,company_id,parent_id,level,scope_type,scope_id,title,description,
                  target_period,status,responsible_id,created_by,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,'DRAFT',?,?,?,?,?)""",
+                VALUES(?,?,?,?,?,?,?,?,?,'DRAFT',?,?,?,?)""",
                 (key, company["id"], parent_id, level, scope_type, scope_id, title,
                  description, target_period, responsible_id, created_by, now, now))
             self._audit(c, created_by, "objective.created", "objective", key, "ALLOW",
