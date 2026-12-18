@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from scc_core.opc_foundation import (
@@ -149,7 +150,7 @@ class OPCFoundationTests(unittest.TestCase):
             responsibilities=["Preparar reportes"], objectives=[], constraints=[],
             metrics=[],
         )
-        with self.db._connect() as conn:
+        with closing(self.db._connect()) as conn:
             assignment = conn.execute(
                 "SELECT id FROM agent_assignments WHERE agent_id=? AND position_id=? AND ends_at IS NULL",
                 (self.agent, self.position),
