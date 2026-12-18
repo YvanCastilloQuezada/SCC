@@ -1257,7 +1257,8 @@ class OPCFoundation:
         self, title: str, action_type: str, assignee_type: str, *,
         assignee_id: str | None, created_by: str,
         description: str = "", risk_id: str | None = None,
-        objective_id: str | None = None, due_date: str | None = None,
+        objective_id: str | None = None, deviation_id: str | None = None,
+        due_date: str | None = None,
     ) -> str:
         title = _required(title, "title")
         action_type = _required(action_type, "action_type").upper()
