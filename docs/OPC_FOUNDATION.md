@@ -31,6 +31,7 @@ position assignments, grants, approvals and audit records.
 
 - `create_company(legal_name, owner_name, country_code="PE", currency="PEN")`
 - `create_org_unit(name, parent_id=None)`
+- `get_organization_structure()`
 - `create_position(code, title, mandate="", org_unit_id=None)`
 - `register_agent(agent_key, display_name, provider=None, model_ref=None)`
 - `assign_agent(agent_id, position_id)`
@@ -60,6 +61,10 @@ No third-party runtime dependency is required by this foundation module.
 
 This is a first backend foundation, not a complete ERP, accounting system,
 legal compliance engine, agent executor, or production identity provider.
+The organization query returns a hierarchical tree of organizational units,
+positions and active agent occupants. Duplicate unit names under the same
+parent are rejected.
+
 The initial SQLite audit table is append-only by application convention,
 not cryptographically tamper-evident against a database administrator.
 Approval is a governance gate. The dispatch service must verify the decision
