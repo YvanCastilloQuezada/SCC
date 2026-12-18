@@ -142,6 +142,19 @@ class OPCFoundation:
               operation_id TEXT, payload_digest TEXT, policy_version INTEGER NOT NULL DEFAULT 1,
               expires_at TEXT, consumed_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS agent_contracts (
+              id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
+              position_id TEXT NOT NULL REFERENCES positions(id),
+              version INTEGER NOT NULL, purpose TEXT NOT NULL,
+              responsibilities_json TEXT NOT NULL, objectives_json TEXT NOT NULL,
+              constraints_json TEXT NOT NULL, metrics_json TEXT NOT NULL,
+              starts_at TEXT NOT NULL, ends_at TEXT, status TEXT NOT NULL
+                CHECK(status IN ('ACTIVE','SUPERSEDED','REVOKED')),
+              created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+              UNIQUE(agent_id, position_id, version)
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_contract_active
+              ON agent_contracts(agent_id, position_id, status, ends_at);
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
@@ -460,6 +473,73 @@ class OPCFoundation:
             self._audit(c, "SYSTEM", "approval.consumed", "approval", approval_id,
                         "ALLOW", {"operation_id": operation_id,
                                   "payload_digest": payload_digest})
+
+    def create_agent_contract(
+        self, agent_id: str, position_id: str, *, purpose: str,
+        responsibilities: list[str], objectives: list[dict[str, Any]],
+        constraints: list[str], metrics: list[dict[str, Any]],
+        created_by: str = "OWNER",
+    ) -> str:
+        """Create a versioned mandate for an agent in an active position."""
+        purpose = _required(purpose, "purpose")
+        created_by = _required(created_by, "created_by")
+        for field, value in (("responsibilities", responsibilities),
+                             ("objectives", objectives),
+                             ("constraints", constraints), ("metrics", metrics)):
+            if not isinstance(value, list):
+                raise ValidationError(f"{field} must be a list")
+        if not responsibilities:
+            raise ValidationError("at least one responsibility is required")
+        if any(not isinstance(item, str) or not item.strip() for item in responsibilities):
+            raise ValidationError("responsibilities must contain non-empty strings")
+        for field, values in (("objectives", objectives), ("metrics", metrics)):
+            if any(not isinstance(item, dict) for item in values):
+                raise ValidationError(f"{field} entries must be objects")
+        if any(not isinstance(item, str) or not item.strip() for item in constraints):
+            raise ValidationError("constraints must contain non-empty strings")
+        with self._tx() as c:
+            assignment = c.execute("""SELECT 1 FROM agent_assignments a
+                JOIN agents g ON g.id=a.agent_id AND g.status='ACTIVE'
+                JOIN positions p ON p.id=a.position_id AND p.active=1
+                WHERE a.agent_id=? AND a.position_id=? AND a.ends_at IS NULL""",
+                (agent_id, position_id)).fetchone()
+            if not assignment:
+                raise ValidationError("contract requires an active agent-position assignment")
+            version_row = c.execute("""SELECT COALESCE(MAX(version),0) AS version
+                FROM agent_contracts WHERE agent_id=? AND position_id=?""",
+                (agent_id, position_id)).fetchone()
+            version = int(version_row["version"]) + 1
+            c.execute("""UPDATE agent_contracts SET status='SUPERSEDED',ends_at=?
+                WHERE agent_id=? AND position_id=? AND status='ACTIVE'""",
+                (_now(), agent_id, position_id))
+            contract_id = _id()
+            c.execute("""INSERT INTO agent_contracts
+                (id,agent_id,position_id,version,purpose,responsibilities_json,
+                 objectives_json,constraints_json,metrics_json,starts_at,ends_at,
+                 status,created_by,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'ACTIVE',?,?)""",
+                (contract_id, agent_id, position_id, version, purpose,
+                 json.dumps(responsibilities, ensure_ascii=False, sort_keys=True),
+                 json.dumps(objectives, ensure_ascii=False, sort_keys=True),
+                 json.dumps(constraints, ensure_ascii=False, sort_keys=True),
+                 json.dumps(metrics, ensure_ascii=False, sort_keys=True),
+                 _now(), created_by, _now()))
+            self._audit(c, created_by, "agent_contract.created", "agent_contract",
+                        contract_id, "ALLOW", {"agent_id": agent_id,
+                        "position_id": position_id, "version": version})
+            return contract_id
+
+    def get_active_agent_contract(self, agent_id: str, position_id: str) -> dict[str, Any]:
+        with self._connect() as c:
+            row = c.execute("""SELECT * FROM agent_contracts
+                WHERE agent_id=? AND position_id=? AND status='ACTIVE'
+                ORDER BY version DESC LIMIT 1""", (agent_id, position_id)).fetchone()
+            if not row:
+                raise NotFoundError("active agent contract not found")
+            result = dict(row)
+            for field in ("responsibilities", "objectives", "constraints", "metrics"):
+                result[field] = json.loads(result.pop(f"{field}_json"))
+            return result
 
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
