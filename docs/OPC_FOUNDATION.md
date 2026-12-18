@@ -250,6 +250,40 @@ anything; any resulting operation must pass normal permission checks and
 consume its operation-bound approval at CAYU dispatch time.
 
 
+## Budget allocation and resource control
+
+The budget ledger separates allocation, reservation and evidenced expenditure.
+A new budget is created in `DRAFT` and cannot be used until the registered
+owner activates it. Budgets are scoped to the company, an organizational unit,
+a position, an agent or a corporate objective, and use the company's base
+currency. Periods are stored as ISO dates or timestamps.
+
+- `create_budget(...)` creates a draft allocation; it does not authorize spend.
+- `activate_budget(...)` and `close_budget(...)` require the registered
+  owner identifier at the persistence layer. The API must authenticate that
+  identity; a caller-supplied string is not authentication.
+- `reserve_budget(...)` reserves available capacity for a reference. It does
+  not place an order, make a purchase or release payment.
+- `record_budget_expense(...)` records evidenced expenditure against a
+  reservation and cannot exceed its remaining balance.
+- `release_budget_reservation(...)` releases only the unused balance.
+- `get_budget_summary(...)` reports allocation, evidenced expenses,
+  remaining reservations and available capacity.
+
+The available balance is allocation minus recorded expenses minus unconsumed
+reservation balances. Expenses require a non-empty evidence reference; that
+reference is a pointer, not proof that the document is authentic or accessible.
+Duplicate reservation and expense references are rejected within a budget.
+The ledger records financial governance facts; it does not connect to banks,
+accounting systems, procurement systems or payment rails.
+
+**Control boundary:** budget availability is not a decision delegation, an
+execution permission, an approval to contract, or payment authorization.
+The API and CAYU dispatch must independently enforce identity, delegation,
+permission and any operation-bound approval before execution. This initial
+ledger does not implement tax, accrual accounting, exchange-rate conversion,
+multi-currency consolidation, carry-forward, or automatic budget transfers.
+
 ## Delegated decision authority and limits
 
 Delegations define bounded decision authority; they do not grant tool or
