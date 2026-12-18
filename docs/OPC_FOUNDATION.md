@@ -15,6 +15,7 @@ position assignments, grants, approvals and audit records.
 - Every agent mandate is versioned and bound to an active organizational position.
 - A contract records purpose, responsibilities, objectives, constraints and measurable indicators.
 - A position is an organizational responsibility, not a permission set.
+- Closing an assignment revokes its active mandate and prevents its position-bound grants from authorizing further actions.
 - An agent receives permissions only through explicit grants bound to an
   active agent-position assignment.
 - Authorization is default-deny and resource-scoped.
@@ -35,6 +36,7 @@ position assignments, grants, approvals and audit records.
 - `create_position(code, title, mandate="", org_unit_id=None)`
 - `register_agent(agent_key, display_name, provider=None, model_ref=None)`
 - `assign_agent(agent_id, position_id)`
+- `end_agent_assignment(assignment_id, ended_by, reason)`
 - `grant_permission(agent_id, position_id, permission, resource_scope="*")`
 - `add_approval_policy(permission, resource_scope="*")`
 - `authorize(agent_id, permission, resource, operation_id=None, payload_digest=None)`
