@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -439,6 +439,21 @@ class OPCFoundation:
                 raise ValidationError("approval does not match this operation and payload")
             if row["expires_at"] and row["expires_at"] <= _now():
                 raise ValidationError("approval has expired")
+            # Revalidate authority at consumption time: an approval cannot
+            # outlive a revoked grant, ended assignment, or suspended agent.
+            authority = c.execute("""SELECT 1
+                FROM approvals a
+                JOIN agents g ON g.id=a.agent_id AND g.status='ACTIVE'
+                JOIN agent_assignments x ON x.agent_id=g.id AND x.ends_at IS NULL
+                JOIN positions p ON p.id=x.position_id AND p.active=1
+                JOIN permission_grants pg ON pg.agent_id=g.id
+                  AND pg.position_id=p.id AND pg.permission=a.permission
+                  AND pg.revoked_at IS NULL
+                  AND (pg.resource_scope='*' OR pg.resource_scope=a.resource)
+                  AND (pg.valid_until IS NULL OR pg.valid_until>?)
+                WHERE a.id=? LIMIT 1""", (_now(), approval_id)).fetchone()
+            if not authority:
+                raise ValidationError("agent authority is no longer active; approval cannot be consumed")
             consumed_at = _now()
             c.execute("UPDATE approvals SET consumed_at=? WHERE id=? AND consumed_at IS NULL",
                       (consumed_at, approval_id))
