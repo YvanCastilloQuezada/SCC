@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -326,6 +326,45 @@ class OPCFoundation:
             );
             CREATE INDEX IF NOT EXISTS idx_budget_expenses_reservation
               ON opc_budget_expenses(reservation_id);
+
+            CREATE TABLE IF NOT EXISTS opc_work_orders (
+              id TEXT PRIMARY KEY,
+              company_id TEXT NOT NULL REFERENCES opc_company(id),
+              objective_id TEXT NOT NULL REFERENCES corporate_objectives(id),
+              agent_id TEXT NOT NULL REFERENCES agents(id),
+              position_id TEXT NOT NULL REFERENCES positions(id),
+              contract_id TEXT NOT NULL REFERENCES agent_contracts(id),
+              budget_id TEXT NOT NULL REFERENCES opc_budgets(id),
+              title TEXT NOT NULL,
+              scope_json TEXT NOT NULL,
+              acceptance_criteria_json TEXT NOT NULL,
+              decision_type TEXT NOT NULL,
+              permission TEXT NOT NULL,
+              resource TEXT NOT NULL,
+              amount REAL NOT NULL CHECK(amount>0),
+              currency TEXT NOT NULL,
+              operation_id TEXT NOT NULL UNIQUE,
+              payload_digest TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN
+                ('PROPOSED','AUTHORIZED','DISPATCHED','AWAITING_VERIFICATION',
+                 'VERIFIED','REJECTED','ESCALATED','CANCELLED')),
+              created_by TEXT NOT NULL,
+              authorized_at TEXT,
+              dispatched_at TEXT,
+              submitted_at TEXT,
+              verified_at TEXT,
+              verifier_id TEXT,
+              evidence_ref TEXT,
+              verification_note TEXT,
+              rejection_reason TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_opc_work_orders_agent_status
+              ON opc_work_orders(agent_id,status,created_at);
+            CREATE INDEX IF NOT EXISTS idx_opc_work_orders_objective
+              ON opc_work_orders(objective_id,status);
+
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
@@ -668,6 +707,209 @@ class OPCFoundation:
             "reservation_created": False,
             "owner_authority_retained": True,
         }
+
+
+    def create_work_order(
+        self, objective_id: str, agent_id: str, position_id: str, contract_id: str,
+        budget_id: str, title: str, scope: dict[str, Any],
+        acceptance_criteria: list[str], decision_type: str, permission: str,
+        resource: str, amount: float, currency: str, operation_id: str,
+        payload_digest: str, *, created_by: str,
+    ) -> str:
+        """Register governed work; this does not authorize or execute it."""
+        title = _required(title, "title")
+        created_by = _required(created_by, "created_by")
+        decision_type = _required(decision_type, "decision_type").upper()
+        permission = _required(permission, "permission")
+        resource = _required(resource, "resource")
+        operation_id = _required(operation_id, "operation_id")
+        payload_digest = _required(payload_digest, "payload_digest")
+        currency = _required(currency, "currency").upper()
+        if not isinstance(scope, dict) or not scope:
+            raise ValidationError("scope must be a non-empty object")
+        if not isinstance(acceptance_criteria, list) or not acceptance_criteria:
+            raise ValidationError("acceptance_criteria must be a non-empty list")
+        if any(not isinstance(x, str) or not x.strip() for x in acceptance_criteria):
+            raise ValidationError("acceptance criteria must be non-empty strings")
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount <= 0:
+            raise ValidationError("amount must be a finite positive number")
+        with self._tx() as c:
+            objective = c.execute(
+                "SELECT company_id,status FROM corporate_objectives WHERE id=?",
+                (objective_id,),
+            ).fetchone()
+            agent = c.execute(
+                "SELECT company_id,status FROM agents WHERE id=?", (agent_id,)
+            ).fetchone()
+            assignment = c.execute("""SELECT 1 FROM agent_assignments
+                WHERE agent_id=? AND position_id=? AND ends_at IS NULL""",
+                (agent_id, position_id)).fetchone()
+            contract = c.execute("""SELECT 1 FROM agent_contracts
+                WHERE id=? AND agent_id=? AND position_id=? AND status='ACTIVE'
+                AND (ends_at IS NULL OR ends_at>?)""",
+                (contract_id, agent_id, position_id, _now())).fetchone()
+            budget = c.execute(
+                "SELECT company_id,currency FROM opc_budgets WHERE id=?", (budget_id,)
+            ).fetchone()
+            if not objective or objective["status"] != "ACTIVE":
+                raise ValidationError("work order requires an active objective")
+            if not agent or agent["status"] != "ACTIVE" or not assignment or not contract:
+                raise ValidationError("work order requires an active agent, assignment and mandate")
+            if not budget or budget["company_id"] != objective["company_id"]:
+                raise ValidationError("budget and objective must belong to the same company")
+            if agent["company_id"] != objective["company_id"] or currency != budget["currency"]:
+                raise ValidationError("agent, objective and budget company/currency must match")
+            key, now = _id(), _now()
+            c.execute("""INSERT INTO opc_work_orders
+                (id,company_id,objective_id,agent_id,position_id,contract_id,budget_id,
+                 title,scope_json,acceptance_criteria_json,decision_type,permission,
+                 resource,amount,currency,operation_id,payload_digest,status,created_by,
+                 created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'PROPOSED',?,?,?)""",
+                (key, objective["company_id"], objective_id, agent_id, position_id,
+                 contract_id, budget_id, title,
+                 json.dumps(scope, ensure_ascii=False, sort_keys=True),
+                 json.dumps(acceptance_criteria, ensure_ascii=False),
+                 decision_type, permission, resource, amount, currency,
+                 operation_id, payload_digest, created_by, now, now))
+            self._audit(c, created_by, "work_order.created", "work_order", key,
+                        "ALLOW", {"objective_id": objective_id, "agent_id": agent_id,
+                                  "operation_id": operation_id})
+            return key
+
+    def authorize_work_order(self, work_order_id: str, *, authorized_by: str) -> dict[str, Any]:
+        """Evaluate current gates and mark a work order pre-authorized, not dispatched."""
+        authorized_by = _required(authorized_by, "authorized_by")
+        with self._read() as c:
+            row = c.execute("SELECT * FROM opc_work_orders WHERE id=?", (work_order_id,)).fetchone()
+            if not row:
+                raise NotFoundError("work order not found")
+            if row["status"] != "PROPOSED":
+                raise ConflictError("only proposed work orders can be authorized")
+            data = dict(row)
+        result = self.evaluate_governed_operation(
+            data["agent_id"], data["decision_type"], data["permission"], data["resource"],
+            amount=data["amount"], currency=data["currency"], budget_id=data["budget_id"],
+            operation_id=data["operation_id"], payload_digest=data["payload_digest"],
+        )
+        if result["decision"] != "ALLOW":
+            return {"work_order_id": work_order_id, "status": "PROPOSED",
+                    "authorized": False, "governance": result}
+        with self._tx() as c:
+            current = c.execute("SELECT status FROM opc_work_orders WHERE id=?",
+                                (work_order_id,)).fetchone()
+            if not current or current["status"] != "PROPOSED":
+                raise ConflictError("work order changed during authorization")
+            now = _now()
+            c.execute("""UPDATE opc_work_orders SET status='AUTHORIZED',
+                authorized_at=?,updated_at=? WHERE id=?""", (now, now, work_order_id))
+            self._audit(c, authorized_by, "work_order.authorized", "work_order",
+                        work_order_id, "ALLOW",
+                        {"note": "pre-authorization only; re-evaluation required at dispatch"})
+        return {"work_order_id": work_order_id, "status": "AUTHORIZED",
+                "authorized": True, "dispatch_recheck_required": True,
+                "governance": result}
+
+    def record_work_order_dispatch(self, work_order_id: str, *, cayu_operation_id: str) -> None:
+        """Record a CAYU dispatch receipt; caller authentication is an API responsibility."""
+        cayu_operation_id = _required(cayu_operation_id, "cayu_operation_id")
+        with self._tx() as c:
+            row = c.execute("SELECT status,operation_id FROM opc_work_orders WHERE id=?",
+                            (work_order_id,)).fetchone()
+            if not row:
+                raise NotFoundError("work order not found")
+            if row["status"] != "AUTHORIZED" or row["operation_id"] != cayu_operation_id:
+                raise ConflictError("dispatch requires matching authorized operation")
+            now = _now()
+            c.execute("""UPDATE opc_work_orders SET status='DISPATCHED',
+                dispatched_at=?,updated_at=? WHERE id=?""", (now, now, work_order_id))
+            self._audit(c, "CAYU", "work_order.dispatched", "work_order",
+                        work_order_id, "ALLOW", {"operation_id": cayu_operation_id})
+
+    def submit_work_order_result(
+        self, work_order_id: str, *, agent_id: str, evidence_ref: str,
+    ) -> None:
+        """Submit output for independent verification; agent claims are not acceptance."""
+        evidence_ref = _required(evidence_ref, "evidence_ref")
+        with self._tx() as c:
+            row = c.execute("SELECT agent_id,status FROM opc_work_orders WHERE id=?",
+                            (work_order_id,)).fetchone()
+            if not row:
+                raise NotFoundError("work order not found")
+            if row["agent_id"] != agent_id or row["status"] != "DISPATCHED":
+                raise ConflictError("only the assigned agent may submit a dispatched work order")
+            now = _now()
+            c.execute("""UPDATE opc_work_orders SET status='AWAITING_VERIFICATION',
+                evidence_ref=?,submitted_at=?,updated_at=? WHERE id=?""",
+                (evidence_ref, now, now, work_order_id))
+            self._audit(c, agent_id, "work_order.result_submitted", "work_order",
+                        work_order_id, "ALLOW", {"evidence_ref": evidence_ref})
+
+    def verify_work_order(
+        self, work_order_id: str, *, verifier_id: str, accepted: bool,
+        note: str,
+    ) -> None:
+        """Accept or reject submitted work; the verifier must not be its executor."""
+        verifier_id = _required(verifier_id, "verifier_id")
+        note = _required(note, "note")
+        if not isinstance(accepted, bool):
+            raise ValidationError("accepted must be boolean")
+        with self._tx() as c:
+            row = c.execute("SELECT agent_id,status FROM opc_work_orders WHERE id=?",
+                            (work_order_id,)).fetchone()
+            if not row:
+                raise NotFoundError("work order not found")
+            if row["status"] != "AWAITING_VERIFICATION":
+                raise ConflictError("work order is not awaiting verification")
+            if verifier_id == row["agent_id"]:
+                raise ValidationError("executor cannot verify its own work")
+            now = _now()
+            status = "VERIFIED" if accepted else "REJECTED"
+            c.execute("""UPDATE opc_work_orders SET status=?,verifier_id=?,
+                verified_at=?,verification_note=?,rejection_reason=?,updated_at=? WHERE id=?""",
+                (status, verifier_id, now, note, None if accepted else note, now, work_order_id))
+            self._audit(c, verifier_id, "work_order.verified" if accepted else
+                        "work_order.rejected", "work_order", work_order_id,
+                        "ALLOW" if accepted else "DENY", {"note": note})
+
+    def escalate_work_order(self, work_order_id: str, *, requested_by: str, reason: str) -> None:
+        requested_by, reason = _required(requested_by, "requested_by"), _required(reason, "reason")
+        with self._tx() as c:
+            row = c.execute("SELECT status FROM opc_work_orders WHERE id=?",
+                            (work_order_id,)).fetchone()
+            if not row:
+                raise NotFoundError("work order not found")
+            if row["status"] in {"VERIFIED", "REJECTED", "CANCELLED", "ESCALATED"}:
+                raise ConflictError("work order cannot be escalated from its current state")
+            now = _now()
+            c.execute("UPDATE opc_work_orders SET status='ESCALATED',verification_note=?,updated_at=? WHERE id=?",
+                      (reason, now, work_order_id))
+            self._audit(c, requested_by, "work_order.escalated", "work_order",
+                        work_order_id, "REQUIRES_APPROVAL", {"reason": reason})
+
+    def list_work_orders(
+        self, *, status: str | None = None, objective_id: str | None = None,
+        agent_id: str | None = None, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValidationError("limit must be between 1 and 1000")
+        clauses, params = [], []
+        if status:
+            clauses.append("status=?")
+            params.append(_required(status, "status").upper())
+        if objective_id:
+            clauses.append("objective_id=?")
+            params.append(objective_id)
+        if agent_id:
+            clauses.append("agent_id=?")
+            params.append(agent_id)
+        sql = "SELECT * FROM opc_work_orders"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        with self._read() as c:
+            return [dict(row) for row in c.execute(sql, params).fetchall()]
 
     OWNER_RESERVED_DECISIONS = {
         "COMPANY_OWNERSHIP", "LEGAL_COMMITMENT", "CONTRACT_SIGNING",
