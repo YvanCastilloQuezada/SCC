@@ -87,3 +87,24 @@ until those integrations have their own tested enforcement and owner authenticat
 4. Add agent performance contracts and independent audit workflows.
 5. Add delegation expiry, budgets and spending controls.
 6. Expose API and Cockpit views only after backend contracts are integrated.
+
+
+## Agent performance evidence
+
+The performance layer records observations against metric identifiers declared
+in the agent's active, versioned contract. Each agent/contract/metric/period has
+one observation; a correction requires a separately designed, auditable
+amendment workflow rather than overwriting the original claim.
+
+- \`record_metric_observation(...)\` creates a PENDING claim.
+- \`verify_metric_observation(...)\` requires an independent verifier identity
+  and a non-empty evidence reference before an observation becomes VERIFIED.
+- \`reject_metric_observation(...)\` records a rejection reason.
+- \`get_agent_performance_summary(...)\` counts only VERIFIED observations as
+  achieved evidence. Pending and rejected claims remain visible separately.
+
+Evidence references are identifiers, not proof that a file is authentic or
+accessible. The API must authenticate verifiers and validate evidence
+provenance. The module does not infer performance scores or target attainment;
+metric semantics, units, directionality and acceptance thresholds must be
+defined explicitly before automated scoring is introduced.
