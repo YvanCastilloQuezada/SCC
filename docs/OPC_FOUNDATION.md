@@ -189,3 +189,37 @@ execution. No risk or corrective-action record grants execution permissions.
 index, not a probability, monetary loss estimate or calibrated risk model.
 The organization must define rating criteria and acceptance thresholds before
 using it for automated decisions.
+
+
+## Objective deviation and supervision records
+
+The supervision layer records a deviation against a specific corporate objective
+and period. A deviation may optionally reference a risk already registered in
+the same company. Severity is categorical (LOW, MODERATE, HIGH, CRITICAL);
+it is not a probability or a synthetic performance score.
+
+Expected and actual values are optional JSON evidence fields and must be
+provided together. The module stores them without calculating a generic
+variance percentage because metrics may use incompatible units or directions.
+A deviation records its type, description, cause, accountable owner reference,
+due date and evidence pointer.
+
+Lifecycle:
+
+`OPEN -> UNDER_REVIEW -> ACTION_PROPOSED -> ADDRESSED -> CLOSED`
+
+The review path may move between UNDER_REVIEW and ACTION_PROPOSED; OPEN may
+also be WAIVED. Addressing, waiving or closing requires a resolution evidence
+reference. Reopening a resolved/waived record returns it to UNDER_REVIEW.
+
+- `record_objective_deviation(...)` records the variance.
+- `transition_objective_deviation(...)` enforces the lifecycle.
+- `list_objective_deviations(...)` filters by objective, risk, status, severity
+  or period.
+- `create_corrective_action(..., deviation_id=...)` can create a proposal
+  directly from a deviation; the objective is inherited from that deviation.
+
+A deviation or corrective-action proposal does not grant permissions or
+trigger execution. SCC must authenticate and authorize each transition.
+CAYU remains responsible for executing only separately authorized and
+approved operations. Evidence references are pointers, not proof of provenance.
