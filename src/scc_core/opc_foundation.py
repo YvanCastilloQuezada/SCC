@@ -1697,13 +1697,13 @@ class OPCFoundation:
                 "escalations_by_status": grouped("""SELECT status AS key,COUNT(*) AS total
                     FROM opc_executive_escalations WHERE company_id=? GROUP BY status"""),
                 "critical_open_deviations": [dict(row) for row in c.execute("""
-                    SELECT id,objective_id,risk_id,period,title_placeholder,
-                           severity,description,owner_ref,due_date,status
+                    SELECT id,objective_id,risk_id,period,severity,description,
+                           owner_ref,due_date,status
                     FROM opc_objective_deviations
                     WHERE company_id=? AND severity='CRITICAL'
                     AND status NOT IN ('CLOSED','WAIVED')
                     ORDER BY due_date IS NULL,due_date,created_at
-                """.replace(",title_placeholder",""), (company_id,)).fetchall()],
+                """, (company_id,)).fetchall()],
                 "pending_owner_decisions": [dict(row) for row in c.execute("""
                     SELECT id,title,reason,decision_required,priority,requested_by,due_date,status
                     FROM opc_executive_escalations
