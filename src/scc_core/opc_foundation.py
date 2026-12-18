@@ -1673,6 +1673,46 @@ class OPCFoundation:
                 due_date IS NULL,due_date,created_at"""
             return [dict(row) for row in c.execute(query, params).fetchall()]
 
+
+    def get_executive_supervision_summary(self) -> dict[str, Any]:
+        """Return auditable counts for the executive cockpit; never synthesize a score."""
+        with self._read() as c:
+            company = c.execute("SELECT id FROM opc_company LIMIT 1").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            company_id = company["id"]
+            def grouped(sql: str) -> dict[str, int]:
+                return {row["key"]: row["total"] for row in c.execute(sql, (company_id,)).fetchall()}
+            return {
+                "company_id": company_id,
+                "objectives_by_status": grouped("""SELECT status AS key,COUNT(*) AS total
+                    FROM corporate_objectives WHERE company_id=? GROUP BY status"""),
+                "open_deviations_by_severity": grouped("""SELECT severity AS key,COUNT(*) AS total
+                    FROM opc_objective_deviations WHERE company_id=?
+                    AND status NOT IN ('CLOSED','WAIVED') GROUP BY severity"""),
+                "risks_by_status": grouped("""SELECT status AS key,COUNT(*) AS total
+                    FROM opc_risks WHERE company_id=? GROUP BY status"""),
+                "corrective_actions_by_status": grouped("""SELECT status AS key,COUNT(*) AS total
+                    FROM opc_corrective_actions WHERE company_id=? GROUP BY status"""),
+                "escalations_by_status": grouped("""SELECT status AS key,COUNT(*) AS total
+                    FROM opc_executive_escalations WHERE company_id=? GROUP BY status"""),
+                "critical_open_deviations": [dict(row) for row in c.execute("""
+                    SELECT id,objective_id,risk_id,period,title_placeholder,
+                           severity,description,owner_ref,due_date,status
+                    FROM opc_objective_deviations
+                    WHERE company_id=? AND severity='CRITICAL'
+                    AND status NOT IN ('CLOSED','WAIVED')
+                    ORDER BY due_date IS NULL,due_date,created_at
+                """.replace(",title_placeholder",""), (company_id,)).fetchall()],
+                "pending_owner_decisions": [dict(row) for row in c.execute("""
+                    SELECT id,title,reason,decision_required,priority,requested_by,due_date,status
+                    FROM opc_executive_escalations
+                    WHERE company_id=? AND status IN ('OPEN','ACKNOWLEDGED')
+                    ORDER BY CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'URGENT' THEN 1
+                         WHEN 'HIGH' THEN 2 ELSE 3 END,due_date IS NULL,due_date
+                """, (company_id,)).fetchall()],
+            }
+
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
         with self._tx() as c:
