@@ -389,3 +389,45 @@ executive escalations. It also exposes the critical unresolved deviations and
 the decisions awaiting the owner. The method deliberately does not calculate
 a single organizational health score: the underlying categories have
 different meanings and must not be collapsed into an unsupported KPI.
+
+
+## Governed agent work orders and operating cycle
+
+SCC work orders are governance records and dispatch contracts, not a second
+workflow or execution engine. The intended OPC operating cycle is:
+
+1. The human owner defines strategy, risk appetite, reserved decisions,
+   delegations and approved budgets.
+2. SCC records strategic, tactical and operational objectives.
+3. SCC creates a bounded work order linked to an active objective, agent,
+   organizational position, versioned mandate and budget.
+4. SCC evaluates delegated decision authority, technical permission and
+   available budget. An AUTHORIZED work order is only pre-authorized.
+5. CAYU remains the execution engine. Its trusted integration must re-evaluate
+   all gates immediately before dispatch, reserve capacity atomically and
+   consume any operation-bound approval in the same dispatch boundary.
+6. The assigned agent submits an evidence reference. Submission moves the
+   order to AWAITING_VERIFICATION; it is not acceptance.
+7. A verifier distinct from the executing agent accepts or rejects the result.
+8. SCC records the outcome; blocked, exceptional or reserved matters are
+   escalated to the human owner.
+
+The initial lifecycle is PROPOSED, AUTHORIZED, DISPATCHED,
+AWAITING_VERIFICATION, VERIFIED, REJECTED, ESCALATED or CANCELLED.
+create_work_order() validates the active objective, agent assignment,
+position-bound mandate and same-company budget. authorize_work_order()
+evaluates the existing governance gates but does not reserve money or execute.
+record_work_order_dispatch() records a CAYU dispatch receipt tied to the
+same operation ID. submit_work_order_result() records the assigned
+agent's evidence pointer. verify_work_order() prevents executor
+self-verification. escalate_work_order() routes an unresolved matter for
+owner attention.
+
+**Production boundary:** these persistence methods record actor identifiers;
+they do not authenticate the owner, verifier or CAYU callback. The API must
+authenticate each principal and authorize each transition. The current
+pre-authorization and later dispatch receipt are not atomic. CAYU dispatch
+must independently re-evaluate delegation, permission, budget and approval,
+then atomically reserve budget capacity and consume approval before executing.
+Do not treat an AUTHORIZED state as a durable permission to dispatch later.
+Evidence references are pointers, not proof of authenticity or completeness.
