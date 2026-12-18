@@ -627,5 +627,27 @@ class OPCFoundationTests(unittest.TestCase):
                 escalation, "APPROVE", decided_by=self.owner_id, rationale="Cambiar",
             )
 
+
+    def test_executive_supervision_summary_reports_counts_without_scores(self):
+        objective = self.db.create_objective(
+            "OPERATIONAL", "COMPANY", None, "Objetivo controlado",
+            target_period="2027", responsible_id=self.owner_id,
+        )
+        self.db.record_objective_deviation(
+            objective, "2027", "DELIVERY", "CRITICAL", "Hito crítico incumplido",
+            owner_ref=self.agent, created_by=self.owner_id,
+        )
+        self.db.create_executive_escalation(
+            "Decisión pendiente", "Fuera de atribuciones",
+            "Resolver continuidad", requested_by=self.agent,
+            priority="URGENT", objective_id=objective,
+        )
+        summary = self.db.get_executive_supervision_summary()
+        self.assertEqual(summary["objectives_by_status"]["DRAFT"], 1)
+        self.assertEqual(summary["open_deviations_by_severity"]["CRITICAL"], 1)
+        self.assertEqual(len(summary["critical_open_deviations"]), 1)
+        self.assertEqual(len(summary["pending_owner_decisions"]), 1)
+        self.assertNotIn("score", summary)
+
 if __name__ == "__main__":
     unittest.main()
