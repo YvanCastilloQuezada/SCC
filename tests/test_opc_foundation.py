@@ -292,6 +292,19 @@ class OPCFoundationTests(unittest.TestCase):
         self.assertEqual(snapshot["metrics"][0]["value"], 8)
         self.assertEqual(snapshot["metrics"][0]["evidence_ref"], "scc://evidence/accepted-dec")
 
+    def test_performance_review_rejects_invalid_optional_lists(self):
+        contract = self._performance_contract()
+        with self.assertRaises(ValidationError):
+            self.db.create_performance_review(
+                self.agent, contract, "2026-12", reviewer_id=self.owner_id,
+                findings="Evaluación", strengths="no es una lista",
+            )
+        with self.assertRaises(ValidationError):
+            self.db.create_performance_review(
+                self.agent, contract, "2026-12", reviewer_id=self.owner_id,
+                findings="Evaluación", gaps=[" "],
+            )
+
     def test_agent_cannot_review_itself_and_period_review_is_unique(self):
         contract = self._performance_contract()
         with self.assertRaises(ValidationError):
