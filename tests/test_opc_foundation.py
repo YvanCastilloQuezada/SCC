@@ -87,6 +87,19 @@ class OPCFoundationTests(unittest.TestCase):
             self.db.consume_approval(approval_id, operation_id="op-1",
                                      payload_digest="sha256:modified")
 
+    def test_approval_cannot_be_consumed_after_grant_revocation(self):
+        grant_id = self.db.grant_permission(self.agent, self.position, "finance.commit")
+        self.db.add_approval_policy("finance.commit")
+        approval_id = self.db.request_approval(
+            self.agent, "finance.commit", "purchase:456",
+            operation_id="op-revoked", payload_digest="sha256:purchase",
+        )
+        self.db.decide_approval(approval_id, approved=True, decided_by=self.owner_id)
+        self.db.revoke_permission(grant_id)
+        with self.assertRaises(ValidationError):
+            self.db.consume_approval(approval_id, operation_id="op-revoked",
+                                     payload_digest="sha256:purchase")
+
     def test_agent_cannot_be_assigned_across_company_or_without_position(self):
         other = self.db.register_agent("other", "Otro agente")
         with self.assertRaises(ValidationError):
