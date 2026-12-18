@@ -942,5 +942,89 @@ class OPCFoundationTests(unittest.TestCase):
         self.assertEqual(len(summary["pending_owner_decisions"]), 1)
         self.assertNotIn("score", summary)
 
+
+    def _create_active_work_order_fixture(self):
+        self._configure_governed_purchase()
+        contract = self.db.get_active_agent_contract(self.agent, self.position)
+        objective = self.db.create_objective(
+            "OPERATIONAL", "AGENT", self.agent, "Adquirir equipamiento",
+            target_period="2027", responsible_id=self.agent, created_by=self.owner_id,
+        )
+        self.db.set_objective_status(objective, "ACTIVE", changed_by=self.owner_id,
+                                     reason="Objetivo aprobado")
+        budget = self.db.create_budget(
+            "WORK-ORDER-2027", "Presupuesto de orden", "COMPANY", None,
+            period_start="2020-01-01", period_end="2099-12-31",
+            allocated_amount=500, currency="PEN", created_by=self.owner_id,
+        )
+        self.db.activate_budget(budget, activated_by=self.owner_id)
+        work = self.db.create_work_order(
+            objective, self.agent, self.position, contract["id"], budget,
+            "Compra de equipamiento", {"items": ["equipo"], "supplier_policy": "approved"},
+            ["Factura válida", "Equipo recibido y conforme"], "PURCHASE",
+            "purchase.create", "purchase:office-equipment", 250, "PEN",
+            "work-order-op-001", "sha256:work-order-payload", created_by=self.owner_id,
+        )
+        return work
+
+    def test_work_order_requires_active_governance_records(self):
+        work = self._create_active_work_order_fixture()
+        item = self.db.list_work_orders()[0]
+        self.assertEqual(item["id"], work)
+        self.assertEqual(item["status"], "PROPOSED")
+        self.assertEqual(json.loads(item["acceptance_criteria_json"]),
+                         ["Factura válida", "Equipo recibido y conforme"])
+
+    def test_work_order_authorization_is_pre_dispatch_only(self):
+        work = self._create_active_work_order_fixture()
+        result = self.db.authorize_work_order(work, authorized_by=self.owner_id)
+        self.assertTrue(result["authorized"])
+        self.assertTrue(result["dispatch_recheck_required"])
+        self.assertEqual(self.db.list_work_orders()[0]["status"], "AUTHORIZED")
+
+    def test_work_order_dispatch_requires_matching_operation(self):
+        work = self._create_active_work_order_fixture()
+        self.db.authorize_work_order(work, authorized_by=self.owner_id)
+        with self.assertRaises(ConflictError):
+            self.db.record_work_order_dispatch(work, cayu_operation_id="different-operation")
+        self.db.record_work_order_dispatch(work, cayu_operation_id="work-order-op-001")
+        self.assertEqual(self.db.list_work_orders()[0]["status"], "DISPATCHED")
+
+    def test_executor_cannot_verify_own_work_order(self):
+        work = self._create_active_work_order_fixture()
+        self.db.authorize_work_order(work, authorized_by=self.owner_id)
+        self.db.record_work_order_dispatch(work, cayu_operation_id="work-order-op-001")
+        self.db.submit_work_order_result(
+            work, agent_id=self.agent, evidence_ref="evidence://receipt-001",
+        )
+        with self.assertRaises(ValidationError):
+            self.db.verify_work_order(
+                work, verifier_id=self.agent, accepted=True, note="Autoverificación",
+            )
+
+    def test_work_order_requires_independent_verification(self):
+        work = self._create_active_work_order_fixture()
+        self.db.authorize_work_order(work, authorized_by=self.owner_id)
+        self.db.record_work_order_dispatch(work, cayu_operation_id="work-order-op-001")
+        self.db.submit_work_order_result(
+            work, agent_id=self.agent, evidence_ref="evidence://receipt-001",
+        )
+        self.db.verify_work_order(
+            work, verifier_id=self.owner_id, accepted=True, note="Evidencia revisada",
+        )
+        self.assertEqual(self.db.list_work_orders()[0]["status"], "VERIFIED")
+
+    def test_work_order_cannot_be_authorized_without_budget_capacity(self):
+        work = self._create_active_work_order_fixture()
+        budget = self.db.list_work_orders()[0]["budget_id"]
+        self.db.reserve_budget(
+            budget, "other-commitment", "Compromiso previo", 400,
+            currency="PEN", reserved_by=self.owner_id,
+        )
+        result = self.db.authorize_work_order(work, authorized_by=self.owner_id)
+        self.assertFalse(result["authorized"])
+        self.assertEqual(result["governance"]["gates"]["budget"], "DENY")
+
+
 if __name__ == "__main__":
     unittest.main()
