@@ -223,3 +223,28 @@ A deviation or corrective-action proposal does not grant permissions or
 trigger execution. SCC must authenticate and authorize each transition.
 CAYU remains responsible for executing only separately authorized and
 approved operations. Evidence references are pointers, not proof of provenance.
+
+
+## Executive escalation inbox
+
+The OPC records matters that require a reserved owner decision without
+delegating the legal decision to an agent. An escalation must reference at
+least one existing objective, risk, deviation or corrective action from the
+same company. It records the question to decide, rationale, priority, requester
+and due date.
+
+- `create_executive_escalation(...)` creates an OPEN decision request.
+- `acknowledge_executive_escalation(...)` records receipt.
+- `decide_executive_escalation(...)` records APPROVE, REJECT, DEFER,
+  ACCEPT_RISK or OTHER.
+- `dismiss_executive_escalation(...)` closes a request without an approval.
+- `list_executive_escalations(...)` returns the inbox ordered by priority
+  and due date.
+
+Only the registered owner ID is accepted by the persistence method for a
+decision or dismissal. This is a consistency guard, not authentication:
+the SCC API must derive the actor from a verified owner session and must not
+trust caller-supplied IDs. Agents may raise escalations and acknowledge
+receipt, but they cannot decide them. Recording a decision does not execute
+anything; any resulting operation must pass normal permission checks and
+consume its operation-bound approval at CAYU dispatch time.
