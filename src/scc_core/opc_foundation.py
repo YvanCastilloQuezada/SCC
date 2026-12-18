@@ -344,6 +344,27 @@ class OPCFoundation:
             self._audit(c, "OWNER", "agent.assigned", "assignment", assignment_id, "ALLOW")
             return assignment_id
 
+    def end_agent_assignment(self, assignment_id: str, *, ended_by: str = "OWNER",
+                             reason: str = "") -> None:
+        """Close an assignment; its position-bound grants cease to authorize."""
+        ended_by = _required(ended_by, "ended_by")
+        with self._tx() as c:
+            row = c.execute("""SELECT agent_id,position_id,ends_at
+                FROM agent_assignments WHERE id=?""", (assignment_id,)).fetchone()
+            if not row:
+                raise NotFoundError("agent assignment not found")
+            if row["ends_at"] is not None:
+                raise ConflictError("agent assignment is already closed")
+            ended_at = _now()
+            c.execute("UPDATE agent_assignments SET ends_at=? WHERE id=? AND ends_at IS NULL",
+                      (ended_at, assignment_id))
+            c.execute("""UPDATE agent_contracts SET status='REVOKED',ends_at=?
+                WHERE agent_id=? AND position_id=? AND status='ACTIVE'""",
+                (ended_at, row["agent_id"], row["position_id"]))
+            self._audit(c, ended_by, "agent.assignment_ended", "assignment",
+                        assignment_id, "ALLOW", {"agent_id": row["agent_id"],
+                        "position_id": row["position_id"], "reason": reason})
+
     def grant_permission(self, agent_id: str, position_id: str, permission: str, *,
                          resource_scope: str = "*", granted_by: str = "OWNER",
                          valid_until: str | None = None) -> str:
