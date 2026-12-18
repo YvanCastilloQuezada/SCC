@@ -23,6 +23,109 @@ class OPCFoundationTests(unittest.TestCase):
         )
         self.db.assign_agent(self.agent, self.position)
 
+    def _delegation_contract(self):
+        return self.db.create_agent_contract(
+            self.agent, self.position, purpose="Gestión financiera",
+            responsibilities=["Evaluar decisiones financieras"],
+            objectives=[], constraints=["Respetar límites delegados"], metrics=[],
+        )
+
+    def test_delegation_allows_exact_amount_boundary_but_does_not_grant_execution_permission(self):
+        self._delegation_contract()
+        delegation = self.db.grant_delegation(
+            "BUDGET_ADJUSTMENT", target_type="AGENT", target_id=self.agent,
+            resource_scope="budget:2027", limits={"max_amount": 1000, "currency": "PEN"},
+            granted_by=self.owner_id, reason="Ajustes presupuestarios acotados",
+        )
+        result = self.db.evaluate_delegated_decision(
+            self.agent, "BUDGET_ADJUSTMENT", "budget:2027", amount=1000, currency="PEN",
+        )
+        self.assertEqual(result["decision"], "ALLOW")
+        self.assertEqual(result["delegation_id"], delegation)
+        self.assertEqual(
+            self.db.authorize(self.agent, "budget.adjust", "budget:2027")["decision"],
+            "DENY",
+        )
+
+    def test_delegation_denies_amount_over_limit_and_wrong_currency(self):
+        self._delegation_contract()
+        self.db.grant_delegation(
+            "PURCHASE_RECOMMENDATION", target_type="POSITION", target_id=self.position,
+            limits={"max_amount": 500, "currency": "PEN"},
+            granted_by=self.owner_id, reason="Recomendaciones de compra",
+        )
+        over = self.db.evaluate_delegated_decision(
+            self.agent, "PURCHASE_RECOMMENDATION", "purchase:1", amount=500.01, currency="PEN",
+        )
+        wrong_currency = self.db.evaluate_delegated_decision(
+            self.agent, "PURCHASE_RECOMMENDATION", "purchase:1", amount=100, currency="USD",
+        )
+        self.assertEqual(over["reason"], "delegated_amount_limit_exceeded")
+        self.assertEqual(wrong_currency["reason"], "currency_mismatch")
+
+    def test_delegation_defaults_to_deny_and_owner_reserved_decisions_cannot_be_delegated(self):
+        self._delegation_contract()
+        denied = self.db.evaluate_delegated_decision(
+            self.agent, "HIRE_VENDOR", "vendor:1",
+        )
+        reserved = self.db.evaluate_delegated_decision(
+            self.agent, "CONTRACT_SIGNING", "contract:1",
+        )
+        self.assertEqual(denied["decision"], "DENY")
+        self.assertEqual(reserved["reason"], "owner_reserved_decision")
+        with self.assertRaises(ValidationError):
+            self.db.grant_delegation(
+                "CONTRACT_SIGNING", target_type="AGENT", target_id=self.agent,
+                granted_by=self.owner_id, reason="No delegable",
+            )
+
+    def test_expired_and_revoked_delegations_are_not_authorized(self):
+        self._delegation_contract()
+        expired = self.db.grant_delegation(
+            "REPORT_APPROVAL", target_type="AGENT", target_id=self.agent,
+            effective_from="2000-01-01T00:00:00+00:00",
+            effective_until="2000-01-02T00:00:00+00:00",
+            granted_by=self.owner_id, reason="Vencida",
+        )
+        self.assertEqual(
+            self.db.evaluate_delegated_decision(
+                self.agent, "REPORT_APPROVAL", "report:1",
+            )["decision"], "DENY",
+        )
+        active = self.db.grant_delegation(
+            "REPORT_APPROVAL", target_type="AGENT", target_id=self.agent,
+            granted_by=self.owner_id, reason="Delegación temporal",
+        )
+        self.db.set_delegation_status(
+            active, "REVOKED", changed_by=self.owner_id, reason="Revocada por el propietario",
+        )
+        self.assertEqual(
+            self.db.evaluate_delegated_decision(
+                self.agent, "REPORT_APPROVAL", "report:1",
+            )["decision"], "DENY",
+        )
+        self.assertNotEqual(expired, active)
+
+    def test_delegation_rejects_unsupported_limits_and_ambiguous_matches(self):
+        self._delegation_contract()
+        with self.assertRaises(ValidationError):
+            self.db.grant_delegation(
+                "BUDGET_ADJUSTMENT", target_type="AGENT", target_id=self.agent,
+                limits={"max_amount": 100}, granted_by=self.owner_id, reason="Invalid",
+            )
+        self.db.grant_delegation(
+            "BUDGET_ADJUSTMENT", target_type="AGENT", target_id=self.agent,
+            granted_by=self.owner_id, reason="Agent delegation",
+        )
+        self.db.grant_delegation(
+            "BUDGET_ADJUSTMENT", target_type="POSITION", target_id=self.position,
+            granted_by=self.owner_id, reason="Position delegation",
+        )
+        result = self.db.evaluate_delegated_decision(
+            self.agent, "BUDGET_ADJUSTMENT", "budget:1",
+        )
+        self.assertEqual(result["reason"], "ambiguous_delegations")
+
     def test_company_is_singleton_and_owner_is_created(self):
         with self.assertRaises(ConflictError):
             self.db.create_company("Segunda empresa", "Otro propietario")
