@@ -62,9 +62,9 @@ Approval is a governance gate. The dispatch service must verify the decision
 and atomically consume its approval immediately before execution. The current
 `decided_by` argument is only an identity comparison, not authentication; a
 trusted API layer must derive the owner principal from an authenticated session.
-The migration to schema version 2 adds operation-bound approval fields. Do not connect money
-movement, signing, production deployment or destructive tools until those
-integrations have their own tested enforcement and owner authentication.
+The migration to schema version 2 adds operation-bound approval fields. Do not
+connect money movement, signing, production deployment or destructive tools
+until those integrations have their own tested enforcement and owner authentication.
 
 ## Next implementation increments
 
@@ -73,6 +73,6 @@ integrations have their own tested enforcement and owner authentication.
    of truth.
 2. Replace caller-supplied owner IDs with authenticated owner principals at the API boundary.
 3. Add policy versioning and bind approvals to the exact policy revision.
-4. Add delegation expiry, budgets and spending controls.
 4. Add agent performance contracts and independent audit workflows.
-5. Expose API and Cockpit views only after backend contracts are integrated.
+5. Add delegation expiry, budgets and spending controls.
+6. Expose API and Cockpit views only after backend contracts are integrated.
