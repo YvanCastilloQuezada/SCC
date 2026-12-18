@@ -243,6 +243,79 @@ class OPCFoundationTests(unittest.TestCase):
                 allocated_amount=float("inf"), currency="PEN", created_by=self.owner_id,
             )
 
+    def _configure_governed_purchase(self, budget_amount=500):
+        self._delegation_contract()
+        resource = "purchase:office-equipment"
+        self.db.grant_delegation(
+            "PURCHASE", target_type="AGENT", target_id=self.agent,
+            resource_scope=resource,
+            limits={"max_amount": 300, "currency": "PEN"},
+            granted_by=self.owner_id, reason="Compra operativa dentro de límites",
+        )
+        self.db.grant_permission(
+            self.agent, self.position, "purchase.create", resource_scope=resource,
+            granted_by=self.owner_id,
+        )
+        budget = self.db.create_budget(
+            "PURCHASE-2027", "Compras operativas", "COMPANY", None,
+            period_start="2020-01-01", period_end="2099-12-31",
+            allocated_amount=budget_amount, currency="PEN", created_by=self.owner_id,
+        )
+        self.db.activate_budget(budget, activated_by=self.owner_id)
+        return resource, budget
+
+    def test_governed_operation_requires_and_accepts_all_three_gates(self):
+        resource, budget = self._configure_governed_purchase()
+        result = self.db.evaluate_governed_operation(
+            self.agent, "PURCHASE", "purchase.create", resource,
+            amount=250, currency="PEN", budget_id=budget,
+        )
+        self.assertEqual(result["decision"], "ALLOW")
+        self.assertEqual(result["gates"], {
+            "delegation": "ALLOW", "permission": "ALLOW", "budget": "ALLOW",
+        })
+        self.assertFalse(result["execution_performed"])
+        self.assertFalse(result["reservation_created"])
+        self.assertTrue(result["owner_authority_retained"])
+
+    def test_governed_operation_denies_when_budget_is_insufficient(self):
+        resource, budget = self._configure_governed_purchase(budget_amount=100)
+        result = self.db.evaluate_governed_operation(
+            self.agent, "PURCHASE", "purchase.create", resource,
+            amount=250, currency="PEN", budget_id=budget,
+        )
+        self.assertEqual(result["decision"], "DENY")
+        self.assertEqual(result["gates"]["delegation"], "ALLOW")
+        self.assertEqual(result["gates"]["permission"], "ALLOW")
+        self.assertEqual(result["budget"]["reason"], "insufficient_budget")
+
+    def test_governed_operation_denies_when_delegation_is_missing(self):
+        resource, budget = self._configure_governed_purchase()
+        self.db.set_delegation_status(
+            self.db.evaluate_delegated_decision(
+                self.agent, "PURCHASE", resource, amount=250, currency="PEN",
+            )["delegation_id"],
+            "REVOKED", changed_by=self.owner_id, reason="Revocada",
+        )
+        result = self.db.evaluate_governed_operation(
+            self.agent, "PURCHASE", "purchase.create", resource,
+            amount=250, currency="PEN", budget_id=budget,
+        )
+        self.assertEqual(result["decision"], "DENY")
+        self.assertEqual(result["gates"]["delegation"], "DENY")
+
+    def test_governed_operation_denies_when_permission_is_missing(self):
+        resource, budget = self._configure_governed_purchase()
+        with self.db._tx() as c:
+            c.execute("UPDATE permission_grants SET revoked_at=? WHERE agent_id=?",
+                      ("2020-01-01T00:00:00+00:00", self.agent))
+        result = self.db.evaluate_governed_operation(
+            self.agent, "PURCHASE", "purchase.create", resource,
+            amount=250, currency="PEN", budget_id=budget,
+        )
+        self.assertEqual(result["decision"], "DENY")
+        self.assertEqual(result["gates"]["permission"], "DENY")
+
     def test_company_is_singleton_and_owner_is_created(self):
         with self.assertRaises(ConflictError):
             self.db.create_company("Segunda empresa", "Otro propietario")
