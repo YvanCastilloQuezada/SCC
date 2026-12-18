@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -196,7 +196,7 @@ class OPCFoundation:
                 if column not in approval_columns:
                     c.execute(f"ALTER TABLE approvals ADD COLUMN {column} {definition}")
             c.execute("CREATE INDEX IF NOT EXISTS idx_approval_operation ON approvals(agent_id, permission, resource, operation_id, status)")
-            c.execute("PRAGMA user_version = 2")
+            c.execute("PRAGMA user_version = 3")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
