@@ -165,6 +165,79 @@ class OPCFoundationTests(unittest.TestCase):
             self.db.end_agent_assignment(assignment)
         self.assertTrue(contract)
 
+    def _performance_contract(self):
+        return self.db.create_agent_contract(
+            self.agent, self.position, purpose="Gestionar entregables",
+            responsibilities=["Entregar reportes"], objectives=[],
+            constraints=[], metrics=[
+                {"id": "M-DELIVERY", "name": "Entregables aceptados", "target": 10}
+            ],
+        )
+
+    def test_metric_observation_requires_declared_metric_and_active_contract(self):
+        contract = self._performance_contract()
+        with self.assertRaises(ValidationError):
+            self.db.record_metric_observation(
+                self.agent, contract, "M-UNKNOWN", "2026-12", 4
+            )
+        other = self.db.register_agent("other-performance", "Otro agente")
+        with self.assertRaises(ValidationError):
+            self.db.record_metric_observation(
+                other, contract, "M-DELIVERY", "2026-12", 4
+            )
+
+    def test_pending_and_rejected_observations_do_not_count_as_verified_results(self):
+        contract = self._performance_contract()
+        pending = self.db.record_metric_observation(
+            self.agent, contract, "M-DELIVERY", "2026-12", 7
+        )
+        summary = self.db.get_agent_performance_summary(self.agent, contract)
+        self.assertEqual(summary["verified_observation_count"], 0)
+        self.assertEqual(summary["metrics"][0]["pending_count"], 1)
+        self.db.reject_metric_observation(
+            pending, rejected_by=self.owner_id, reason="Evidencia insuficiente"
+        )
+        summary = self.db.get_agent_performance_summary(self.agent, contract)
+        self.assertEqual(summary["verified_observation_count"], 0)
+        self.assertEqual(summary["metrics"][0]["rejected_count"], 1)
+
+    def test_verified_observation_requires_evidence_and_is_counted(self):
+        contract = self._performance_contract()
+        observation = self.db.record_metric_observation(
+            self.agent, contract, "M-DELIVERY", "2026-12", 8
+        )
+        with self.assertRaises(ValidationError):
+            self.db.verify_metric_observation(
+                observation, verified_by=self.owner_id, evidence_ref=" "
+            )
+        self.db.verify_metric_observation(
+            observation, verified_by=self.owner_id,
+            evidence_ref="scc://evidence/delivery-report-2026-12",
+            note="Contrastado con entregables aceptados",
+        )
+        summary = self.db.get_agent_performance_summary(
+            self.agent, contract, period="2026-12"
+        )
+        self.assertEqual(summary["verified_observation_count"], 1)
+        verified = summary["metrics"][0]["verified_observations"][0]
+        self.assertEqual(verified["value"], 8)
+        self.assertEqual(verified["status"], "VERIFIED")
+        with self.assertRaises(ConflictError):
+            self.db.verify_metric_observation(
+                observation, verified_by=self.owner_id,
+                evidence_ref="scc://evidence/again",
+            )
+
+    def test_duplicate_metric_observation_for_same_period_is_rejected(self):
+        contract = self._performance_contract()
+        self.db.record_metric_observation(
+            self.agent, contract, "M-DELIVERY", "2026-12", 5
+        )
+        with self.assertRaises(ConflictError):
+            self.db.record_metric_observation(
+                self.agent, contract, "M-DELIVERY", "2026-12", 6
+            )
+
     def test_agent_contract_requires_active_assignment(self):
         other = self.db.register_agent("unassigned", "Agente sin cargo")
         with self.assertRaises(ValidationError):
