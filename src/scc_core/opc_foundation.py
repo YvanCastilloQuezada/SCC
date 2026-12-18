@@ -393,7 +393,7 @@ class OPCFoundation:
             if "deviation_id" not in action_columns:
                 c.execute("ALTER TABLE opc_corrective_actions ADD COLUMN deviation_id TEXT REFERENCES opc_objective_deviations(id)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_corrective_actions_deviation ON opc_corrective_actions(deviation_id,status)")
-            c.execute("PRAGMA user_version = 9")
+            c.execute("PRAGMA user_version = 10")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
