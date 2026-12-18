@@ -148,3 +148,44 @@ ACHIEVED or CANCELLED states. Invalid transitions are rejected and audited.
 Metric links are evidence mappings, not claims that unlike units are
 interchangeable. A future planning layer must define targets, units,
 directionality, weighting and acceptance rules before calculating attainment.
+
+
+## Risk register and corrective action control
+
+The OPC Foundation includes an organizational risk register. Each risk is
+linked optionally to a corporate objective and records category, accountable
+owner reference, due date, response strategy (AVOID, MITIGATE, TRANSFER or
+ACCEPT), likelihood and impact on a 1–5 scale. The inherent exposure is
+reported as likelihood × impact (1–25). A residual score is available only
+after both residual dimensions are recorded. Closing a risk requires a
+residual assessment.
+
+- `create_risk(...)` registers a risk in the company's scope.
+- `update_risk_assessment(...)` records reassessment, treatment and status.
+- `list_risks(...)` returns risks ordered by inherent exposure.
+
+Corrective actions must reference at least one risk or objective. They carry
+a type (CORRECTIVE, PREVENTIVE or CONTINGENCY), assignee reference, due date
+and controlled lifecycle:
+
+`PROPOSED -> APPROVED -> IN_PROGRESS -> COMPLETED`
+
+A proposal may also be cancelled before completion. Completion requires an
+evidence reference. The reference is a pointer, not proof that the artifact
+is authentic or retrievable.
+
+- `create_corrective_action(...)` creates a proposal; it does not execute it.
+- `transition_corrective_action(...)` records lifecycle changes.
+- `list_corrective_actions(...)` supports filtering by status, risk or objective.
+
+**Security boundary:** this persistence layer records actor identifiers but
+does not authenticate them. The SCC API must derive the actor from an
+authenticated principal and enforce the authority to approve actions, verify
+evidence, change risk status and assign work. CAYU dispatch must separately
+check permissions and consume any operation-bound approval immediately before
+execution. No risk or corrective-action record grants execution permissions.
+
+**Scoring limitation:** likelihood × impact is a simple ordinal prioritization
+index, not a probability, monetary loss estimate or calibrated risk model.
+The organization must define rating criteria and acceptance thresholds before
+using it for automated decisions.
