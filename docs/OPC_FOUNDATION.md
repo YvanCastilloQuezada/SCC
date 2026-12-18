@@ -1,0 +1,71 @@
+# OPC Foundation v1
+
+## Scope
+
+This module establishes the single-company OPC registry and policy decision
+point for SCC. It is intentionally independent of execution engines. CAYU
+remains an execution provider; SCC owns company structure, agent identity,
+position assignments, grants, approvals and audit records.
+
+## Domain invariants
+
+- One OPC company per SCC database.
+- One registered human owner per company.
+- Agent identity is independent of provider and model reference.
+- A position is an organizational responsibility, not a permission set.
+- An agent receives permissions only through explicit grants bound to an
+  active agent-position assignment.
+- Authorization is default-deny and resource-scoped.
+- Matching approval policies return REQUIRES_APPROVAL until the registered
+  human owner approves that exact agent, permission and resource.
+- Agents cannot approve their own requests or grant themselves permissions.
+- All domain mutations and authorization decisions create audit events.
+
+## Initial API
+
+`OPCFoundation(database_path)`
+
+- `create_company(legal_name, owner_name, country_code="PE", currency="PEN")`
+- `create_org_unit(name, parent_id=None)`
+- `create_position(code, title, mandate="", org_unit_id=None)`
+- `register_agent(agent_key, display_name, provider=None, model_ref=None)`
+- `assign_agent(agent_id, position_id)`
+- `grant_permission(agent_id, position_id, permission, resource_scope="*")`
+- `add_approval_policy(permission, resource_scope="*")`
+- `authorize(agent_id, permission, resource)`
+- `request_approval(agent_id, permission, resource)`
+- `decide_approval(approval_id, approved, decided_by, note="")`
+- `revoke_permission(grant_id)`
+- `set_agent_status(agent_id, status)`
+- `list_audit_events(limit=100)`
+
+## Run tests
+
+From the repository root:
+
+```bash
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_opc_foundation.py' -v
+```
+
+No third-party runtime dependency is required by this foundation module.
+
+## Explicit limitations
+
+This is a first backend foundation, not a complete ERP, accounting system,
+legal compliance engine, agent executor, or production identity provider.
+The initial SQLite audit table is append-only by application convention,
+not cryptographically tamper-evident against a database administrator.
+Approval is a governance gate; the caller must still enforce the returned
+decision before dispatching any external operation. Do not connect money
+movement, signing, production deployment or destructive tools until those
+integrations have their own tested enforcement and owner authentication.
+
+## Next implementation increments
+
+1. Integrate this module with the existing SCC persistence and authorization
+   services after repository reconciliation; do not create parallel sources
+   of truth.
+2. Add authenticated owner sessions and immutable approval provenance.
+3. Add policy versioning, delegation expiry, budgets and spending controls.
+4. Add agent performance contracts and independent audit workflows.
+5. Expose API and Cockpit views only after backend contracts are integrated.
