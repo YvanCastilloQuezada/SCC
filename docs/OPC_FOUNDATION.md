@@ -108,3 +108,20 @@ accessible. The API must authenticate verifiers and validate evidence
 provenance. The module does not infer performance scores or target attainment;
 metric semantics, units, directionality and acceptance thresholds must be
 defined explicitly before automated scoring is introduced.
+
+
+## Periodic performance reviews
+
+A review is a human-authored assessment for one agent, contract and period.
+Creation freezes a snapshot containing only VERIFIED metric observations for
+that exact period. Pending and rejected claims are excluded. The review also
+records findings, strengths, gaps and recommendations; no generic numeric
+score is calculated because metric meaning and direction differ by role.
+
+- \`create_performance_review(...)\` creates one review per agent/contract/period.
+- \`get_performance_reviews(...)\` retrieves the review history and frozen evidence.
+- Review snapshots are immutable through this API. Corrections should be handled
+  as a separately audited amendment process, not by rewriting a prior review.
+
+The reviewer ID is an audit attribution field, not authentication or proof of
+review authority. The authenticated API must enforce who may evaluate an agent.
