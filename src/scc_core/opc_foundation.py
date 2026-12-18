@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -217,6 +217,36 @@ class OPCFoundation:
               metric_id TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
               UNIQUE(objective_id,agent_id,contract_id,metric_id)
             );
+            CREATE TABLE IF NOT EXISTS opc_risks (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              objective_id TEXT REFERENCES corporate_objectives(id),
+              title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+              category TEXT NOT NULL,
+              likelihood INTEGER NOT NULL CHECK(likelihood BETWEEN 1 AND 5),
+              impact INTEGER NOT NULL CHECK(impact BETWEEN 1 AND 5),
+              response_strategy TEXT NOT NULL CHECK(response_strategy IN ('AVOID','MITIGATE','TRANSFER','ACCEPT')),
+              owner_ref TEXT NOT NULL, due_date TEXT,
+              status TEXT NOT NULL CHECK(status IN ('OPEN','MITIGATING','ACCEPTED','CLOSED')),
+              residual_likelihood INTEGER CHECK(residual_likelihood BETWEEN 1 AND 5),
+              residual_impact INTEGER CHECK(residual_impact BETWEEN 1 AND 5),
+              created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_opc_risks_status ON opc_risks(company_id,status);
+            CREATE INDEX IF NOT EXISTS idx_opc_risks_objective ON opc_risks(objective_id,status);
+            CREATE TABLE IF NOT EXISTS opc_corrective_actions (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              risk_id TEXT REFERENCES opc_risks(id),
+              objective_id TEXT REFERENCES corporate_objectives(id),
+              title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+              action_type TEXT NOT NULL CHECK(action_type IN ('CORRECTIVE','PREVENTIVE','CONTINGENCY')),
+              assignee_type TEXT NOT NULL CHECK(assignee_type IN ('OWNER','AGENT','POSITION','ORG_UNIT')),
+              assignee_id TEXT, due_date TEXT,
+              status TEXT NOT NULL CHECK(status IN ('PROPOSED','APPROVED','IN_PROGRESS','COMPLETED','CANCELLED')),
+              created_by TEXT NOT NULL, approved_by TEXT, completion_evidence_ref TEXT,
+              created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_corrective_actions_status
+              ON opc_corrective_actions(company_id,status,due_date);
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
@@ -241,7 +271,7 @@ class OPCFoundation:
                 if column not in approval_columns:
                     c.execute(f"ALTER TABLE approvals ADD COLUMN {column} {definition}")
             c.execute("CREATE INDEX IF NOT EXISTS idx_approval_operation ON approvals(agent_id, permission, resource, operation_id, status)")
-            c.execute("PRAGMA user_version = 3")
+            c.execute("PRAGMA user_version = 4")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
@@ -1080,6 +1110,243 @@ class OPCFoundation:
             return {"objective": dict(objective), "verified_evidence_count": len(evidence),
                     "verified_evidence": evidence,
                     "progress_semantics": "EVIDENCE_ONLY_NO_AGGREGATE_SCORE"}
+
+
+    def create_risk(
+        self, title: str, category: str, likelihood: int, impact: int, *,
+        owner_ref: str, response_strategy: str, created_by: str,
+        description: str = "", objective_id: str | None = None,
+        due_date: str | None = None,
+    ) -> str:
+        """Register an organizational risk; risk scoring is likelihood x impact (1..25)."""
+        title = _required(title, "title")
+        category = _required(category, "category")
+        owner_ref = _required(owner_ref, "owner_ref")
+        created_by = _required(created_by, "created_by")
+        response_strategy = _required(response_strategy, "response_strategy").upper()
+        if response_strategy not in {"AVOID", "MITIGATE", "TRANSFER", "ACCEPT"}:
+            raise ValidationError("invalid risk response strategy")
+        for field, value in (("likelihood", likelihood), ("impact", impact)):
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 5:
+                raise ValidationError(f"{field} must be an integer from 1 to 5")
+        if not isinstance(description, str):
+            raise ValidationError("description must be a string")
+        with self._tx() as c:
+            company = c.execute("SELECT id FROM opc_company LIMIT 1").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            if objective_id and not c.execute(
+                "SELECT 1 FROM corporate_objectives WHERE id=? AND company_id=?",
+                (objective_id, company["id"]),
+            ).fetchone():
+                raise NotFoundError("risk objective not found in this company")
+            key, now = _id(), _now()
+            c.execute("""INSERT INTO opc_risks
+                (id,company_id,objective_id,title,description,category,likelihood,impact,
+                 response_strategy,owner_ref,due_date,status,created_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?)""",
+                (key, company["id"], objective_id, title, description, category,
+                 likelihood, impact, response_strategy, owner_ref, due_date,
+                 created_by, now, now))
+            self._audit(c, created_by, "risk.created", "risk", key, "ALLOW",
+                        {"inherent_score": likelihood * impact, "category": category,
+                         "objective_id": objective_id})
+            return key
+
+    def update_risk_assessment(
+        self, risk_id: str, *, changed_by: str, status: str | None = None,
+        likelihood: int | None = None, impact: int | None = None,
+        response_strategy: str | None = None, owner_ref: str | None = None,
+        due_date: str | None = None, residual_likelihood: int | None = None,
+        residual_impact: int | None = None,
+    ) -> None:
+        changed_by = _required(changed_by, "changed_by")
+        for field, value in (("likelihood", likelihood), ("impact", impact),
+                             ("residual_likelihood", residual_likelihood),
+                             ("residual_impact", residual_impact)):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 5
+            ):
+                raise ValidationError(f"{field} must be an integer from 1 to 5")
+        if (residual_likelihood is None) != (residual_impact is None):
+            raise ValidationError("residual_likelihood and residual_impact must be supplied together")
+        if response_strategy is not None:
+            response_strategy = _required(response_strategy, "response_strategy").upper()
+            if response_strategy not in {"AVOID", "MITIGATE", "TRANSFER", "ACCEPT"}:
+                raise ValidationError("invalid risk response strategy")
+        if status is not None:
+            status = _required(status, "status").upper()
+            if status not in {"OPEN", "MITIGATING", "ACCEPTED", "CLOSED"}:
+                raise ValidationError("invalid risk status")
+        if owner_ref is not None:
+            owner_ref = _required(owner_ref, "owner_ref")
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM opc_risks WHERE id=?", (risk_id,)).fetchone()
+            if not row:
+                raise NotFoundError("risk not found")
+            values = {
+                "status": status or row["status"],
+                "likelihood": likelihood if likelihood is not None else row["likelihood"],
+                "impact": impact if impact is not None else row["impact"],
+                "response_strategy": response_strategy or row["response_strategy"],
+                "owner_ref": owner_ref or row["owner_ref"],
+                "due_date": due_date if due_date is not None else row["due_date"],
+                "residual_likelihood": residual_likelihood if residual_likelihood is not None else row["residual_likelihood"],
+                "residual_impact": residual_impact if residual_impact is not None else row["residual_impact"],
+            }
+            if values["status"] == "CLOSED" and values["residual_likelihood"] is None:
+                raise ValidationError("closing a risk requires a residual assessment")
+            if (values["residual_likelihood"] is None) != (values["residual_impact"] is None):
+                raise ValidationError("residual assessment must include likelihood and impact")
+            c.execute("""UPDATE opc_risks SET status=?,likelihood=?,impact=?,
+                response_strategy=?,owner_ref=?,due_date=?,residual_likelihood=?,
+                residual_impact=?,updated_at=? WHERE id=?""",
+                (*values.values(), _now(), risk_id))
+            self._audit(c, changed_by, "risk.assessment_updated", "risk", risk_id,
+                        "ALLOW", {"status": values["status"],
+                         "inherent_score": values["likelihood"] * values["impact"],
+                         "residual_score": (values["residual_likelihood"] * values["residual_impact"])
+                           if values["residual_likelihood"] is not None else None})
+
+    def list_risks(self, *, status: str | None = None,
+                   objective_id: str | None = None) -> list[dict[str, Any]]:
+        with self._read() as c:
+            query = "SELECT * FROM opc_risks WHERE 1=1"
+            params: list[Any] = []
+            if status is not None:
+                query += " AND status=?"
+                params.append(_required(status, "status").upper())
+            if objective_id is not None:
+                query += " AND objective_id=?"
+                params.append(objective_id)
+            query += " ORDER BY (likelihood*impact) DESC,created_at"
+            rows = c.execute(query, params).fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["inherent_score"] = item["likelihood"] * item["impact"]
+                item["residual_score"] = (
+                    item["residual_likelihood"] * item["residual_impact"]
+                    if item["residual_likelihood"] is not None else None
+                )
+                result.append(item)
+            return result
+
+    def create_corrective_action(
+        self, title: str, action_type: str, assignee_type: str, *,
+        assignee_id: str | None, created_by: str,
+        description: str = "", risk_id: str | None = None,
+        objective_id: str | None = None, due_date: str | None = None,
+    ) -> str:
+        title = _required(title, "title")
+        action_type = _required(action_type, "action_type").upper()
+        assignee_type = _required(assignee_type, "assignee_type").upper()
+        created_by = _required(created_by, "created_by")
+        if action_type not in {"CORRECTIVE", "PREVENTIVE", "CONTINGENCY"}:
+            raise ValidationError("invalid corrective action type")
+        if assignee_type not in {"OWNER", "AGENT", "POSITION", "ORG_UNIT"}:
+            raise ValidationError("invalid assignee type")
+        if assignee_type == "OWNER":
+            if assignee_id is not None:
+                raise ValidationError("OWNER assignee_id must be None")
+        else:
+            assignee_id = _required(assignee_id or "", "assignee_id")
+        if not isinstance(description, str):
+            raise ValidationError("description must be a string")
+        with self._tx() as c:
+            company = c.execute("SELECT id FROM opc_company LIMIT 1").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            if risk_id and not c.execute("SELECT 1 FROM opc_risks WHERE id=? AND company_id=?",
+                                         (risk_id, company["id"])).fetchone():
+                raise NotFoundError("risk not found in this company")
+            if objective_id and not c.execute(
+                "SELECT 1 FROM corporate_objectives WHERE id=? AND company_id=?",
+                (objective_id, company["id"]),
+            ).fetchone():
+                raise NotFoundError("objective not found in this company")
+            if not risk_id and not objective_id:
+                raise ValidationError("corrective action must reference a risk or objective")
+            if assignee_type == "AGENT":
+                exists = c.execute("SELECT 1 FROM agents WHERE id=? AND company_id=?",
+                                    (assignee_id, company["id"])).fetchone()
+            elif assignee_type == "POSITION":
+                exists = c.execute("SELECT 1 FROM positions WHERE id=? AND company_id=?",
+                                    (assignee_id, company["id"])).fetchone()
+            elif assignee_type == "ORG_UNIT":
+                exists = c.execute("SELECT 1 FROM org_units WHERE id=? AND company_id=?",
+                                    (assignee_id, company["id"])).fetchone()
+            else:
+                exists = True
+            if not exists:
+                raise NotFoundError("corrective action assignee not found in this company")
+            key, now = _id(), _now()
+            c.execute("""INSERT INTO opc_corrective_actions
+                (id,company_id,risk_id,objective_id,title,description,action_type,
+                 assignee_type,assignee_id,due_date,status,created_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,'PROPOSED',?,?,?)""",
+                (key, company["id"], risk_id, objective_id, title, description,
+                 action_type, assignee_type, assignee_id, due_date, created_by, now, now))
+            self._audit(c, created_by, "corrective_action.proposed",
+                        "corrective_action", key, "ALLOW",
+                        {"risk_id": risk_id, "objective_id": objective_id,
+                         "assignee_type": assignee_type, "assignee_id": assignee_id})
+            return key
+
+    def transition_corrective_action(
+        self, action_id: str, new_status: str, *, changed_by: str,
+        completion_evidence_ref: str | None = None,
+    ) -> None:
+        new_status = _required(new_status, "new_status").upper()
+        changed_by = _required(changed_by, "changed_by")
+        transitions = {
+            "PROPOSED": {"APPROVED", "CANCELLED"},
+            "APPROVED": {"IN_PROGRESS", "CANCELLED"},
+            "IN_PROGRESS": {"COMPLETED", "CANCELLED"},
+            "COMPLETED": set(), "CANCELLED": set(),
+        }
+        if new_status not in transitions:
+            raise ValidationError("invalid corrective action status")
+        if new_status == "COMPLETED":
+            completion_evidence_ref = _required(completion_evidence_ref or "", "completion_evidence_ref")
+        elif completion_evidence_ref is not None:
+            completion_evidence_ref = _required(completion_evidence_ref, "completion_evidence_ref")
+        with self._tx() as c:
+            row = c.execute("SELECT status FROM opc_corrective_actions WHERE id=?",
+                             (action_id,)).fetchone()
+            if not row:
+                raise NotFoundError("corrective action not found")
+            if new_status not in transitions[row["status"]]:
+                raise ConflictError(f"invalid corrective action transition: {row['status']} -> {new_status}")
+            approved_by = changed_by if new_status == "APPROVED" else None
+            evidence = completion_evidence_ref if new_status == "COMPLETED" else None
+            c.execute("""UPDATE opc_corrective_actions SET status=?,approved_by=COALESCE(?,approved_by),
+                completion_evidence_ref=COALESCE(?,completion_evidence_ref),updated_at=? WHERE id=?""",
+                (new_status, approved_by, evidence, _now(), action_id))
+            self._audit(c, changed_by, "corrective_action.status_changed",
+                        "corrective_action", action_id, "ALLOW",
+                        {"from": row["status"], "to": new_status,
+                         "completion_evidence_ref": evidence})
+
+    def list_corrective_actions(
+        self, *, status: str | None = None, risk_id: str | None = None,
+        objective_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._read() as c:
+            query = "SELECT * FROM opc_corrective_actions WHERE 1=1"
+            params: list[Any] = []
+            if status is not None:
+                query += " AND status=?"
+                params.append(_required(status, "status").upper())
+            if risk_id is not None:
+                query += " AND risk_id=?"
+                params.append(risk_id)
+            if objective_id is not None:
+                query += " AND objective_id=?"
+                params.append(objective_id)
+            query += " ORDER BY CASE status WHEN 'PROPOSED' THEN 0 WHEN 'APPROVED' THEN 1 WHEN 'IN_PROGRESS' THEN 2 ELSE 3 END,due_date"
+            return [dict(row) for row in c.execute(query, params).fetchall()]
+
 
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
