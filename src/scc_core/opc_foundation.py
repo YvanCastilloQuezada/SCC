@@ -155,6 +155,23 @@ class OPCFoundation:
             );
             CREATE INDEX IF NOT EXISTS idx_agent_contract_active
               ON agent_contracts(agent_id, position_id, status, ends_at);
+            CREATE TABLE IF NOT EXISTS agent_metric_observations (
+              id TEXT PRIMARY KEY,
+              agent_id TEXT NOT NULL REFERENCES agents(id),
+              contract_id TEXT NOT NULL REFERENCES agent_contracts(id),
+              metric_id TEXT NOT NULL,
+              period TEXT NOT NULL,
+              value_json TEXT NOT NULL,
+              evidence_ref TEXT,
+              status TEXT NOT NULL CHECK(status IN ('PENDING','VERIFIED','REJECTED')),
+              submitted_at TEXT NOT NULL,
+              verified_at TEXT,
+              verified_by TEXT,
+              verification_note TEXT,
+              UNIQUE(agent_id, contract_id, metric_id, period)
+            );
+            CREATE INDEX IF NOT EXISTS idx_metric_observation_lookup
+              ON agent_metric_observations(agent_id, contract_id, metric_id, period, status);
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
@@ -619,6 +636,138 @@ class OPCFoundation:
             for field in ("responsibilities", "objectives", "constraints", "metrics"):
                 result[field] = json.loads(result.pop(f"{field}_json"))
             return result
+
+    def record_metric_observation(
+        self, agent_id: str, contract_id: str, metric_id: str, period: str,
+        value: Any, *, evidence_ref: str | None = None,
+        submitted_by: str | None = None,
+    ) -> str:
+        """Record a claim against a metric in the agent's active mandate.
+
+        A submitted observation is PENDING and never counts as verified output.
+        Evidence is attached at submission or supplied by an independent verifier.
+        """
+        metric_id = _required(metric_id, "metric_id")
+        period = _required(period, "period")
+        try:
+            value_json = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("metric value must be valid JSON data") from exc
+        if evidence_ref is not None:
+            evidence_ref = _required(evidence_ref, "evidence_ref")
+        with self._tx() as c:
+            row = c.execute("""SELECT ac.agent_id,ac.metrics_json,ac.status,
+                g.status AS agent_status,a.ends_at,p.active AS position_active
+                FROM agent_contracts ac
+                JOIN agents g ON g.id=ac.agent_id
+                JOIN positions p ON p.id=ac.position_id
+                JOIN agent_assignments a ON a.agent_id=ac.agent_id
+                  AND a.position_id=ac.position_id AND a.ends_at IS NULL
+                WHERE ac.id=? AND ac.agent_id=? AND ac.status='ACTIVE'
+                LIMIT 1""", (contract_id, agent_id)).fetchone()
+            if not row or row["agent_status"] != "ACTIVE" or not row["position_active"]:
+                raise ValidationError("observation requires an active agent and active contract assignment")
+            metrics = json.loads(row["metrics_json"])
+            if not any(isinstance(item, dict) and item.get("id") == metric_id for item in metrics):
+                raise ValidationError("metric_id is not declared in the active agent contract")
+            observation_id = _id()
+            try:
+                c.execute("""INSERT INTO agent_metric_observations
+                    (id,agent_id,contract_id,metric_id,period,value_json,evidence_ref,
+                     status,submitted_at)
+                    VALUES(?,?,?,?,?,?,?,'PENDING',?)""",
+                    (observation_id, agent_id, contract_id, metric_id, period,
+                     value_json, evidence_ref, _now()))
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError("an observation already exists for this agent, metric and period") from exc
+            self._audit(c, submitted_by or agent_id, "agent_metric.submitted",
+                        "agent_metric_observation", observation_id, "PENDING",
+                        {"contract_id": contract_id, "metric_id": metric_id, "period": period})
+            return observation_id
+
+    def verify_metric_observation(
+        self, observation_id: str, *, verified_by: str,
+        evidence_ref: str, note: str = "",
+    ) -> None:
+        """Independently verify a pending observation; caller identity must be authenticated upstream."""
+        verified_by = _required(verified_by, "verified_by")
+        evidence_ref = _required(evidence_ref, "evidence_ref")
+        with self._tx() as c:
+            row = c.execute("""SELECT status,agent_id FROM agent_metric_observations
+                WHERE id=?""", (observation_id,)).fetchone()
+            if not row:
+                raise NotFoundError("metric observation not found")
+            if row["status"] != "PENDING":
+                raise ConflictError("only pending observations can be verified")
+            c.execute("""UPDATE agent_metric_observations
+                SET status='VERIFIED',evidence_ref=?,verified_at=?,verified_by=?,
+                    verification_note=? WHERE id=? AND status='PENDING'""",
+                (evidence_ref, _now(), verified_by, note, observation_id))
+            self._audit(c, verified_by, "agent_metric.verified",
+                        "agent_metric_observation", observation_id, "VERIFIED",
+                        {"agent_id": row["agent_id"], "evidence_ref": evidence_ref})
+
+    def reject_metric_observation(
+        self, observation_id: str, *, rejected_by: str, reason: str,
+    ) -> None:
+        rejected_by = _required(rejected_by, "rejected_by")
+        reason = _required(reason, "reason")
+        with self._tx() as c:
+            row = c.execute("""SELECT status,agent_id FROM agent_metric_observations
+                WHERE id=?""", (observation_id,)).fetchone()
+            if not row:
+                raise NotFoundError("metric observation not found")
+            if row["status"] != "PENDING":
+                raise ConflictError("only pending observations can be rejected")
+            c.execute("""UPDATE agent_metric_observations
+                SET status='REJECTED',verified_at=?,verified_by=?,verification_note=?
+                WHERE id=? AND status='PENDING'""",
+                (_now(), rejected_by, reason, observation_id))
+            self._audit(c, rejected_by, "agent_metric.rejected",
+                        "agent_metric_observation", observation_id, "REJECTED",
+                        {"agent_id": row["agent_id"], "reason": reason})
+
+    def get_agent_performance_summary(
+        self, agent_id: str, contract_id: str, *, period: str | None = None,
+    ) -> dict[str, Any]:
+        """Summarize declared metrics; only VERIFIED observations count as results."""
+        with self._connect() as c:
+            contract = c.execute("""SELECT metrics_json FROM agent_contracts
+                WHERE id=? AND agent_id=?""", (contract_id, agent_id)).fetchone()
+            if not contract:
+                raise NotFoundError("agent contract not found")
+            metrics = json.loads(contract["metrics_json"])
+            query = """SELECT metric_id,status,value_json,evidence_ref,period,
+                submitted_at,verified_at,verified_by,verification_note
+                FROM agent_metric_observations
+                WHERE agent_id=? AND contract_id=?"""
+            params: list[Any] = [agent_id, contract_id]
+            if period is not None:
+                query += " AND period=?"
+                params.append(_required(period, "period"))
+            query += " ORDER BY period,metric_id"
+            rows = c.execute(query, params).fetchall()
+            summaries = []
+            for metric in metrics:
+                if not isinstance(metric, dict) or not metric.get("id"):
+                    continue
+                matching = [dict(row) for row in rows if row["metric_id"] == metric["id"]]
+                verified = [item for item in matching if item["status"] == "VERIFIED"]
+                summaries.append({
+                    "metric": metric,
+                    "verified_count": len(verified),
+                    "pending_count": sum(item["status"] == "PENDING" for item in matching),
+                    "rejected_count": sum(item["status"] == "REJECTED" for item in matching),
+                    "verified_observations": [
+                        {**item, "value": json.loads(item.pop("value_json"))}
+                        for item in verified
+                    ],
+                })
+            return {
+                "agent_id": agent_id, "contract_id": contract_id,
+                "period": period, "metrics": summaries,
+                "verified_observation_count": sum(x["verified_count"] for x in summaries),
+            }
 
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
