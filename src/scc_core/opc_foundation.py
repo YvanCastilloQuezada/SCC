@@ -962,6 +962,25 @@ class OPCFoundation:
                     raise ValidationError("parent objective must be at a higher hierarchy level")
                 ptype, pid = parent["scope_type"], parent["scope_id"]
                 compatible = ptype == "COMPANY" or (ptype == scope_type and pid == scope_id)
+                if not compatible and ptype == "ORG_UNIT" and scope_type == "POSITION":
+                    compatible = bool(c.execute(
+                        "SELECT 1 FROM positions WHERE id=? AND org_unit_id=?",
+                        (scope_id, pid),
+                    ).fetchone())
+                if not compatible and ptype == "POSITION" and scope_type == "AGENT":
+                    compatible = bool(c.execute(
+                        """SELECT 1 FROM agent_assignments WHERE agent_id=?
+                           AND position_id=? AND ends_at IS NULL""",
+                        (scope_id, pid),
+                    ).fetchone())
+                if not compatible and ptype == "ORG_UNIT" and scope_type == "AGENT":
+                    compatible = bool(c.execute(
+                        """SELECT 1 FROM agent_assignments a
+                           JOIN positions p ON p.id=a.position_id
+                           WHERE a.agent_id=? AND a.ends_at IS NULL
+                           AND p.org_unit_id=?""",
+                        (scope_id, pid),
+                    ).fetchone())
                 if not compatible:
                     raise ValidationError("child objective scope must be contained by its parent scope")
             key = _id()
