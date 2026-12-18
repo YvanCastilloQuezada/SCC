@@ -355,5 +355,82 @@ class OPCFoundationTests(unittest.TestCase):
             self.db.list_audit_events(limit=1001)
 
 
+
+    def test_objective_hierarchy_and_scope_are_enforced(self):
+        strategic = self.db.create_objective(
+            "STRATEGIC", "COMPANY", None, "Crecimiento sostenible",
+            target_period="2027", responsible_id=self.owner_id,
+        )
+        tactical = self.db.create_objective(
+            "TACTICAL", "ORG_UNIT", self.db.create_org_unit("Comercial"),
+            "Aumentar ventas", target_period="2027-Q1",
+            responsible_id=self.owner_id, parent_id=strategic,
+        )
+        operational = self.db.create_objective(
+            "OPERATIONAL", "AGENT", self.agent, "Captar oportunidades",
+            target_period="2027-01", responsible_id=self.agent, parent_id=tactical,
+        )
+        self.assertTrue(strategic and tactical and operational)
+        with self.assertRaises(ValidationError):
+            self.db.create_objective(
+                "STRATEGIC", "COMPANY", None, "Jerarquía inválida",
+                target_period="2027", responsible_id=self.owner_id, parent_id=tactical,
+            )
+
+    def test_objective_lifecycle_and_assignment_do_not_grant_permissions(self):
+        objective = self.db.create_objective(
+            "OPERATIONAL", "AGENT", self.agent, "Preparar informe",
+            target_period="2027-01", responsible_id=self.agent,
+        )
+        self.db.set_objective_status(objective, "ACTIVE", changed_by=self.owner_id)
+        self.assertEqual(
+            self.db.authorize(self.agent, "finance.commit", "payment:1")["decision"],
+            "DENY",
+        )
+        self.db.set_objective_status(objective, "ON_HOLD", changed_by=self.owner_id)
+        self.db.set_objective_status(objective, "ACTIVE", changed_by=self.owner_id)
+        self.db.set_objective_status(objective, "ACHIEVED", changed_by=self.owner_id)
+        with self.assertRaises(ConflictError):
+            self.db.set_objective_status(objective, "ACTIVE", changed_by=self.owner_id)
+
+    def test_objective_progress_counts_only_verified_linked_metric_evidence(self):
+        contract = self.db.create_agent_contract(
+            self.agent, self.position, purpose="Entregar informes",
+            responsibilities=["Preparar informes"], objectives=[], constraints=[],
+            metrics=[{"id": "M-REPORT", "name": "Informes aceptados"}],
+        )
+        objective = self.db.create_objective(
+            "OPERATIONAL", "AGENT", self.agent, "Entregar informe mensual",
+            target_period="2027-01", responsible_id=self.agent,
+        )
+        self.db.link_objective_metric(
+            objective, self.agent, contract, "M-REPORT", created_by=self.owner_id,
+        )
+        observation = self.db.record_metric_observation(
+            self.agent, contract, "M-REPORT", "2027-01", 1,
+        )
+        self.assertEqual(self.db.get_objective_progress(objective)["verified_evidence_count"], 0)
+        self.db.verify_metric_observation(
+            observation, verified_by=self.owner_id,
+            evidence_ref="scc://evidence/report-2027-01",
+        )
+        progress = self.db.get_objective_progress(objective, period="2027-01")
+        self.assertEqual(progress["verified_evidence_count"], 1)
+        self.assertEqual(progress["progress_semantics"], "EVIDENCE_ONLY_NO_AGGREGATE_SCORE")
+
+    def test_objective_rejects_metric_not_declared_in_contract(self):
+        contract = self.db.create_agent_contract(
+            self.agent, self.position, purpose="Operar",
+            responsibilities=["Operar"], objectives=[], constraints=[], metrics=[],
+        )
+        objective = self.db.create_objective(
+            "OPERATIONAL", "AGENT", self.agent, "Objetivo",
+            target_period="2027-01", responsible_id=self.agent,
+        )
+        with self.assertRaises(ValidationError):
+            self.db.link_objective_metric(
+                objective, self.agent, contract, "M-UNKNOWN", created_by=self.owner_id,
+            )
+
 if __name__ == "__main__":
     unittest.main()
