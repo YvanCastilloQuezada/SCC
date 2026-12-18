@@ -46,15 +46,46 @@ class OPCFoundationTests(unittest.TestCase):
     def test_approval_policy_requires_human_decision(self):
         self.db.grant_permission(self.agent, self.position, "finance.commit", resource_scope="*")
         self.db.add_approval_policy("finance.commit")
-        result = self.db.authorize(self.agent, "finance.commit", "purchase:123")
+        operation_id = "purchase-submit-123"
+        digest = "sha256:payload-v1"
+        result = self.db.authorize(self.agent, "finance.commit", "purchase:123",
+                                   operation_id=operation_id, payload_digest=digest)
         self.assertEqual(result["decision"], "REQUIRES_APPROVAL")
         approval_id = self.db.request_approval(
-            self.agent, "finance.commit", "purchase:123"
+            self.agent, "finance.commit", "purchase:123",
+            operation_id=operation_id, payload_digest=digest,
         )
-        self.db.decide_approval(approval_id, approved=False, decided_by=self.owner_id,
-                                note="No autorizado")
+        self.db.decide_approval(approval_id, approved=True, decided_by=self.owner_id,
+                                note="Autorizado para esta operación")
+        allowed = self.db.authorize(self.agent, "finance.commit", "purchase:123",
+                                    operation_id=operation_id, payload_digest=digest)
+        self.assertEqual(allowed["decision"], "ALLOW")
+        self.assertEqual(allowed["approval_id"], approval_id)
+        self.db.consume_approval(approval_id, operation_id=operation_id,
+                                 payload_digest=digest)
         with self.assertRaises(ConflictError):
-            self.db.decide_approval(approval_id, approved=True, decided_by=self.owner_id)
+            self.db.consume_approval(approval_id, operation_id=operation_id,
+                                     payload_digest=digest)
+        self.assertEqual(
+            self.db.authorize(self.agent, "finance.commit", "purchase:123",
+                              operation_id=operation_id, payload_digest=digest)["decision"],
+            "REQUIRES_APPROVAL",
+        )
+
+    def test_approval_cannot_be_reused_for_changed_payload_or_operation(self):
+        self.db.grant_permission(self.agent, self.position, "finance.commit")
+        self.db.add_approval_policy("finance.commit")
+        approval_id = self.db.request_approval(
+            self.agent, "finance.commit", "purchase:123",
+            operation_id="op-1", payload_digest="sha256:original",
+        )
+        self.db.decide_approval(approval_id, approved=True, decided_by=self.owner_id)
+        with self.assertRaises(ValidationError):
+            self.db.consume_approval(approval_id, operation_id="op-2",
+                                     payload_digest="sha256:original")
+        with self.assertRaises(ValidationError):
+            self.db.consume_approval(approval_id, operation_id="op-1",
+                                     payload_digest="sha256:modified")
 
     def test_agent_cannot_be_assigned_across_company_or_without_position(self):
         other = self.db.register_agent("other", "Otro agente")
