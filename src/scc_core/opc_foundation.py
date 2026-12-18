@@ -197,6 +197,26 @@ class OPCFoundation:
             );
             CREATE INDEX IF NOT EXISTS idx_performance_reviews_agent_period
               ON agent_performance_reviews(agent_id, period, created_at);
+            CREATE TABLE IF NOT EXISTS corporate_objectives (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              parent_id TEXT REFERENCES corporate_objectives(id),
+              level TEXT NOT NULL CHECK(level IN ('STRATEGIC','TACTICAL','OPERATIONAL')),
+              scope_type TEXT NOT NULL CHECK(scope_type IN ('COMPANY','ORG_UNIT','POSITION','AGENT')),
+              scope_id TEXT, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+              target_period TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN ('DRAFT','ACTIVE','ON_HOLD','ACHIEVED','CANCELLED')),
+              responsible_id TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_objectives_parent ON corporate_objectives(parent_id,status);
+            CREATE INDEX IF NOT EXISTS idx_objectives_scope ON corporate_objectives(scope_type,scope_id,status);
+            CREATE TABLE IF NOT EXISTS objective_metric_links (
+              id TEXT PRIMARY KEY, objective_id TEXT NOT NULL REFERENCES corporate_objectives(id),
+              agent_id TEXT NOT NULL REFERENCES agents(id),
+              contract_id TEXT NOT NULL REFERENCES agent_contracts(id),
+              metric_id TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+              UNIQUE(objective_id,agent_id,contract_id,metric_id)
+            );
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
@@ -894,6 +914,153 @@ class OPCFoundation:
                     item[field.removesuffix("_json")] = json.loads(item.pop(field))
                 result.append(item)
             return result
+
+
+    def create_objective(
+        self, level: str, scope_type: str, scope_id: str | None, title: str, *,
+        target_period: str, responsible_id: str, created_by: str = "OWNER",
+        parent_id: str | None = None, description: str = "",
+    ) -> str:
+        """Create a hierarchical governance objective; it grants no permissions."""
+        level = _required(level, "level").upper()
+        scope_type = _required(scope_type, "scope_type").upper()
+        title = _required(title, "title")
+        target_period = _required(target_period, "target_period")
+        responsible_id = _required(responsible_id, "responsible_id")
+        created_by = _required(created_by, "created_by")
+        description = description if isinstance(description, str) else (_ for _ in ()).throw(
+            ValidationError("description must be a string"))
+        ranks = {"STRATEGIC": 1, "TACTICAL": 2, "OPERATIONAL": 3}
+        if level not in ranks:
+            raise ValidationError("invalid objective level")
+        if scope_type not in {"COMPANY", "ORG_UNIT", "POSITION", "AGENT"}:
+            raise ValidationError("invalid objective scope")
+        if scope_type == "COMPANY":
+            if scope_id is not None:
+                raise ValidationError("COMPANY scope_id must be None")
+        else:
+            scope_id = _required(scope_id or "", "scope_id")
+        with self._tx() as c:
+            company = c.execute("SELECT id FROM opc_company LIMIT 1").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            if scope_type == "ORG_UNIT":
+                exists = c.execute("SELECT 1 FROM org_units WHERE id=? AND company_id=?", (scope_id, company["id"])).fetchone()
+            elif scope_type == "POSITION":
+                exists = c.execute("SELECT 1 FROM positions WHERE id=? AND company_id=?", (scope_id, company["id"])).fetchone()
+            elif scope_type == "AGENT":
+                exists = c.execute("SELECT 1 FROM agents WHERE id=? AND company_id=?", (scope_id, company["id"])).fetchone()
+            else:
+                exists = True
+            if not exists:
+                raise NotFoundError("objective scope entity not found in this company")
+            if parent_id:
+                parent = c.execute("SELECT * FROM corporate_objectives WHERE id=? AND company_id=?", (parent_id, company["id"])).fetchone()
+                if not parent:
+                    raise NotFoundError("parent objective not found")
+                if ranks[parent["level"]] >= ranks[level]:
+                    raise ValidationError("parent objective must be at a higher hierarchy level")
+                ptype, pid = parent["scope_type"], parent["scope_id"]
+                compatible = ptype == "COMPANY" or (ptype == scope_type and pid == scope_id)
+                if not compatible:
+                    raise ValidationError("child objective scope must be contained by its parent scope")
+            key = _id()
+            now = _now()
+            c.execute("""INSERT INTO corporate_objectives
+                (id,company_id,parent_id,level,scope_type,scope_id,title,description,
+                 target_period,status,responsible_id,created_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,'DRAFT',?,?,?,?,?)""",
+                (key, company["id"], parent_id, level, scope_type, scope_id, title,
+                 description, target_period, responsible_id, created_by, now, now))
+            self._audit(c, created_by, "objective.created", "objective", key, "ALLOW",
+                        {"level": level, "scope_type": scope_type, "scope_id": scope_id,
+                         "parent_id": parent_id})
+            return key
+
+    def set_objective_status(self, objective_id: str, status: str, *, changed_by: str) -> None:
+        status = _required(status, "status").upper()
+        changed_by = _required(changed_by, "changed_by")
+        allowed = {
+            "DRAFT": {"ACTIVE", "CANCELLED"},
+            "ACTIVE": {"ON_HOLD", "ACHIEVED", "CANCELLED"},
+            "ON_HOLD": {"ACTIVE", "CANCELLED"},
+            "ACHIEVED": set(), "CANCELLED": set(),
+        }
+        if status not in allowed:
+            raise ValidationError("invalid objective status")
+        with self._tx() as c:
+            row = c.execute("SELECT status FROM corporate_objectives WHERE id=?", (objective_id,)).fetchone()
+            if not row:
+                raise NotFoundError("objective not found")
+            if status not in allowed[row["status"]]:
+                raise ConflictError(f"invalid objective transition: {row['status']} -> {status}")
+            c.execute("UPDATE corporate_objectives SET status=?,updated_at=? WHERE id=?",
+                      (status, _now(), objective_id))
+            self._audit(c, changed_by, "objective.status_changed", "objective", objective_id,
+                        "ALLOW", {"from": row["status"], "to": status})
+
+    def link_objective_metric(
+        self, objective_id: str, agent_id: str, contract_id: str, metric_id: str, *,
+        created_by: str,
+    ) -> str:
+        """Map one declared metric to an objective without converting units or granting authority."""
+        metric_id = _required(metric_id, "metric_id")
+        created_by = _required(created_by, "created_by")
+        with self._tx() as c:
+            objective = c.execute("SELECT status,scope_type,scope_id FROM corporate_objectives WHERE id=?",
+                                  (objective_id,)).fetchone()
+            contract = c.execute("SELECT agent_id,metrics_json FROM agent_contracts WHERE id=?",
+                                 (contract_id,)).fetchone()
+            if not objective or not contract:
+                raise NotFoundError("objective or agent contract not found")
+            if objective["status"] not in {"DRAFT", "ACTIVE"}:
+                raise ConflictError("metrics can only be linked to draft or active objectives")
+            if contract["agent_id"] != agent_id:
+                raise ValidationError("contract does not belong to the specified agent")
+            if objective["scope_type"] == "AGENT" and objective["scope_id"] != agent_id:
+                raise ValidationError("agent is outside objective scope")
+            metrics = json.loads(contract["metrics_json"])
+            if not any(isinstance(m, dict) and m.get("id") == metric_id for m in metrics):
+                raise ValidationError("metric is not declared in the agent contract")
+            key = _id()
+            try:
+                c.execute("""INSERT INTO objective_metric_links
+                    (id,objective_id,agent_id,contract_id,metric_id,created_by,created_at)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    (key, objective_id, agent_id, contract_id, metric_id, created_by, _now()))
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError("metric is already linked to this objective") from exc
+            self._audit(c, created_by, "objective.metric_linked", "objective", objective_id,
+                        "ALLOW", {"agent_id": agent_id, "contract_id": contract_id, "metric_id": metric_id})
+            return key
+
+    def get_objective_progress(self, objective_id: str, *, period: str | None = None) -> dict[str, Any]:
+        """Return evidence ledger, not a fabricated percentage or cross-metric score."""
+        with self._read() as c:
+            objective = c.execute("SELECT * FROM corporate_objectives WHERE id=?", (objective_id,)).fetchone()
+            if not objective:
+                raise NotFoundError("objective not found")
+            query = """SELECT l.agent_id,l.contract_id,l.metric_id,o.period,o.value_json,
+                o.evidence_ref,o.verified_at,o.verified_by
+                FROM objective_metric_links l
+                JOIN agent_metric_observations o ON o.agent_id=l.agent_id
+                  AND o.contract_id=l.contract_id AND o.metric_id=l.metric_id
+                  AND o.status='VERIFIED'
+                WHERE l.objective_id=?"""
+            params: list[Any] = [objective_id]
+            if period is not None:
+                query += " AND o.period=?"
+                params.append(_required(period, "period"))
+            query += " ORDER BY o.period,l.agent_id,l.metric_id"
+            rows = c.execute(query, params).fetchall()
+            evidence = []
+            for row in rows:
+                item = dict(row)
+                item["value"] = json.loads(item.pop("value_json"))
+                evidence.append(item)
+            return {"objective": dict(objective), "verified_evidence_count": len(evidence),
+                    "verified_evidence": evidence,
+                    "progress_semantics": "EVIDENCE_ONLY_NO_AGGREGATE_SCORE"}
 
     def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
         revoked_by = _required(revoked_by, "revoked_by")
