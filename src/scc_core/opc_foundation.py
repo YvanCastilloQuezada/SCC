@@ -325,7 +325,14 @@ class OPCFoundation:
                         AND (ap.resource_scope='*' OR ap.resource_scope=?)""",
                         (agent_id, permission, resource)).fetchone()
                     if policy:
-                        decision, reason = "REQUIRES_APPROVAL", "approval_policy_matches"
+                        approved = c.execute("""SELECT 1 FROM approvals
+                            WHERE agent_id=? AND permission=? AND resource=?
+                            AND status='APPROVED' LIMIT 1""",
+                            (agent_id, permission, resource)).fetchone()
+                        if approved:
+                            decision, reason = "ALLOW", "owner_approval_recorded"
+                        else:
+                            decision, reason = "REQUIRES_APPROVAL", "approval_policy_matches"
                     else:
                         decision, reason = "ALLOW", "active_grant_matches"
             self._audit(c, agent_id, "authorization.checked", "resource", resource,
@@ -349,10 +356,14 @@ class OPCFoundation:
                         decided_by: str, note: str = "") -> None:
         decided_by = _required(decided_by, "decided_by")
         with self._tx() as c:
-            row = c.execute("SELECT status FROM approvals WHERE id=?",
-                            (approval_id,)).fetchone()
+            row = c.execute("""SELECT a.status, o.id AS owner_id
+                FROM approvals a JOIN agents g ON g.id=a.agent_id
+                JOIN opc_owner o ON o.company_id=g.company_id
+                WHERE a.id=?""", (approval_id,)).fetchone()
             if not row:
                 raise NotFoundError("approval not found")
+            if decided_by != row["owner_id"]:
+                raise ValidationError("only the registered human owner may decide this approval")
             if row["status"] != "PENDING":
                 raise ConflictError("approval is already decided")
             status = "APPROVED" if approved else "REJECTED"
@@ -361,6 +372,31 @@ class OPCFoundation:
                       (status, _now(), decided_by, note, approval_id))
             self._audit(c, decided_by, "approval.decided", "approval", approval_id,
                         status, {"note": note})
+
+    def revoke_permission(self, grant_id: str, *, revoked_by: str = "OWNER") -> None:
+        revoked_by = _required(revoked_by, "revoked_by")
+        with self._tx() as c:
+            row = c.execute("SELECT revoked_at FROM permission_grants WHERE id=?",
+                            (grant_id,)).fetchone()
+            if not row:
+                raise NotFoundError("permission grant not found")
+            if row["revoked_at"] is not None:
+                raise ConflictError("permission grant is already revoked")
+            c.execute("UPDATE permission_grants SET revoked_at=? WHERE id=?",
+                      (_now(), grant_id))
+            self._audit(c, revoked_by, "permission.revoked", "grant", grant_id, "ALLOW")
+
+    def set_agent_status(self, agent_id: str, status: str, *,
+                         changed_by: str = "OWNER") -> None:
+        if status not in {"ACTIVE", "SUSPENDED", "RETIRED"}:
+            raise ValidationError("invalid agent status")
+        with self._tx() as c:
+            row = c.execute("SELECT id FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if not row:
+                raise NotFoundError("agent not found")
+            c.execute("UPDATE agents SET status=? WHERE id=?", (status, agent_id))
+            self._audit(c, _required(changed_by, "changed_by"), "agent.status_changed",
+                        "agent", agent_id, "ALLOW", {"status": status})
 
     def list_audit_events(self, *, limit: int = 100) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or not 1 <= limit <= 1000:
