@@ -126,6 +126,123 @@ class OPCFoundationTests(unittest.TestCase):
         )
         self.assertEqual(result["reason"], "ambiguous_delegations")
 
+    def _active_budget(self, amount=1000):
+        budget = self.db.create_budget(
+            "OPS-2027", "Presupuesto operativo", "COMPANY", None,
+            period_start="2027-01-01", period_end="2027-12-31",
+            allocated_amount=amount, currency="PEN", created_by=self.owner_id,
+        )
+        self.db.activate_budget(budget, activated_by=self.owner_id)
+        return budget
+
+    def test_budget_starts_as_draft_and_requires_owner_activation(self):
+        budget = self.db.create_budget(
+            "DRAFT-01", "Presupuesto borrador", "COMPANY", None,
+            period_start="2027-01-01", period_end="2027-12-31",
+            allocated_amount=100, currency="PEN", created_by=self.owner_id,
+        )
+        with self.assertRaises(ValidationError):
+            self.db.reserve_budget(
+                budget, "REQ-1", "Compra", 10, currency="PEN", reserved_by=self.agent,
+            )
+        with self.assertRaises(ValidationError):
+            self.db.activate_budget(budget, activated_by=self.agent)
+        self.db.activate_budget(budget, activated_by=self.owner_id)
+        with self.assertRaises(ConflictError):
+            self.db.activate_budget(budget, activated_by=self.owner_id)
+
+    def test_budget_reservation_enforces_available_balance_and_currency(self):
+        budget = self._active_budget(100)
+        self.db.reserve_budget(
+            budget, "REQ-100", "Reserva inicial", 70, currency="PEN", reserved_by=self.agent,
+        )
+        with self.assertRaises(ValidationError):
+            self.db.reserve_budget(
+                budget, "REQ-200", "Exceso", 31, currency="PEN", reserved_by=self.agent,
+            )
+        with self.assertRaises(ValidationError):
+            self.db.reserve_budget(
+                budget, "REQ-300", "Moneda distinta", 10, currency="USD", reserved_by=self.agent,
+            )
+        summary = self.db.get_budget_summary(budget)
+        self.assertEqual(summary["reserved_remaining"], 70)
+        self.assertEqual(summary["available"], 30)
+
+    def test_budget_expenses_require_evidence_and_cannot_exceed_reservation(self):
+        budget = self._active_budget(200)
+        reservation = self.db.reserve_budget(
+            budget, "REQ-EXP", "Servicio técnico", 100, currency="PEN", reserved_by=self.agent,
+        )
+        with self.assertRaises(ValidationError):
+            self.db.record_budget_expense(
+                reservation, "INV-1", "Factura", 20,
+                evidence_ref=" ", recorded_by=self.agent,
+            )
+        self.db.record_budget_expense(
+            reservation, "INV-1", "Factura parcial", 40,
+            evidence_ref="evidence://invoice-1", recorded_by=self.agent,
+        )
+        with self.assertRaises(ValidationError):
+            self.db.record_budget_expense(
+                reservation, "INV-2", "Exceso", 61,
+                evidence_ref="evidence://invoice-2", recorded_by=self.agent,
+            )
+        summary = self.db.get_budget_summary(budget)
+        self.assertEqual(summary["spent"], 40)
+        self.assertEqual(summary["reserved_remaining"], 60)
+        self.assertEqual(summary["available"], 100)
+
+    def test_budget_reservation_release_returns_unused_capacity(self):
+        budget = self._active_budget(100)
+        reservation = self.db.reserve_budget(
+            budget, "REQ-REL", "Reserva liberable", 80, currency="PEN", reserved_by=self.agent,
+        )
+        self.db.record_budget_expense(
+            reservation, "INV-REL", "Gasto parcial", 30,
+            evidence_ref="evidence://invoice-rel", recorded_by=self.agent,
+        )
+        self.db.release_budget_reservation(
+            reservation, released_by=self.owner_id, reason="Solicitud cancelada",
+        )
+        summary = self.db.get_budget_summary(budget)
+        self.assertEqual(summary["spent"], 30)
+        self.assertEqual(summary["reserved_remaining"], 0)
+        self.assertEqual(summary["available"], 70)
+
+    def test_budget_cannot_close_with_open_reservations(self):
+        budget = self._active_budget(100)
+        self.db.reserve_budget(
+            budget, "REQ-OPEN", "Reserva abierta", 20, currency="PEN", reserved_by=self.agent,
+        )
+        with self.assertRaises(ConflictError):
+            self.db.close_budget(
+                budget, closed_by=self.owner_id, reason="Cierre prematuro",
+            )
+        with self.assertRaises(ValidationError):
+            self.db.close_budget(
+                budget, closed_by=self.agent, reason="Sin autoridad",
+            )
+
+    def test_budget_rejects_invalid_scope_currency_and_amount(self):
+        with self.assertRaises(NotFoundError):
+            self.db.create_budget(
+                "BAD-SCOPE", "Ámbito inexistente", "AGENT", "missing-agent",
+                period_start="2027-01-01", period_end="2027-12-31",
+                allocated_amount=100, currency="PEN", created_by=self.owner_id,
+            )
+        with self.assertRaises(ValidationError):
+            self.db.create_budget(
+                "BAD-CURRENCY", "Moneda distinta", "COMPANY", None,
+                period_start="2027-01-01", period_end="2027-12-31",
+                allocated_amount=100, currency="USD", created_by=self.owner_id,
+            )
+        with self.assertRaises(ValidationError):
+            self.db.create_budget(
+                "BAD-AMOUNT", "Importe inválido", "COMPANY", None,
+                period_start="2027-01-01", period_end="2027-12-31",
+                allocated_amount=float("inf"), currency="PEN", created_by=self.owner_id,
+            )
+
     def test_company_is_singleton_and_owner_is_created(self):
         with self.assertRaises(ConflictError):
             self.db.create_company("Segunda empresa", "Otro propietario")
