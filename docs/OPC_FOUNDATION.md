@@ -248,3 +248,13 @@ trust caller-supplied IDs. Agents may raise escalations and acknowledge
 receipt, but they cannot decide them. Recording a decision does not execute
 anything; any resulting operation must pass normal permission checks and
 consume its operation-bound approval at CAYU dispatch time.
+
+
+## Executive supervision summary
+
+`get_executive_supervision_summary()` returns separate counts by lifecycle
+state for objectives, unresolved deviations, risks, corrective actions and
+executive escalations. It also exposes the critical unresolved deviations and
+the decisions awaiting the owner. The method deliberately does not calculate
+a single organizational health score: the underlying categories have
+different meanings and must not be collapsed into an unsupported KPI.
