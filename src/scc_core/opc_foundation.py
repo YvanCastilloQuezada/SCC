@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 DECISIONS = {"ALLOW", "DENY", "REQUIRES_APPROVAL"}
 
 
@@ -280,6 +280,19 @@ class OPCFoundation:
             );
             CREATE INDEX IF NOT EXISTS idx_corrective_actions_status
               ON opc_corrective_actions(company_id,status,due_date);
+            CREATE TABLE IF NOT EXISTS opc_delegations (
+              id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES opc_company(id),
+              target_type TEXT NOT NULL CHECK(target_type IN ('AGENT','POSITION')),
+              target_id TEXT NOT NULL, decision_type TEXT NOT NULL,
+              resource_scope TEXT NOT NULL DEFAULT '*',
+              limits_json TEXT NOT NULL, effective_from TEXT NOT NULL,
+              effective_until TEXT, status TEXT NOT NULL
+                CHECK(status IN ('ACTIVE','SUSPENDED','REVOKED')),
+              reason TEXT NOT NULL, granted_by TEXT NOT NULL,
+              created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_opc_delegations_lookup
+              ON opc_delegations(company_id,target_type,target_id,decision_type,status);
             CREATE TABLE IF NOT EXISTS audit_events (
               id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL,
               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
@@ -308,7 +321,7 @@ class OPCFoundation:
             if "deviation_id" not in action_columns:
                 c.execute("ALTER TABLE opc_corrective_actions ADD COLUMN deviation_id TEXT REFERENCES opc_objective_deviations(id)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_corrective_actions_deviation ON opc_corrective_actions(deviation_id,status)")
-            c.execute("PRAGMA user_version = 6")
+            c.execute("PRAGMA user_version = 7")
 
     def _audit(self, c: sqlite3.Connection, actor: str, action: str,
                resource_type: str, resource_id: str, decision: str,
@@ -320,6 +333,170 @@ class OPCFoundation:
             (_id(), _now(), actor, action, resource_type, resource_id,
              decision, json.dumps(details or {}, sort_keys=True)),
         )
+
+    OWNER_RESERVED_DECISIONS = {
+        "COMPANY_OWNERSHIP", "LEGAL_COMMITMENT", "CONTRACT_SIGNING",
+        "BANK_ACCOUNT_ADMIN", "PAYMENT_RELEASE", "COMPANY_ADMINISTRATION",
+        "UNBOUNDED_SPEND",
+    }
+
+    def grant_delegation(
+        self, decision_type: str, *, target_type: str, target_id: str,
+        resource_scope: str = "*", limits: dict[str, Any] | None = None,
+        effective_from: str | None = None, effective_until: str | None = None,
+        granted_by: str, reason: str,
+    ) -> str:
+        """Record bounded decision authority; this never grants execution permission."""
+        decision_type = _required(decision_type, "decision_type").upper()
+        target_type = _required(target_type, "target_type").upper()
+        target_id = _required(target_id, "target_id")
+        resource_scope = _required(resource_scope, "resource_scope")
+        granted_by = _required(granted_by, "granted_by")
+        reason = _required(reason, "reason")
+        if target_type not in {"AGENT", "POSITION"}:
+            raise ValidationError("target_type must be AGENT or POSITION")
+        if decision_type in self.OWNER_RESERVED_DECISIONS:
+            raise ValidationError("decision type is reserved to the company owner")
+        limits = {} if limits is None else limits
+        if not isinstance(limits, dict):
+            raise ValidationError("limits must be an object")
+        if set(limits) - {"max_amount", "currency"}:
+            raise ValidationError("unsupported delegation limit; only max_amount and currency are supported")
+        if ("max_amount" in limits) != ("currency" in limits):
+            raise ValidationError("max_amount and currency must be supplied together")
+        normalized_limits: dict[str, Any] = {}
+        if "max_amount" in limits:
+            amount = limits["max_amount"]
+            currency = _required(limits["currency"], "currency").upper()
+            if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount < 0:
+                raise ValidationError("max_amount must be a non-negative number")
+            if len(currency) != 3:
+                raise ValidationError("currency must be an ISO alpha-3 code")
+            normalized_limits = {"max_amount": amount, "currency": currency}
+        effective_from = effective_from or _now()
+        if effective_until is not None and effective_until <= effective_from:
+            raise ValidationError("effective_until must be later than effective_from")
+        with self._tx() as c:
+            company = c.execute("SELECT id,currency FROM opc_company LIMIT 1").fetchone()
+            if not company:
+                raise NotFoundError("Create the OPC company first")
+            if target_type == "AGENT":
+                target = c.execute("SELECT company_id FROM agents WHERE id=?", (target_id,)).fetchone()
+            else:
+                target = c.execute("SELECT company_id FROM positions WHERE id=?", (target_id,)).fetchone()
+            if not target or target["company_id"] != company["id"]:
+                raise NotFoundError("delegation target not found in this company")
+            if normalized_limits and normalized_limits["currency"] != company["currency"]:
+                raise ValidationError("delegation currency must match the company's base currency")
+            key, now = _id(), _now()
+            c.execute("""INSERT INTO opc_delegations
+                (id,company_id,target_type,target_id,decision_type,resource_scope,
+                 limits_json,effective_from,effective_until,status,reason,granted_by,
+                 created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,'ACTIVE',?,?,?,?)""",
+                (key, company["id"], target_type, target_id, decision_type,
+                 resource_scope, json.dumps(normalized_limits, sort_keys=True),
+                 effective_from, effective_until, reason, granted_by, now, now))
+            self._audit(c, granted_by, "delegation.granted", "delegation", key,
+                        "ALLOW", {"target_type": target_type, "target_id": target_id,
+                                  "decision_type": decision_type, "resource_scope": resource_scope,
+                                  "limits": normalized_limits})
+            return key
+
+    def set_delegation_status(
+        self, delegation_id: str, status: str, *, changed_by: str, reason: str,
+    ) -> None:
+        status = _required(status, "status").upper()
+        changed_by, reason = _required(changed_by, "changed_by"), _required(reason, "reason")
+        if status not in {"SUSPENDED", "REVOKED", "ACTIVE"}:
+            raise ValidationError("invalid delegation status")
+        with self._tx() as c:
+            row = c.execute("SELECT status FROM opc_delegations WHERE id=?", (delegation_id,)).fetchone()
+            if not row:
+                raise NotFoundError("delegation not found")
+            if row["status"] == "REVOKED":
+                raise ConflictError("revoked delegation is terminal")
+            if row["status"] == status:
+                raise ConflictError("delegation already has this status")
+            c.execute("UPDATE opc_delegations SET status=?,updated_at=? WHERE id=?",
+                      (status, _now(), delegation_id))
+            self._audit(c, changed_by, "delegation.status_changed", "delegation",
+                        delegation_id, "ALLOW", {"from": row["status"], "to": status,
+                                                 "reason": reason})
+
+    def evaluate_delegated_decision(
+        self, agent_id: str, decision_type: str, resource: str, *,
+        amount: float | None = None, currency: str | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate delegated decision authority only; execution permission is checked separately."""
+        decision_type = _required(decision_type, "decision_type").upper()
+        resource = _required(resource, "resource")
+        if decision_type in self.OWNER_RESERVED_DECISIONS:
+            return {"decision": "DENY", "reason": "owner_reserved_decision",
+                    "agent_id": agent_id, "decision_type": decision_type, "delegation_id": None}
+        if (amount is None) != (currency is None):
+            raise ValidationError("amount and currency must be supplied together")
+        if amount is not None and (isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount < 0):
+            raise ValidationError("amount must be a non-negative number")
+        if currency is not None:
+            currency = _required(currency, "currency").upper()
+            if len(currency) != 3:
+                raise ValidationError("currency must be an ISO alpha-3 code")
+        with self._tx() as c:
+            agent = c.execute("SELECT company_id,status FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if not agent or agent["status"] != "ACTIVE":
+                decision, reason, selected = "DENY", "agent_missing_or_inactive", None
+            else:
+                assignments = c.execute("""SELECT p.id FROM agent_assignments a
+                    JOIN positions p ON p.id=a.position_id AND p.active=1
+                    WHERE a.agent_id=? AND a.ends_at IS NULL""", (agent_id,)).fetchall()
+                active_contracts = []
+                for assignment in assignments:
+                    contract = c.execute("""SELECT id FROM agent_contracts
+                        WHERE agent_id=? AND position_id=? AND status='ACTIVE'
+                        AND (ends_at IS NULL OR ends_at>?)""",
+                        (agent_id, assignment["id"], _now())).fetchone()
+                    if contract:
+                        active_contracts.append(assignment["id"])
+                if not active_contracts:
+                    decision, reason, selected = "DENY", "active_assignment_and_contract_required", None
+                else:
+                    clauses = ["company_id=?", "decision_type=?", "status='ACTIVE'",
+                               "effective_from<=?", "(effective_until IS NULL OR effective_until>?)",
+                               "(resource_scope='*' OR resource_scope=?)",
+                               "((target_type='AGENT' AND target_id=?)"]
+                    params: list[Any] = [agent["company_id"], decision_type, _now(), _now(),
+                                         resource, agent_id]
+                    if active_contracts:
+                        clauses.append(" OR (target_type='POSITION' AND target_id IN (" +
+                                       ",".join("?" for _ in active_contracts) + "))")
+                        params.extend(active_contracts)
+                    clauses.append(")")
+                    rows = c.execute("SELECT * FROM opc_delegations WHERE " + " AND ".join(clauses),
+                                     params).fetchall()
+                    if len(rows) != 1:
+                        decision = "DENY"
+                        reason = "no_matching_delegation" if not rows else "ambiguous_delegations"
+                        selected = None
+                    else:
+                        selected = rows[0]
+                        limits = json.loads(selected["limits_json"])
+                        if "max_amount" in limits:
+                            if amount is None or currency is None:
+                                decision, reason = "DENY", "amount_and_currency_required"
+                            elif currency != limits["currency"]:
+                                decision, reason = "DENY", "currency_mismatch"
+                            elif amount > limits["max_amount"]:
+                                decision, reason = "DENY", "delegated_amount_limit_exceeded"
+                            else:
+                                decision, reason = "ALLOW", "delegation_limit_satisfied"
+                        else:
+                            decision, reason = "ALLOW", "active_delegation_matches"
+            self._audit(c, agent_id, "delegation.evaluated", "decision",
+                        resource, decision, {"decision_type": decision_type, "reason": reason})
+            return {"decision": decision, "reason": reason, "agent_id": agent_id,
+                    "decision_type": decision_type, "resource": resource,
+                    "delegation_id": selected["id"] if selected else None}
 
     def create_company(self, legal_name: str, owner_name: str, *,
                        country_code: str = "PE", currency: str = "PEN",
