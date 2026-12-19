@@ -10,6 +10,7 @@ from scc_core.cayu_opportunity_policy import (
     build_execution_authorization_verifier,
 )
 from scc_core.errors import ValidationError
+from scc_core.execution_governance import opportunity_request_digest
 
 
 PAYLOAD = {
@@ -126,7 +127,11 @@ def test_authorization_verifier_reads_and_binds_durable_scc_authorization():
         decision="ALLOW",
         revoked_at=None,
         expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
-        request_digest="d" * 64,
+        request_digest=opportunity_request_digest(
+            project_id="project-001", plan_id="plan-001", scc_task_id="task-001",
+            request_id="request-001", idea="Evaluate a governed opportunity.",
+            context={"domain": "software"},
+        ),
         limits={"allowed_actions": ["opportunity.evaluate"], "max_tokens": 50000},
     )
 
@@ -140,11 +145,11 @@ def test_authorization_verifier_reads_and_binds_durable_scc_authorization():
     )
     assert verifier(
         "project-001", "plan-001", "task-001", "principal-001",
-        "approval-001", "d" * 64,
+        "approval-001", dict(PAYLOAD),
     ) is True
     assert verifier(
         "project-001", "plan-001", "task-001", "other-principal",
-        "approval-001", "d" * 64,
+        "approval-001", dict(PAYLOAD),
     ) is False
 
 
@@ -158,7 +163,11 @@ def test_authorization_verifier_denies_expired_revoked_or_underfunded_records():
         decision="ALLOW",
         revoked_at=None,
         expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
-        request_digest="d" * 64,
+        request_digest=opportunity_request_digest(
+            project_id="project-001", plan_id="plan-001", scc_task_id="task-001",
+            request_id="request-001", idea="Evaluate a governed opportunity.",
+            context={"domain": "software"},
+        ),
         limits={"allowed_actions": ["opportunity.evaluate"], "max_tokens": 30000},
     )
 
