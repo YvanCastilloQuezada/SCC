@@ -158,6 +158,7 @@ class CayuIPCTransport:
     def health(self) -> dict[str, Any]:
         """Verify that the CAYU 0.28.0 gateway is serving the opportunity contract."""
         result = self._call("health", {})
+        gpu_models = result.get("gpu_models")
         if (
             result.get("status") != "ok"
             or result.get("task_type") != "scc.opportunity.evaluate"
@@ -165,8 +166,15 @@ class CayuIPCTransport:
             or not {"submit_task", "inspect_task", "read_artifact"}.issubset(
                 set(result["operations"])
             )
+            or not isinstance(gpu_models, dict)
+            or not isinstance(gpu_models.get("gpu3060"), str)
+            or not gpu_models["gpu3060"].strip()
+            or not isinstance(gpu_models.get("gpu_a400"), str)
+            or not gpu_models["gpu_a400"].strip()
         ):
-            raise RuntimeUnavailableError("Cayu native gateway health contract mismatch")
+            raise RuntimeUnavailableError(
+                "Cayu native gateway or dual-GPU preflight contract mismatch"
+            )
         return result
 
     def submit_task(self, payload: dict[str, Any]) -> dict[str, Any]:
