@@ -260,6 +260,12 @@ def verify_cayu_opportunity_evidence(
     if not isinstance(request_payload, dict):
         raise CayuEvidenceError("persisted SCC opportunity payload is missing")
 
+    def request_text(field: str) -> str:
+        value = request_payload.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise CayuEvidenceError(f"persisted SCC payload is missing {field}")
+        return value.strip()
+
     if (
         raw.get("id") != runtime_id
         or raw.get("runtime_execution_id") != runtime_id
@@ -291,10 +297,10 @@ def verify_cayu_opportunity_evidence(
         raise CayuEvidenceError("CAYU result omitted its receipt or usage evidence")
     for field, expected in (
         ("project_id", identity["project_id"]),
-        ("plan_id", request_payload.get("plan_id")),
+        ("plan_id", request_text("plan_id")),
         ("scc_task_id", identity["task_id"]),
-        ("request_id", request_payload.get("request_id")),
-        ("authorization_ref", request_payload.get("authorization_ref")),
+        ("request_id", request_text("request_id")),
+        ("authorization_ref", request_text("authorization_ref")),
         ("task_id", runtime_id),
     ):
         if receipt.get(field) != expected:
@@ -392,11 +398,11 @@ def verify_cayu_opportunity_evidence(
         or dossier_digest != receipt.get("dossier_digest_sha256")
         or dossier.get("contract") != "scc.opportunity.evaluation.v1"
         or dossier.get("project_id") != identity["project_id"]
-        or dossier.get("plan_id") != request_payload.get("plan_id")
+        or dossier.get("plan_id") != request_text("plan_id")
         or dossier.get("scc_task_id") != identity["task_id"]
-        or dossier.get("request_id") != request_payload.get("request_id")
-        or dossier.get("authorization_ref") != request_payload.get("authorization_ref")
-        or dossier.get("idea") != request_payload.get("idea")
+        or dossier.get("request_id") != request_text("request_id")
+        or dossier.get("authorization_ref") != request_text("authorization_ref")
+        or dossier.get("idea") != request_text("idea")
         or dossier.get("verification_status") != "VERIFIED"
         or dossier.get("human_decision_required") is not True
     ):
