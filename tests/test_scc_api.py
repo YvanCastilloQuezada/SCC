@@ -177,6 +177,70 @@ class SCCAPITests(unittest.TestCase):
         self.assertNotIn("principal_id", body)
         self.assertNotIn("revocation_reason", body)
 
+    def test_dispatch_intent_submission_lifecycle_api_is_fenced(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "Fenced dispatch"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Dispatchable task"
+        })
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Dispatch"
+        })
+        _, plan = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [{"task_id": task["task_id"]}]},
+        )
+        self.request("POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {})
+        governance = ExecutionGovernanceStore(self.service.store.database)
+        authorization = governance.authorize(
+            project_id=project["project_id"], plan_id=plan["plan_id"],
+            task_id=task["task_id"], principal_id="scc-api-service",
+            decision="ALLOW", policy_version="test-v1",
+            limits={"max_tokens": 10000},
+            expires_at="2099-01-01T00:00:00+00:00",
+            request_digest="c" * 64,
+        )
+        intent, _ = governance.create_intent(
+            authorization.authorization_id,
+            idempotency_key="fenced-dispatch-api",
+            request_digest="c" * 64,
+        )
+        claim_result, claim = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/claim",
+            {"worker_id": "cayu-bridge-1", "lease_seconds": 60},
+        )
+        self.assertEqual(claim_result["status"], "200 OK")
+        self.assertEqual(claim["state"], "CLAIMED")
+        self.assertEqual(claim["fencing_token"], 1)
+
+        stale_result, _ = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/submission-started",
+            {"worker_id": "other-worker", "fencing_token": 1},
+        )
+        self.assertEqual(stale_result["status"], "409 Conflict")
+
+        start_result, started = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/submission-started",
+            {"worker_id": "cayu-bridge-1", "fencing_token": 1},
+        )
+        self.assertEqual(start_result["status"], "200 OK")
+        self.assertEqual(started["state"], "SUBMISSION_STARTED")
+
+        record_result, recorded = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/runtime-submission",
+            {"runtime_name": "cayu", "runtime_execution_id": "cayu-task-001", "status": "QUEUED"},
+        )
+        self.assertEqual(record_result["status"], "200 OK")
+        self.assertEqual(recorded["state"], "SUBMITTED")
+        self.assertEqual(recorded["runtime_execution_id"], "cayu-task-001")
+
+    def test_dispatch_intent_submission_lifecycle_requires_bearer_auth(self):
+        result, body = self.request(
+            "POST", "/v1/execution-dispatch-intents/intent-1/claim",
+            {"worker_id": "worker-1", "lease_seconds": 60}, token="wrong",
+        )
+        self.assertEqual(result["status"], "401 Unauthorized")
+        self.assertEqual(body["error"], "unauthorized")
+
     def test_execution_dispatch_intent_read_api_returns_minimal_status(self):
         _, project = self.request("POST", "/v1/projects", {"name": "Dispatch API"})
         _, task = self.request("POST", "/v1/tasks", {
