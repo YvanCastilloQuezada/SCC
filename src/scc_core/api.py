@@ -339,7 +339,7 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                 "status": "SUBMITTED",
                 "recovered": True,
             }, "202 Accepted"
-        if intent.state not in {"PREPARED", "SUBMISSION_STARTED", "UNKNOWN"}:
+        if intent.state not in {"PREPARED", "CLAIMED", "SUBMISSION_STARTED", "UNKNOWN"}:
             raise ConflictError("Dispatch intent is not in a dispatchable state")
 
         payload = dict(body)
