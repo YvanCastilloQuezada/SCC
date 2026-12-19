@@ -86,6 +86,53 @@ def _fixture():
         "model_calls": 5,
         "unmeasured_model_calls": 0,
     }
+    agents = {
+        "strategic": "opc.strategy",
+        "technical": "sdlc.technical_feasibility",
+        "financial": "sdlc.financial_feasibility",
+    }
+    opinions = {}
+    for role, agent_id in agents.items():
+        opinion = {
+            "role": role,
+            "agent_id": agent_id,
+            "position": "CONDITIONAL",
+            "summary": f"{role} assessment",
+            "evidence": [{"claim": "A testable claim", "source_ref": "source-1"}],
+            "assumptions": [],
+            "risks": [],
+            "questions": [],
+            "confidence": 0.7,
+            "session_ref": f"session-{role}",
+        }
+        opinion["digest_sha256"] = _sha(_canonical(opinion))
+        opinions[role] = opinion
+
+    red_team = {
+        "agent_id": "sdlc.red_team",
+        "session_ref": "session-red-team",
+        "summary": "Adversarial review",
+        "objections": ["Validate the key assumption"],
+        "unresolved_questions": ["Who owns implementation?"],
+        "risks": ["Execution risk"],
+        "affected_opinions": ["strategic"],
+    }
+    red_team["digest_sha256"] = _sha(_canonical(red_team))
+    integrator = {
+        "agent_id": "sdlc.committee_moderator",
+        "session_ref": "session-integrator",
+        "recommendation": "PIVOT",
+        "executive_summary": "Proceed only after validation",
+        "evidence": [{"claim": "A testable claim", "source_ref": "source-1"}],
+        "assumptions": [],
+        "risks": ["Execution risk"],
+        "unresolved_questions": ["Who owns implementation?"],
+        "opinion_digests": {
+            role: opinions[role]["digest_sha256"] for role in agents
+        },
+        "red_team_digest": red_team["digest_sha256"],
+    }
+    integrator["digest_sha256"] = _sha(_canonical(integrator))
     dossier = {
         "contract": "scc.opportunity.evaluation.v1",
         "project_id": "project-1",
@@ -94,8 +141,9 @@ def _fixture():
         "request_id": "request-1",
         "authorization_ref": "auth-1",
         "idea": "Evaluate a service",
-        "verification_status": "VERIFIED",
-        "human_decision_required": True,
+        "opinions": opinions,
+        "red_team": red_team,
+        "integrator": integrator,
         "phase_status": {
             "1_independent_assessments": "COMPLETED",
             "2_adversarial_review": "COMPLETED",
@@ -103,11 +151,9 @@ def _fixture():
             "4_contract_verification": "VERIFIED",
             "5_scc_governance_handoff": "PENDING_SCC_DECISION",
         },
-        "opinions": {
-            "strategic": {}, "technical": {}, "financial": {},
-        },
-        "red_team": {},
-        "integrator": {"recommendation": "PIVOT"},
+        "verification_status": "VERIFIED",
+        "human_decision_required": True,
+        "created_at": "2026-12-19T12:00:00+00:00",
     }
     dossier["digest_sha256"] = _sha(_canonical(dossier))
     content = _canonical(dossier)
