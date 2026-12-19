@@ -105,10 +105,11 @@ runtime dispatch grant.
 The repository includes
 `examples/run_dual_gpu_opportunity.py`, which creates an isolated demo
 database and published one-task plan, displays the exact scope and token
-ceiling, and requires the operator to type `AUTORIZO` before creating the
-approval record and dispatching. It refuses to overwrite an existing demo
-database. This is a controlled demonstration, not an unattended production
-approval service.
+ceiling, and requires the local operator to type `AUTORIZO` before creating
+the approval record and dispatching. It refuses to overwrite an existing demo
+database. The principal ID is supplied by the operator; the script does not
+authenticate that identity. It is a controlled local demonstration, not the
+production authenticated SCC approval/API path.
 
 The policy reserves tokens only. It does not reserve monetary cost because no
 local GPU pricing model is configured. The reservation is a total workflow
