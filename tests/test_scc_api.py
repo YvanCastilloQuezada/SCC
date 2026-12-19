@@ -177,6 +177,47 @@ class SCCAPITests(unittest.TestCase):
         self.assertNotIn("principal_id", body)
         self.assertNotIn("revocation_reason", body)
 
+    def test_execution_dispatch_intent_read_api_returns_minimal_status(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "Dispatch API"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Dispatchable evaluation"
+        })
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Evaluate dispatch"
+        })
+        _, plan = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [{"task_id": task["task_id"]}]},
+        )
+        self.request("POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {})
+        governance = ExecutionGovernanceStore(self.service.store.database)
+        authorization = governance.authorize(
+            project_id=project["project_id"],
+            plan_id=plan["plan_id"],
+            task_id=task["task_id"],
+            principal_id="scc-api-service",
+            decision="ALLOW",
+            policy_version="test-v1",
+            limits={"max_tokens": 10000},
+            expires_at="2099-01-01T00:00:00+00:00",
+            request_digest="b" * 64,
+        )
+        intent, created = governance.create_intent(
+            authorization.authorization_id,
+            idempotency_key="dispatch-api-test",
+            request_digest="b" * 64,
+        )
+        self.assertTrue(created)
+        result, body = self.request(
+            "GET", f"/v1/execution-dispatch-intents/{intent.intent_id}"
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(body["intent_id"], intent.intent_id)
+        self.assertEqual(body["authorization_id"], authorization.authorization_id)
+        self.assertEqual(body["state"], "PREPARED")
+        self.assertIsNone(body["runtime_execution_id"])
+        self.assertNotIn("claim_owner", body)
+
     def test_execution_authorization_read_api_is_not_found_for_unknown_id(self):
         result, body = self.request(
             "GET", "/v1/execution-authorizations/auth-does-not-exist"
