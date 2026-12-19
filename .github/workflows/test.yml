@@ -8,7 +8,7 @@ on:
 
 jobs:
   authority-gate:
-    name: authority, native CAYU IPC, dual-GPU policy and evidence
+    name: SCC authority, CAYU HTTP governance, reconciliation and dual-GPU policy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,4 +34,8 @@ jobs:
             tests/test_scc_cayu_ipc.py \
             tests/test_scc_cayu_native_integration.py \
             tests/test_scc_cayu_opportunity_evidence.py \
-            tests/test_scc_cayu_opportunity_policy.py
+            tests/test_scc_cayu_opportunity_policy.py \
+            tests/test_scc_api.py \
+            tests/test_scc_execution_governance.py \
+            tests/test_scc_opportunity_reconciliation.py \
+            tests/test_cayu_opportunity_http_transport.py
