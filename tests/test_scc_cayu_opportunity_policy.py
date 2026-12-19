@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from scc_core.cayu_opportunity_policy import OpportunityEvaluationPolicy
+from scc_core.cayu_opportunity_policy import (
+    OpportunityEvaluationPolicy,
+    build_execution_authorization_verifier,
+)
 from scc_core.errors import ValidationError
 
 
@@ -110,3 +114,69 @@ def test_policy_requires_explicit_positive_token_budget_and_verifier():
         )
     with pytest.raises(ValidationError):
         OpportunityEvaluationPolicy(max_tokens=50000, authorization_ref_verifier=None)
+
+
+def test_authorization_verifier_reads_and_binds_durable_scc_authorization():
+    authorization = SimpleNamespace(
+        authorization_id="approval-001",
+        project_id="project-001",
+        plan_id="plan-001",
+        task_id="task-001",
+        principal_id="principal-001",
+        decision="ALLOW",
+        revoked_at=None,
+        expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+        request_digest="d" * 64,
+        limits={"allowed_actions": ["opportunity.evaluate"], "max_tokens": 50000},
+    )
+
+    class Governance:
+        def get_authorization(self, authorization_id):
+            assert authorization_id == "approval-001"
+            return authorization
+
+    verifier = build_execution_authorization_verifier(
+        Governance(), required_max_tokens=40000
+    )
+    assert verifier(
+        "project-001", "plan-001", "task-001", "principal-001",
+        "approval-001", "d" * 64,
+    ) is True
+    assert verifier(
+        "project-001", "plan-001", "task-001", "other-principal",
+        "approval-001", "d" * 64,
+    ) is False
+
+
+def test_authorization_verifier_denies_expired_revoked_or_underfunded_records():
+    authorization = SimpleNamespace(
+        authorization_id="approval-001",
+        project_id="project-001",
+        plan_id="plan-001",
+        task_id="task-001",
+        principal_id="principal-001",
+        decision="ALLOW",
+        revoked_at=None,
+        expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+        request_digest="d" * 64,
+        limits={"allowed_actions": ["opportunity.evaluate"], "max_tokens": 30000},
+    )
+
+    class Governance:
+        def get_authorization(self, authorization_id):
+            return authorization
+
+    verifier = build_execution_authorization_verifier(
+        Governance(), required_max_tokens=40000
+    )
+    args = (
+        "project-001", "plan-001", "task-001", "principal-001",
+        "approval-001", "d" * 64,
+    )
+    assert verifier(*args) is False
+    authorization.limits["max_tokens"] = 50000
+    authorization.revoked_at = datetime.now(timezone.utc).isoformat()
+    assert verifier(*args) is False
+    authorization.revoked_at = None
+    authorization.expires_at = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    assert verifier(*args) is False
