@@ -189,6 +189,13 @@ def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
 
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
            query: dict[str, list[str]], body: dict[str, Any]):
+    if method == "GET" and path.startswith("/v1/execution-authorizations/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[2]:
+            from .execution_governance import ExecutionGovernanceStore
+            governance = ExecutionGovernanceStore(service.store.database)
+            return governance.get_authorization(parts[2]), "200 OK"
+
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
 
