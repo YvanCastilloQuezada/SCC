@@ -17,6 +17,8 @@ IDENTITY = {
     "operation_id": "operation-001",
     "task_id": "task-001",
     "actor_id": "principal-001",
+    "action": "opportunity.evaluate",
+    "payload_digest": "d" * 64,
 }
 
 
@@ -72,17 +74,13 @@ def test_inspect_task_sends_identity_resolved_from_scc_store(tmp_path):
         assert request["operation"] == "inspect_task"
         assert request["payload"] == {
             "runtime_execution_id": "runtime-001",
-            **IDENTITY,
+            **{key: IDENTITY[key] for key in ("project_id", "operation_id", "task_id", "actor_id")},
         }
         return {
             "id": "runtime-001",
             "runtime_execution_id": "runtime-001",
-            **IDENTITY,
-            "scc": {
-                **IDENTITY,
-                "action": "opportunity.evaluate",
-                "payload_digest": "d" * 64,
-            },
+            **{key: IDENTITY[key] for key in ("project_id", "operation_id", "task_id", "actor_id")},
+            "scc": dict(IDENTITY),
         }
 
     thread, errors = _serve_once(socket_path, response, captured)
@@ -110,12 +108,14 @@ def test_read_artifact_decodes_and_rechecks_exact_content_digest(tmp_path):
         assert request["operation"] == "read_artifact"
         assert request["payload"] == {
             "runtime_execution_id": "runtime-002",
-            **IDENTITY,
+            **{key: IDENTITY[key] for key in ("project_id", "operation_id", "task_id", "actor_id")},
+            "action": IDENTITY["action"],
+            "payload_digest": IDENTITY["payload_digest"],
             "artifact_id": "artifact-001",
         }
         return {
             "runtime_execution_id": "runtime-002",
-            **IDENTITY,
+            **{key: IDENTITY[key] for key in ("project_id", "operation_id", "task_id", "actor_id")},
             "artifact_id": "artifact-001",
             "size_bytes": len(content),
             "content_type": "application/json",
