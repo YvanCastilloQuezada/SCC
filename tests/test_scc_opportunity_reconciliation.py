@@ -44,6 +44,7 @@ def _fixture():
         runtime_execution_id="cayu-task-1",
         state="RECONCILING",
         fencing_token=7,
+        updated_at="2026-12-19T12:00:00+00:00",
     )
     task_input = {
         "project_id": "project-1",
