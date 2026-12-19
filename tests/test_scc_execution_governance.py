@@ -77,6 +77,49 @@ class ExecutionGovernanceTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.governance.list_recovery_candidate_ids(offset=-1)
 
+    def test_reconciliation_candidate_query_excludes_submission_recovery_and_other_runtimes(self):
+        BudgetLedger(self.database)
+        auth = self._authorize(limits={})
+        eligible, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="poll-cayu",
+            request_digest="auth-request-digest",
+        )
+        no_identity, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="poll-no-identity",
+            request_digest="auth-request-digest",
+        )
+        other_runtime, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="poll-other-runtime",
+            request_digest="auth-request-digest",
+        )
+        terminal, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="poll-terminal",
+            request_digest="auth-request-digest",
+        )
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE dispatch_intents SET state='SUBMITTED',runtime_name='cayu',runtime_execution_id='cayu-1' WHERE intent_id=?",
+                (eligible.intent_id,),
+            )
+            conn.execute(
+                "UPDATE dispatch_intents SET state='SUBMISSION_STARTED' WHERE intent_id=?",
+                (no_identity.intent_id,),
+            )
+            conn.execute(
+                "UPDATE dispatch_intents SET state='SUBMITTED',runtime_name='other',runtime_execution_id='other-1' WHERE intent_id=?",
+                (other_runtime.intent_id,),
+            )
+            conn.execute(
+                "UPDATE dispatch_intents SET state='FAILED',runtime_name='cayu',runtime_execution_id='cayu-2' WHERE intent_id=?",
+                (terminal.intent_id,),
+            )
+        self.assertEqual(
+            self.governance.list_reconciliation_candidate_ids(limit=20),
+            (eligible.intent_id,),
+        )
+        with self.assertRaises(ValidationError):
+            self.governance.list_reconciliation_candidate_ids(limit=501)
+
     def test_draft_plan_cannot_be_authorized(self):
         director = ProjectDirectorStore(self.database)
         objective = director.create_objective(self.project.project_id, "Draft objective")
