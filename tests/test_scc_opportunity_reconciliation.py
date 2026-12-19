@@ -180,6 +180,8 @@ def _fixture():
     }
     result = {
         "status": "READY_FOR_SCC_REVIEW",
+        "workflow": "scc-opportunity-evaluation-five-phase",
+        "workflow_status": "COMPLETED",
         "authorization_id": "auth-1",
         "dispatch_intent_id": "intent-1",
         "runtime_execution_id": "cayu-task-1",
