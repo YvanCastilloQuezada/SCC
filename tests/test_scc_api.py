@@ -173,6 +173,9 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(body["decision"], "ALLOW")
         self.assertEqual(body["request_digest"], "a" * 64)
         self.assertIsNone(body["revoked_at"])
+        self.assertEqual(body["policy_version"], "test-v1")
+        self.assertNotIn("principal_id", body)
+        self.assertNotIn("revocation_reason", body)
 
     def test_execution_authorization_read_api_is_not_found_for_unknown_id(self):
         result, body = self.request(
