@@ -1,5 +1,72 @@
 # SCC–Cayu Adapter Contract
 
+> **Implementación vigente (2026-12-19):** el destino de integración es CAYU
+> 0.28.0 mediante IPC Unix local. El contenido conceptual restante de este
+> documento define responsabilidades y garantías; no debe interpretarse como
+> un esquema HTTP nativo de CAYU.
+
+## Binding vigente: CAYU 0.28.0
+
+- Repositorio ejecutor: `YvanCastilloQuezada/SCC-CAYU`, rama
+  `feature/opc-agent-catalog-v1`.
+- Cliente SCC: `src/scc_core/cayu_ipc.py`.
+- Constructor: `src/scc_core/cayu_native_integration.py`.
+- Política restringida: `src/scc_core/cayu_opportunity_policy.py`.
+- Verificación de evidencia: `src/scc_core/cayu_evidence_verifier.py`.
+- Gateway CAYU: `cayu-app/integrations/ipc_server.py`.
+- Worker CAYU: tipo de tarea `scc.opportunity.evaluate`.
+
+### Protocolo y correlación
+
+SCC envía `submit_task`, consulta `inspect_task` y recupera el artefacto
+publicado mediante `read_artifact`. La identidad de inspección no se acepta
+del runtime: el cliente SCC la resuelve desde su propia tabla de operaciones
+usando `runtime_execution_id`. Si no existe una correlación única, la
+consulta falla cerrada.
+
+El digest de la operación es el calculado por
+`SQLiteStore.digest_operation_request` sobre
+`project_id`, `task_id`, `actor_id`, `action` y `payload`. CAYU verifica
+el mismo contrato antes de crear la tarea. No se debe sustituir por un digest
+calculado únicamente sobre el objeto interno `request`.
+
+El gateway local usa Unix socket, `SO_PEERCRED`, UID permitido y permisos
+0600. SCC y CAYU deben ejecutarse bajo el mismo UID. Esto delimita por cuenta
+del sistema operativo, no por proceso; para producción se requiere una cuenta
+de servicio dedicada. No se debe exponer el socket por red.
+
+### Artefactos y presupuesto
+
+CAYU publica el dossier en su ArtifactStore y devuelve un recibo con
+`artifact_id`, `content_digest_sha256` y `dossier_digest_sha256`. SCC
+recupera los bytes mediante `read_artifact`, verifica identidad, tamaño,
+metadatos y vuelve a calcular ambos digests. El gateway limita actualmente
+la transferencia a 512 KiB por artefacto.
+
+El workflow registra uso por paso para `strategic`, `technical`,
+`financial`, `red_team` e `integrator`. SCC solo liquida una reserva de
+tokens cuando todos los pasos informan uso medido y
+`unmeasured_model_calls=0`. La política reserva tokens, no coste monetario:
+no hay una tarifa local configurada. Si el uso no puede medirse, la
+reconciliación no debe liquidar la reserva.
+
+### Autorización y habilitación
+
+`OpportunityEvaluationPolicy` solo permite `opportunity.evaluate`, valida
+la forma del payload y reserva un límite total explícito de tokens. Requiere
+un callback `authorization_ref_verifier` conectado a la fuente de aprobación
+autoritativa de SCC. Sin ese callback, ante una respuesta falsa o ante un
+error del verificador, la decisión es DENY. No sustituirlo por un callback que
+siempre devuelva verdadero.
+
+`build_native_cayu_scc_integration` conserva
+`execution_enabled=False` y `DenyByDefaultExecutionPolicy` como valores
+predeterminados. El despliegue 0.28.0 todavía requiere cualificación E2E en el
+host, incluido el flujo de autorización, presupuesto, GPU, recuperación y
+decisión humana. El PR del cliente SCC sigue sin fusionarse.
+
+---
+
 **Estado:** IMPLEMENTACIÓN CORE DISPONIBLE — PENDIENTE DE CUALIFICACIÓN E2E EN EL DESPLIEGUE
 **Componente:** SCC-Cayu Adapter
 **Responsabilidad:** traducir órdenes gobernadas de SCC a operaciones de ejecución Cayu.
