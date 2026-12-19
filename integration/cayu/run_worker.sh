@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# LEGACY: early CAYU 0.27.0 in-process/HTTP integration.
+# Do not use for CAYU 0.28.0; run the worker from the SCC-CAYU repository.
 ROOT="/home/arki/SCC"
 ENV_FILE="$ROOT/integration/cayu/.env"
 if [ ! -f "$ENV_FILE" ]; then
