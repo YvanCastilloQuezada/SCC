@@ -1009,6 +1009,33 @@ class ExecutionGovernanceStore:
             ).fetchall()
         return tuple(row["intent_id"] for row in rows)
 
+    def list_reconciliation_candidate_ids(
+        self, *, limit: int = 20, offset: int = 0,
+    ) -> tuple[str, ...]:
+        """List only persisted CAYU identities eligible for readback reconciliation.
+
+        Submission recovery without a runtime identity is intentionally excluded;
+        it belongs to the dispatch recovery state machine, not the CAYU poller.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValidationError("limit must be between 1 and 500")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValidationError("offset must be a non-negative integer")
+        with closing(self._connect()) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            rows = conn.execute(
+                """SELECT d.intent_id
+                   FROM dispatch_intents AS d
+                   LEFT JOIN budget_reservations AS b ON b.intent_id=d.intent_id
+                   WHERE d.runtime_name='cayu'
+                     AND d.runtime_execution_id IS NOT NULL
+                     AND d.state IN ('SUBMITTED','UNKNOWN','RECONCILING')
+                   ORDER BY d.updated_at ASC, d.intent_id ASC
+                   LIMIT ? OFFSET ?""",
+                (limit, offset),
+            ).fetchall()
+        return tuple(row["intent_id"] for row in rows)
+
     def get_intent(self, intent_id: str) -> DispatchIntent:
         with closing(self._connect()) as conn:
             row = conn.execute(
