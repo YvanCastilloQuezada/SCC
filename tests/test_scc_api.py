@@ -276,6 +276,12 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(start_result["status"], "200 OK")
         self.assertEqual(started["state"], "SUBMISSION_STARTED")
 
+        stale_record, _ = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/runtime-submission",
+            {"worker_id": "stale-worker", "fencing_token": 1, "runtime_name": "cayu", "runtime_execution_id": "stale-task", "status": "QUEUED"},
+        )
+        self.assertEqual(stale_record["status"], "409 Conflict")
+
         record_result, recorded = self.request(
             "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/runtime-submission",
             {"worker_id": "cayu-bridge-1", "fencing_token": 1, "runtime_name": "cayu", "runtime_execution_id": "cayu-task-001", "status": "QUEUED"},
