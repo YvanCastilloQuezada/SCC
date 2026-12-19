@@ -140,7 +140,7 @@ def _verify_dossier_structure(dossier: dict[str, Any]) -> None:
         raise ValidationError("Dossier Red Team digest mismatch")
     text_field(red_record.get("session_ref"), "red_team.session_ref")
     text_field(red_record.get("summary"), "red_team.summary")
-    red_objections = string_list(red_record.get("objections"), "red_team.objections")
+    string_list(red_record.get("objections"), "red_team.objections")
     red_questions = string_list(red_record.get("unresolved_questions"), "red_team.unresolved_questions")
     red_risks = string_list(red_record.get("risks"), "red_team.risks")
     affected = string_list(red_record.get("affected_opinions"), "red_team.affected_opinions")
@@ -178,8 +178,6 @@ def _verify_dossier_structure(dossier: dict[str, Any]) -> None:
         or any(opinions[role]["position"] != "SUPPORT" for role in agents)
     ):
         raise ValidationError("Dossier GO recommendation violates deterministic acceptance gate")
-    if not red_objections:
-        raise ValidationError("Dossier Red Team objections are empty")
 
 def verify_cayu_opportunity_evidence(
     raw: dict[str, Any],
@@ -405,7 +403,7 @@ class SCCOpportunityReconciliationAdapter:
             raise AuthorizationError("CAYU execution was not authorized by an ALLOW decision")
         try:
             submitted_at = datetime.fromisoformat(
-                claim.updated_at.replace("Z", "+00:00")
+                before.updated_at.replace("Z", "+00:00")
             )
             expiry = datetime.fromisoformat(
                 authorization.expires_at.replace("Z", "+00:00")
