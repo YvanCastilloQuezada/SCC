@@ -85,6 +85,9 @@ class NativeCayuIntegrationTests(unittest.TestCase):
         self.assertEqual(resolved.project_id, project.project_id)
         self.assertEqual(resolved.task_id, task.task_id)
         self.assertEqual(resolved.actor_id, "principal-001")
+        persisted_request = self.store.get_operation_request(operation.operation_id)
+        self.assertEqual(persisted_request.payload, payload)
+        self.assertEqual(persisted_request.payload_digest, request.payload_digest)
 
     def test_requires_absolute_socket_path(self):
         with self.assertRaises(ValidationError):
