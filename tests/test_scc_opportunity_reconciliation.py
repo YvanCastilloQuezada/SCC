@@ -30,7 +30,6 @@ def _fixture():
         decision="ALLOW",
         expires_at="2026-12-19T12:30:00+00:00",
         revoked_at="2026-12-19T12:20:00+00:00",
-        revoked_at="2026-12-19T12:20:00+00:00",
         policy_version="opc-v1",
         limits={"max_tokens": 1000},
     )
