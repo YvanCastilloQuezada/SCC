@@ -19,9 +19,25 @@ All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
 | GET | `/v1/tasks?project_id=&status=&limit=&offset=` | Query tasks |
 | GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
 | POST | `/v1/operations/dispatch` | Request authorized dispatch |
+| GET | `/v1/execution-authorizations/{authorization_id}` | Read the canonical SCC execution authorization record for an internal trusted service |
 
 | GET | `/v1/projects/{project_id}/contradictions?status=&limit=&offset=` | Paginated contradiction review cases for one project; optional status: PENDING_REVIEW or REVIEWED |
 | GET | `/v1/projects/{project_id}/contradictions/{case_id}/dossier` | Read-only contradiction provenance dossier, strictly scoped to the supplied project and case |
+
+
+## Execution authorization lookup
+
+The read-only route
+`GET /v1/execution-authorizations/{authorization_id}` returns the canonical
+`ExecutionAuthorization` record from SCC's `ExecutionGovernanceStore`. It is
+protected by the same SCC service bearer token as the other internal routes.
+CAYU may use this route through its SCC authorization adapter to verify the
+record's project, plan, task, decision, request digest, expiry and revocation
+state before execution. The route does not create, renew, or revoke permissions.
+A missing authorization returns `404 Not Found`; callers must fail closed on
+any non-success response or inability to reach SCC. This shared bearer-token
+boundary is intended for trusted internal service traffic only and must not be
+exposed directly to untrusted clients.
 
 ## Project contradiction listing route
 
