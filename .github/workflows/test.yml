@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, feat/scc-authority-gate]
+    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening]
 
 jobs:
   authority-gate:
@@ -28,4 +28,8 @@ jobs:
             tests/test_scc_operation_authority.py \
             tests/test_scc_reconciliation.py \
             tests/test_scc_cayu_evidence_verifier.py \
-            tests/test_scc_cayu_evidence_verifier_payload.py
+            tests/test_scc_cayu_evidence_verifier_payload.py \
+            tests/test_scc_cayu_ipc.py \
+            tests/test_scc_cayu_native_integration.py \
+            tests/test_scc_cayu_opportunity_evidence.py \
+            tests/test_scc_cayu_opportunity_policy.py
