@@ -214,6 +214,28 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
 
+    if method == "GET" and path.startswith("/v1/execution-dispatch-intents/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[2]:
+            from .execution_governance import ExecutionGovernanceStore
+            governance = ExecutionGovernanceStore(service.store.database)
+            intent = governance.get_intent(parts[2])
+            return {
+                "intent_id": intent.intent_id,
+                "authorization_id": intent.authorization_id,
+                "project_id": intent.project_id,
+                "plan_id": intent.plan_id,
+                "task_id": intent.task_id,
+                "idempotency_key": intent.idempotency_key,
+                "request_digest": intent.request_digest,
+                "state": intent.state,
+                "fencing_token": intent.fencing_token,
+                "attempt_number": intent.attempt_number,
+                "runtime_name": intent.runtime_name,
+                "runtime_execution_id": intent.runtime_execution_id,
+                "updated_at": intent.updated_at,
+            }, "200 OK"
+
     if method == "GET" and path.startswith("/v1/projects/"):
         parts = path.strip("/").split("/")
         if (
