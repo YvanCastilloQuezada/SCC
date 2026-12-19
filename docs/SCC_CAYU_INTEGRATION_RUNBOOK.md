@@ -1,102 +1,153 @@
-# SCC–Cayu 0.27.0 integration runbook
+# SCC–CAYU 0.28.0 native IPC integration runbook
 
-## Ownership and process boundary
+## 1. Ownership and boundary
 
-SCC remains the sole authority for project scope, actor authorization, policy,
-budgets, dispatch, verification and acceptance. Cayu is a subordinate task
-runtime. Its API server and task worker are separate processes. Task creation
-does not start a worker.
+SCC is the sole authority for principal identity, project and plan scope,
+authorization, policy, token budgets, dispatch, reconciliation and acceptance.
+CAYU 0.28.0 owns task persistence, worker leases, agent/workflow execution,
+session recovery and ArtifactStore publication.
 
-All SCC integration source and deployment entrypoints live under
-`/home/arki/SCC`. The qualified Cayu checkout is read-only and is added to
-`PYTHONPATH` only when starting a process. The default durable database is
-`/home/arki/SCC/var/cayu/cayu.sqlite3`; both Cayu processes must use that exact
-file.
+The 0.27.0 HTTP/in-process integration under `integration/cayu` is legacy.
+Do not start `integration/cayu/run_server.sh` or `run_worker.sh` for the
+0.28.0 path. The current CAYU server and worker live in the separate
+`SCC-CAYU` repository.
 
-## Configuration
+The SCC implementation is on branch
+`feat/copilot-http-integration-hardening` and is not merged into its base
+branch. The CAYU implementation is on branch
+`feature/opc-agent-catalog-v1`. A passing unit suite is not proof of live
+GPU or full cross-repository operation.
 
-Copy `.env.example` values into the environment used by the Cayu API, Cayu
-worker and SCC service. Do not commit secrets. Required model settings are:
+## 2. Runtime process configuration
 
-- `CAYU_MODEL_BASE_URL`: OpenAI-compatible local inference endpoint.
-- `CAYU_MODEL_NAME`: exact model identifier accepted by that endpoint.
-- `CAYU_MODEL_API_KEY`: provider credential; local servers may use a dummy
-  value if the endpoint does not enforce API keys.
+Run the CAYU IPC server and worker as separate processes from the
+`cayu-app` directory in the SCC-CAYU checkout. Use the same Unix account
+for CAYU and SCC.
 
-The model URL and model identifier are deliberately not guessed. Set them to
-the actual active inference server. The factory uses `ChatCompletionsProvider`
-and allows HTTP only when `CAYU_MODEL_ALLOW_HTTP=true`.
-
-Cayu server authentication supports two modes in the SCC HTTP transport:
-
-- `CAYU_AUTH_MODE=basic` (default): `CAYU_SERVER_USERNAME` and
-  `CAYU_SERVER_PASSWORD`, matching Cayu's official `BasicAuth` server setup.
-- `CAYU_AUTH_MODE=bearer`: `CAYU_OPERATOR_TOKEN`, for a Cayu deployment whose
-  configured authentication dependency actually accepts Bearer tokens.
-
-Do not set both modes. BasicAuth is the default deployment path here; Bearer
-must not be assumed to work with Cayu's BasicAuth example.
-
-## Start commands — explicit operator action only
-
-Prerequisites: install the qualified Cayu 0.27.0 checkout and its server extra
-in the Python environment used by SCC. The server extra supplies optional
-server dependencies such as `sse-starlette`; the current environment check
-showed that this dependency is not installed. From the intended Python
-environment, run this once after confirming the environment:
+Gateway terminal:
 
 ```bash
-CAYU_SOURCE_ROOT=/home/arki/SCC-F0-QUALIFICATION/cayu-0.27.0-5f3fc996a87376cbdae3e32df09d515582d8a3ea/checkout
-python -m pip install -e "${CAYU_SOURCE_ROOT}[server]"
+cd /path/to/SCC-CAYU/cayu-app
+export CAYU_IPC_SOCKET="$HOME/.local/run/scc-cayu/opportunity.sock"
+export CAYU_IPC_ALLOWED_UID="$(id -u)"
+uv run --no-sync python -m integrations.ipc_server
 ```
 
-No dependency installation is performed by the SCC scripts.
-
-Start the API in one terminal, only when approved:
+Worker terminal:
 
 ```bash
-cd /home/arki/SCC
-bash integration/cayu/run_server.sh
+cd /path/to/SCC-CAYU/cayu-app
+uv run --no-sync cayu worker opportunity
 ```
 
-Start the worker in a second terminal, only when approved:
+The gateway creates the socket parent directory with owner-only permissions
+and creates the socket with mode 0600. The peer UID must equal the configured
+UID. This is account-level isolation: every process running under that UID can
+connect. Use a dedicated service account before production.
 
-```bash
-cd /home/arki/SCC
-bash integration/cayu/run_worker.sh
-```
+The gateway and worker must use the same `CAYU_DATABASE_URL` or the same
+CAYU local database. The artifact reader uses the local environment's
+registered ArtifactStore. The IPC artifact response is capped at 512 KiB.
 
-The worker is independently supervised. Its default concurrency is one and
-its task query is restricted to `scc.execute`. It shares the same SQLite task
-store as the API process. Do not run multiple workers against this SQLite
-store unless the deployment has been explicitly qualified for that topology.
+## 3. SCC configuration
 
-## SCC connection
-
-Set the SCC process environment:
+Set the SCC service environment to the exact same socket path:
 
 ```text
-CAYU_BASE_URL=http://127.0.0.1:8000
-CAYU_AUTH_MODE=basic
-CAYU_SERVER_USERNAME=scc-service
-CAYU_SERVER_PASSWORD=<same secret used by Cayu>
-CAYU_SCC_TASK_TYPE=scc.execute
+CAYU_IPC_SOCKET=/home/<service-user>/.local/run/scc-cayu/opportunity.sock
 ```
 
-Construct `build_cayu_scc_integration(...)` with a real execution policy and
-keep `execution_enabled=False` until the end-to-end qualification is complete.
-The API dispatch endpoint also requires a trusted `principal_resolver`, the
-`execution:dispatch` permission and a published plan containing a READY task.
+Build the native client:
 
-## Verification gate
+```python
+from scc_core.cayu_native_integration import build_native_cayu_scc_integration
 
-1. Confirm the API health endpoint is reachable.
-2. Confirm `/api/task-types` returns exactly the registered `scc.execute` type.
-3. Confirm a task submitted through SCC appears in Cayu with the same operation
-   identity and is claimed by the separately started worker.
-4. Confirm Cayu's terminal result is retrieved by SCC reconciliation.
-5. Confirm SCC's evidence verifier independently accepts or rejects the
-   deliverable. Cayu `completed` is not SCC acceptance.
+integration = build_native_cayu_scc_integration(
+    store,
+    policy=opportunity_policy,
+    execution_enabled=False,
+)
+```
 
-No production-ready claim is permitted until this complete path is exercised
-against the actual local model endpoint, persistent database and SCC policy.
+The default is deliberately fail-closed. Do not set
+`execution_enabled=True` until the authorization callback and token budget
+are connected to authoritative SCC data.
+
+## 4. Dispatch policy
+
+Use `OpportunityEvaluationPolicy` only for the action
+`opportunity.evaluate`. It requires:
+
+- A positive, explicit total token reservation.
+- Exact project, plan and task identity in the payload.
+- A non-empty `authorization_ref`.
+- An `authorization_ref_verifier` callback that checks the reference against
+  SCC's actual approval source, bound to project, plan, task, principal and
+  request digest.
+
+The callback is mandatory. No built-in approval-store adapter is claimed in
+this branch yet. If the authoritative approval source is not connected, keep
+dispatch disabled. Never use a permissive placeholder callback.
+
+The policy reserves tokens only. It does not reserve monetary cost because no
+local GPU pricing model is configured. The reservation is a total workflow
+budget, not the 2,048-token per-call generation cap. The workflow has five
+model steps (three parallel assessments, Red Team and Integrator), and total
+usage includes input and output tokens. Set the reservation only after the
+complete workflow has been benchmarked under concurrent load.
+
+## 5. Reconciliation and evidence
+
+Wire the native integration's evidence verifier into
+`CayuReconciliationAdapter`:
+
+```python
+reconciler = CayuReconciliationAdapter(
+    runtime=integration.runtime,
+    budget_ledger=budget_ledger,
+    governance_store=governance_store,
+    authority_resolver=operation_authority_resolver.resolve,
+    evidence_verifier=integration.evidence_verifier,
+)
+```
+
+The actual constructor arguments must use the SCC instances created by the
+application; do not create a second governance or budget store.
+
+The reconciliation path must:
+
+1. Resolve the runtime execution ID to exactly one persisted SCC operation.
+2. Inspect the CAYU task using the SCC-resolved project, operation, task and
+   actor identity.
+3. Verify the SCC authorization chain and payload digest.
+4. Read the artifact through CAYU IPC, not by reaching into CAYU's database or
+   filesystem from SCC.
+5. Recompute the exact content SHA-256 and canonical dossier digest.
+6. Verify the five workflow usage records and their aggregate.
+7. Settle the token reservation only when usage is complete and measured.
+8. Leave the dossier in `PENDING_SCC_DECISION`; CAYU completion is not
+   acceptance, funding approval or permission for external side effects.
+
+If usage is incomplete, an artifact cannot be read, an identity differs, or
+any digest fails, reconciliation must fail closed and must not settle the
+reservation.
+
+## 6. Required end-to-end qualification
+
+Before enabling dispatch:
+
+- [ ] Connect `authorization_ref_verifier` to the actual SCC approval source.
+- [ ] Confirm the SCC operation digest equals the CAYU-verified digest.
+- [ ] Confirm SCC persists `runtime_execution_id` before inspection.
+- [ ] Run one real opportunity through SCC API, Unix IPC, CAYU worker and
+      both configured local inference endpoints.
+- [ ] Verify measured usage from all five steps.
+- [ ] Verify SCC reads the exact artifact bytes and recomputes both digests.
+- [ ] Verify token settlement and durable evidence references.
+- [ ] Interrupt and restart the worker during a task; verify lease recovery,
+      workflow replay and idempotent artifact handoff.
+- [ ] Confirm human review remains required and no external side effect occurs.
+- [ ] Run SCC and CAYU under a dedicated OS service account.
+
+Until these checks pass, status is **implementation in progress; E2E not
+qualified**.
