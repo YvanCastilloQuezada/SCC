@@ -196,3 +196,16 @@ the caller must never create a different runtime identity. Recovery must retry
 the same deterministic CAYU task ID and verify any existing CAYU task's type and
 input before recording it. An intent with a recorded runtime identity must be
 reconciled, not resubmitted.
+
+
+## Opportunity request digest contract
+
+For `scc.opportunity.evaluate`, the authorization and dispatch intent
+`request_digest` is SHA-256 over UTF-8 JSON containing exactly these fields:
+`project_id`, `plan_id`, `scc_task_id`, `request_id`, `idea`, and
+`context`. A missing context is normalized to an empty object. JSON is
+serialized with UTF-8, Unicode preserved, keys sorted, compact separators
+(`,` and `:`), and non-finite numbers rejected. Transport fields such as
+`authorization_ref`, `dispatch_intent_ref`, `request_digest`, and the CAYU
+runtime task ID are excluded. CAYU recomputes this digest before contacting SCC;
+any content change blocks execution.
