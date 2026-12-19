@@ -185,7 +185,10 @@ for an existing dispatch intent:
 - `POST /v1/execution-dispatch-intents/{intent_id}/submission-started` with
   `worker_id` and `fencing_token`.
 - `POST /v1/execution-dispatch-intents/{intent_id}/runtime-submission` with
-  `runtime_name`, `runtime_execution_id`, and normalized `status`.
+  `worker_id`, `fencing_token`, `runtime_name`,
+  `runtime_execution_id`, and normalized `status`. SCC verifies that
+  the same live claim owner and fencing token that entered
+  `SUBMISSION_STARTED` records the runtime identity; stale workers are rejected.
 - `POST /v1/execution-dispatch-intents/{intent_id}/claim-submission-recovery`
   with `worker_id` and `lease_seconds`, only for an ambiguous prior submission
   whose exact runtime identity has not yet been recorded.
