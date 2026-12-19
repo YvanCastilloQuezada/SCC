@@ -27,14 +27,19 @@ La primera base ejecutable vive en `src/scc_core`:
 - `SCCService`: coordinación de dominio y dispatch autorizado.
 - `RuntimeAdapter`: puerto neutral para proveedores de ejecución.
 - `CayuRuntimeAdapter`: traducción de estados Cayu → SCC.
-- `CayuHTTPTransport`: integración con `GET /api/task-types`, `POST /api/tasks` y `GET /api/tasks/{id}` del contrato Cayu 0.27.0.
+- `CayuHTTPTransport`: adaptador histórico para CAYU 0.27.0; no es el binding vigente para CAYU 0.28.0.
+- `CayuIPCTransport`: cliente Unix IPC para CAYU 0.28.0; inspección y lectura de artefactos con identidad resuelta desde el registro persistente de SCC.
+- `NativeCayuSCCIntegration`: constructor del runtime, dispatch gobernado y verificador de evidencia de oportunidad.
+- `OpportunityEvaluationPolicy`: política de acción única, reserva explícita de tokens y verificación obligatoria de `authorization_ref`.
 - `api.py`: API WSGI autenticada para proyectos, tareas y operaciones; los clientes hablan con SCC, nunca directamente con Cayu.
 - `copilot.py`: capa conversacional conectada al Core y Project Director mediante herramientas SCC de solo lectura; consulta proyectos, tareas, objetivos, revisiones y dependencias; no ejecuta ni modifica estado.
 - `model_gateway.py`: adaptador HTTP OpenAI-compatible para modelos locales/hosted; SCC conserva la ejecución de herramientas.
 - `copilot_memory.py`: sesiones persistentes aisladas por principal, memoria conversacional acotada y mensajes append-only.
 - [Fundación SCC Copilot](docs/SCC_COPILOT.md): contrato de modelo, gateway compatible, Project Intelligence, memoria persistente y límites de seguridad.
 - Consultas paginadas y acotadas: proyectos, tareas, operaciones, objetivos y revisiones de planes; recuperación de tareas ordenadas por dependencias.
-- [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): tipos declarados, autenticación y límites.
+- [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): referencia histórica; no usar para la integración 0.28.0.
+- [Contrato SCC-CAYU](docs/SCC_CAYU_ADAPTER_CONTRACT.md): autoridad, IPC nativo, artefactos y verificación.
+- [Runbook SCC-CAYU 0.28.0](docs/SCC_CAYU_INTEGRATION_RUNBOOK.md): despliegue y cualificación E2E.
 - [API HTTP SCC](docs/SCC_HTTP_API.md): rutas, identidad de servicio y límites de seguridad.
 - `DenyByDefaultAuthorizer`: impide dispatch hasta conectar gobernanza real.
 
@@ -64,14 +69,17 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 La licencia de distribución continúa pendiente de decisión formal.
 
-### Flujo end-to-end verificado
+### Estado de la migración CAYU 0.28.0
 
-dispatch -> Cayu IPC -> worker -> save_execution -> verify_cayu_evidence
-  -> budget.settle -> mark_submitted_succeeded
+La evidencia F24-F27 corresponde al binding histórico CAYU 0.27.0. No
+cualifica la nueva ruta IPC nativa 0.28.0.
 
-Componentes nuevos (F24-F27):
-- execution_policy.py: AllowPolicyFromConfig
-- cayu_evidence_verifier.py: verify_cayu_evidence
-- cayu_execution_evidence.py: CayuEventAccumulator
-- execution_governance.mark_submitted_succeeded
-- cayu_result_store.py
+La ruta 0.28.0 implementada en la rama de integración es:
+
+dispatch gobernado SCC -> Unix IPC -> tarea CAYU -> worker -> ArtifactStore
+-> inspect_task/read_artifact -> verificación independiente SCC
+-> conciliación de tokens -> decisión humana pendiente.
+
+La ruta nueva permanece **sin cualificación E2E** hasta conectar el verificador
+de autorizaciones con la fuente real de aprobaciones y ejecutar pruebas reales
+con los modelos locales.
