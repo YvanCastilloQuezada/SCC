@@ -278,7 +278,7 @@ class SCCAPITests(unittest.TestCase):
 
         record_result, recorded = self.request(
             "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/runtime-submission",
-            {"runtime_name": "cayu", "runtime_execution_id": "cayu-task-001", "status": "QUEUED"},
+            {"worker_id": "cayu-bridge-1", "fencing_token": 1, "runtime_name": "cayu", "runtime_execution_id": "cayu-task-001", "status": "QUEUED"},
         )
         self.assertEqual(record_result["status"], "200 OK")
         self.assertEqual(recorded["state"], "SUBMITTED")
