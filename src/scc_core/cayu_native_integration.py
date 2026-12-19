@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .errors import ValidationError
 from .governed_dispatch import (
@@ -17,6 +17,8 @@ from .governed_dispatch import (
     GovernedDispatchCoordinator,
 )
 from .cayu_ipc import CayuIPCTransport
+from .cayu_evidence_verifier import build_cayu_opportunity_evidence_verifier
+from .reconciliation import VerifiedExecutionEvidence
 from .runtime import CayuRuntimeAdapter
 from .store import SQLiteStore
 
@@ -26,6 +28,7 @@ class NativeCayuSCCIntegration:
     runtime: CayuRuntimeAdapter
     transport: CayuIPCTransport
     dispatch: GovernedDispatchCoordinator
+    evidence_verifier: Callable[[dict[str, Any], Any], VerifiedExecutionEvidence]
 
 
 def build_native_cayu_scc_integration(
@@ -69,6 +72,10 @@ def build_native_cayu_scc_integration(
         identity_resolver=resolve_runtime_identity,
     )
     runtime = CayuRuntimeAdapter(transport)
+    evidence_verifier = build_cayu_opportunity_evidence_verifier(
+        store=store,
+        artifact_reader=transport.read_artifact,
+    )
     dispatch = GovernedDispatchCoordinator(
         store=store,
         runtime=runtime,
@@ -80,4 +87,5 @@ def build_native_cayu_scc_integration(
         runtime=runtime,
         transport=transport,
         dispatch=dispatch,
+        evidence_verifier=evidence_verifier,
     )
