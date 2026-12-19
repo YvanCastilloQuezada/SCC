@@ -228,6 +228,8 @@ def verify_cayu_opportunity_evidence(
 
     result_expected = {
         "status": "READY_FOR_SCC_REVIEW",
+        "workflow": "scc-opportunity-evaluation-five-phase",
+        "workflow_status": "COMPLETED",
         "authorization_id": authorization.authorization_id,
         "dispatch_intent_id": intent.intent_id,
         "runtime_execution_id": runtime_id,
