@@ -1035,6 +1035,44 @@ class ExecutionGovernanceStore:
             ).fetchall()
         return tuple(row["intent_id"] for row in rows)
 
+    def get_runtime_submission_recorded_at(
+        self, intent_id: str, *, runtime_name: str, runtime_execution_id: str,
+    ) -> str:
+        """Return the immutable timestamp of the persisted external submission event.
+
+        Dispatch-intent updated_at is mutable and changes during claims/retries;
+        it must never be used as the authorization-at-submission timestamp.
+        """
+        if not isinstance(runtime_name, str) or not runtime_name.strip():
+            raise ValidationError("runtime_name is required")
+        if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
+            raise ValidationError("runtime_execution_id is required")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """SELECT occurred_at, payload_json
+                   FROM governance_events
+                   WHERE aggregate_type='dispatch_intent'
+                     AND aggregate_id=?
+                     AND event_type='execution.runtime_submission_recorded'
+                   ORDER BY occurred_at ASC LIMIT 2""",
+                (intent_id,),
+            ).fetchall()
+        if len(rows) != 1:
+            raise ConflictError(
+                "Exactly one persisted runtime submission event is required"
+            )
+        try:
+            payload = json.loads(rows[0]["payload_json"])
+        except (TypeError, ValueError):
+            raise ConflictError("Runtime submission event payload is invalid") from None
+        if (
+            not isinstance(payload, dict)
+            or payload.get("runtime_name") != runtime_name.strip()
+            or payload.get("runtime_execution_id") != runtime_execution_id.strip()
+        ):
+            raise ConflictError("Runtime submission event identity does not match intent")
+        return rows[0]["occurred_at"]
+
     def get_intent(self, intent_id: str) -> DispatchIntent:
         with closing(self._connect()) as conn:
             row = conn.execute(
