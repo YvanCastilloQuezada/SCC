@@ -359,12 +359,14 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                     fencing_token=body["fencing_token"],
                 )
             elif method == "POST" and action == "runtime-submission":
-                if set(body) != {"runtime_name", "runtime_execution_id", "status"}:
+                if set(body) != {"worker_id", "fencing_token", "runtime_name", "runtime_execution_id", "status"}:
                     raise ValidationError(
-                        "runtime-submission requires runtime_name, runtime_execution_id and status only"
+                        "runtime-submission requires worker_id, fencing_token, runtime_name, runtime_execution_id and status only"
                     )
                 intent = governance.record_runtime_submission(
                     intent_id,
+                    worker_id=body["worker_id"],
+                    fencing_token=body["fencing_token"],
                     runtime_name=body["runtime_name"],
                     runtime_execution_id=body["runtime_execution_id"],
                     status=body["status"],
