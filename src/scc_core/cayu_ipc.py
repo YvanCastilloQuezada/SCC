@@ -166,6 +166,11 @@ class CayuIPCTransport:
             raise RuntimeUnavailableError("Cayu native response omitted execution identity")
         if not isinstance(status, str) or not status.strip():
             raise RuntimeUnavailableError("Cayu native response omitted task status")
+        if (
+            result.get("operation_id") != operation_id
+            or result.get("project_id") != payload.get("project_id")
+        ):
+            raise RuntimeUnavailableError("Cayu submission response identity mismatch")
         return result
 
     def _resolve_identity(self, runtime_execution_id: str) -> dict[str, str]:
@@ -181,7 +186,10 @@ class CayuIPCTransport:
             ) from None
         if not isinstance(identity, Mapping):
             raise RuntimeUnavailableError("SCC operation identity resolver returned invalid data")
-        fields = ("project_id", "operation_id", "task_id", "actor_id")
+        fields = (
+            "project_id", "operation_id", "task_id", "actor_id",
+            "action", "payload_digest",
+        )
         resolved: dict[str, str] = {}
         for field in fields:
             value = identity.get(field)
@@ -197,19 +205,29 @@ class CayuIPCTransport:
             raise ValidationError("runtime_execution_id cannot be empty")
         runtime_execution_id = runtime_execution_id.strip()
         identity = self._resolve_identity(runtime_execution_id)
+        wire_identity = {
+            field: identity[field]
+            for field in ("project_id", "operation_id", "task_id", "actor_id")
+        }
         result = self._call(
             "inspect_task",
-            {"runtime_execution_id": runtime_execution_id, **identity},
+            {"runtime_execution_id": runtime_execution_id, **wire_identity},
         )
-        returned_id = result.get("id") or result.get("runtime_execution_id")
         scc = result.get("scc")
-        if returned_id != runtime_execution_id or not isinstance(scc, dict):
+        if (
+            result.get("id") != runtime_execution_id
+            or result.get("runtime_execution_id") != runtime_execution_id
+            or not isinstance(scc, dict)
+        ):
             raise RuntimeUnavailableError("Cayu native response identity mismatch")
-        for field, value in identity.items():
-            if result.get(field) != value or scc.get(field) != value:
-                raise RuntimeUnavailableError(
-                    "Cayu native response does not match SCC persisted operation identity"
-                )
+        if any(result.get(field) != value for field, value in wire_identity.items()):
+            raise RuntimeUnavailableError(
+                "Cayu native response does not match SCC persisted operation identity"
+            )
+        if any(scc.get(field) != value for field, value in identity.items()):
+            raise RuntimeUnavailableError(
+                "Cayu native SCC envelope does not match persisted operation identity"
+            )
         return result
 
     def read_artifact(
@@ -222,11 +240,15 @@ class CayuIPCTransport:
         runtime_execution_id = runtime_execution_id.strip()
         artifact_id = artifact_id.strip()
         identity = self._resolve_identity(runtime_execution_id)
+        wire_identity = {
+            field: identity[field]
+            for field in ("project_id", "operation_id", "task_id", "actor_id")
+        }
         result = self._call(
             "read_artifact",
             {
                 "runtime_execution_id": runtime_execution_id,
-                **identity,
+                **wire_identity,
                 "artifact_id": artifact_id,
             },
         )
