@@ -1,9 +1,10 @@
 """Run one fully governed SCC -> CAYU -> dual-GPU opportunity example.
 
 This creates an isolated SCC demo database, publishes a one-task plan, asks
-the human operator for an explicit approval, dispatches through native CAYU
-IPC, waits for the five-agent workflow, verifies the published artifact, and
-settles measured token usage. It never approves itself.
+the local operator for an explicit confirmation, dispatches through native
+CAYU IPC, waits for the five-agent workflow, verifies the published artifact,
+and settles measured token usage. The principal ID is operator-supplied; this
+local demo is not an authentication provider and is not production approval UI.
 """
 from __future__ import annotations
 
@@ -51,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--principal-id",
         default=os.environ.get("SCC_DEMO_PRINCIPAL_ID", ""),
-        help="SCC principal id of the human owner; required.",
+        help="Operator-supplied SCC principal id; this local demo does not authenticate it.",
     )
     parser.add_argument("--max-tokens", type=int, default=50000)
     parser.add_argument("--timeout-seconds", type=int, default=3600)
@@ -63,7 +64,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     if not args.principal_id.strip():
-        raise RuntimeError("Set SCC_DEMO_PRINCIPAL_ID to the authenticated SCC owner principal.")
+        raise RuntimeError("Set SCC_DEMO_PRINCIPAL_ID to the operator's SCC principal id.")
     if args.max_tokens <= 0 or args.timeout_seconds <= 0 or args.poll_seconds <= 0:
         raise RuntimeError("Token budget and timeout values must be positive.")
 
