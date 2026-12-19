@@ -144,3 +144,26 @@ def test_inspection_fails_closed_without_persisted_identity_resolver(tmp_path):
 
     with pytest.raises(RuntimeUnavailableError, match="persisted identity resolver"):
         transport.inspect_task("runtime-003")
+
+
+def test_health_checks_native_cayu_opportunity_contract(tmp_path):
+    socket_path = tmp_path / "cayu.sock"
+    captured = []
+
+    def response(request):
+        assert request["operation"] == "health"
+        assert request["payload"] == {}
+        return {
+            "status": "ok",
+            "task_type": "scc.opportunity.evaluate",
+            "operations": ["health", "submit_task", "inspect_task", "read_artifact"],
+        }
+
+    thread, errors = _serve_once(socket_path, response, captured)
+    transport = CayuIPCTransport(socket_path=socket_path)
+    result = transport.health()
+    thread.join(2)
+
+    assert not errors
+    assert not thread.is_alive()
+    assert result["status"] == "ok"
