@@ -1,7 +1,7 @@
-"""Single Cayu application factory shared by the API and worker processes.
+"""LEGACY CAYU 0.27.0 application factory retained for compatibility.
 
-All durable Cayu state is stored under SCC/var/cayu by default. This module
-constructs an application but never starts a server or worker.
+Do not use this embedded factory for the CAYU 0.28.0 deployment. The canonical
+CAYU application, gateway and worker live in the separate SCC-CAYU repository.
 """
 from __future__ import annotations
 
