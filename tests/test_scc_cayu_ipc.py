@@ -109,14 +109,14 @@ def test_read_artifact_decodes_and_rechecks_exact_content_digest(tmp_path):
         assert request["payload"] == {
             "runtime_execution_id": "runtime-002",
             **{key: IDENTITY[key] for key in ("project_id", "operation_id", "task_id", "actor_id")},
-            "artifact_id": "artifact-001",
+            "artifact_id": "art_" + "1" * 32,
         }
         return {
             "runtime_execution_id": "runtime-002",
             **{key: IDENTITY[key] for key in ("project_id", "operation_id", "task_id", "actor_id")},
             "action": IDENTITY["action"],
             "payload_digest": IDENTITY["payload_digest"],
-            "artifact_id": "artifact-001",
+            "artifact_id": "art_" + "1" * 32,
             "size_bytes": len(content),
             "content_type": "application/json",
             "content_digest_sha256": content_digest,
@@ -130,7 +130,7 @@ def test_read_artifact_decodes_and_rechecks_exact_content_digest(tmp_path):
         identity_resolver=lambda runtime_id: IDENTITY,
     )
 
-    result = transport.read_artifact("runtime-002", "artifact-001")
+    result = transport.read_artifact("runtime-002", "art_" + "1" * 32)
     thread.join(2)
 
     assert not errors
