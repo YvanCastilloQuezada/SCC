@@ -212,4 +212,20 @@ Configuration for the SCC client:
 - `CAYU_SCC_DISPATCH_TOKEN`: same machine credential used for the authenticated dispatch route.
 - Remote deployments must use HTTPS; plain HTTP is accepted only for loopback or explicit internal-network opt-in.
 
-This transport is a readback primitive, not a completed reconciliation service. SCC must still bind the returned task and artifact to its durable authorization/intent records, verify the dossier and usage evidence, and settle the budget atomically before this route can be considered production-complete.
+### Fenced opportunity reconciliation
+
+- `POST /v1/execution-dispatch-intents/{intent_id}/reconcile`
+  - Requires the SCC API bearer token and a trusted `AuthenticatedPrincipal` with the dedicated `execution:reconcile` permission.
+  - Accepts an empty JSON object only; the intent identity and runtime task ID come exclusively from SCC's durable records.
+  - Reads the exact CAYU task and receipt-bound artifact through `CayuOpportunityHTTPTransport`.
+  - Verifies the task identity, authorization and dispatch-intent scope, five-phase dossier structure and component digests, publication receipt, artifact metadata and exact bytes, plus measured usage for all five model sessions.
+  - Claims reconciliation through SCC's lease/fencing lifecycle. The budget remains held as UNKNOWN until evidence is verified.
+  - Calls `BudgetLedger.reconcile_execution`, which commits the terminal dispatch-intent state, budget settlement and append-only governance/budget events in one SQLite transaction. Retries with identical evidence are idempotent; stale fencing claims are rejected.
+
+Configuration:
+- `CAYU_SCC_READBACK_BASE_URL`: CAYU application base URL ending in `/app`.
+- `CAYU_SCC_READBACK_TIMEOUT_SECONDS`: optional positive HTTP timeout (default 15).
+- `CAYU_SCC_READBACK_ALLOW_HTTP_INTERNAL=true`: explicit opt-in for non-loopback internal HTTP only.
+- `CAYU_SCC_DISPATCH_TOKEN`: shared machine credential accepted by CAYU dispatch and readback endpoints.
+
+The reconciliation endpoint is an authenticated on-demand operation. It is not a background poller and does not prove a live production execution. Failed/cancelled executions or incomplete evidence remain UNKNOWN for governed exception handling; SCC must not interpret missing usage as zero.
