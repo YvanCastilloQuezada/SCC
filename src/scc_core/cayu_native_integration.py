@@ -54,9 +54,19 @@ def build_native_cayu_scc_integration(
     if not isinstance(worker_id, str) or not worker_id.strip():
         raise ValidationError("worker_id cannot be empty")
 
+    def resolve_runtime_identity(runtime_execution_id: str) -> dict[str, str]:
+        operation = store.get_operation_by_runtime_execution_id(runtime_execution_id)
+        return {
+            "project_id": operation.project_id,
+            "operation_id": operation.operation_id,
+            "task_id": operation.task_id,
+            "actor_id": operation.actor_id,
+        }
+
     transport = CayuIPCTransport(
         socket_path=os.path.expanduser(resolved_socket),
         timeout_seconds=timeout_seconds,
+        identity_resolver=resolve_runtime_identity,
     )
     runtime = CayuRuntimeAdapter(transport)
     dispatch = GovernedDispatchCoordinator(
