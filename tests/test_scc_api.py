@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scc_core.api import create_app
 from scc_core.copilot import CopilotResponse
@@ -13,6 +14,7 @@ from scc_core.identity import AuthenticatedPrincipal
 from scc_core.errors import ValidationError
 from scc_core.service import SCCService
 from scc_core.store import SQLiteStore
+from scc_core.execution_governance import ExecutionGovernanceStore
 from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_staging import ProjectMemoryContradictionStager
 from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
@@ -129,6 +131,220 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "403 Forbidden")
         self.assertEqual(body["error"], "forbidden")
 
+
+    def test_execution_authorization_read_api_returns_canonical_scc_record(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "Authorization API"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Authorized opportunity evaluation"
+        })
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Evaluate opportunity"
+        })
+        _, plan = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [{"task_id": task["task_id"]}]},
+        )
+        published, _ = self.request(
+            "POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {}
+        )
+        self.assertEqual(published["status"], "200 OK")
+
+        authorization = ExecutionGovernanceStore(
+            self.service.store.database
+        ).authorize(
+            project_id=project["project_id"],
+            plan_id=plan["plan_id"],
+            task_id=task["task_id"],
+            principal_id="scc-api-service",
+            decision="ALLOW",
+            policy_version="test-v1",
+            limits={"max_concurrency": 1, "max_tokens": 10000},
+            expires_at="2099-01-01T00:00:00+00:00",
+            request_digest="a" * 64,
+        )
+
+        result, body = self.request(
+            "GET", f"/v1/execution-authorizations/{authorization.authorization_id}"
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(body["authorization_id"], authorization.authorization_id)
+        self.assertEqual(body["project_id"], project["project_id"])
+        self.assertEqual(body["plan_id"], plan["plan_id"])
+        self.assertEqual(body["task_id"], task["task_id"])
+        self.assertEqual(body["decision"], "ALLOW")
+        self.assertEqual(body["request_digest"], "a" * 64)
+        self.assertIsNone(body["revoked_at"])
+        self.assertEqual(body["policy_version"], "test-v1")
+        self.assertNotIn("principal_id", body)
+        self.assertNotIn("revocation_reason", body)
+
+    @patch("scc_core.api._submit_to_cayu")
+    def test_scc_dispatch_route_calls_cayu_adapter_with_bound_intent(self, submit):
+        submit.return_value = {
+            "task_id": "scc-opportunity-intent-1",
+            "task_type": "scc.opportunity.evaluate",
+            "dispatch_intent_ref": "intent-1",
+            "status": "SUBMITTED",
+        }
+        result, body = self.request(
+            "POST", "/v1/execution-dispatch-intents/intent-1/dispatch",
+            {
+                "project_id": "project-1",
+                "plan_id": "plan-1",
+                "scc_task_id": "scc-task-1",
+                "request_id": "request-1",
+                "authorization_ref": "auth-1",
+                "request_digest": "a" * 64,
+                "idea": "Evaluate a service",
+                "context": {},
+            },
+        )
+        self.assertEqual(result["status"], "202 Accepted")
+        self.assertEqual(body["task_id"], "scc-opportunity-intent-1")
+        payload = submit.call_args.args[0]
+        self.assertEqual(payload["dispatch_intent_ref"], "intent-1")
+        self.assertEqual(payload["request_digest"], "a" * 64)
+
+    @patch("scc_core.api._submit_to_cayu")
+    def test_scc_dispatch_route_rejects_malformed_cayu_receipt(self, submit):
+        submit.return_value = {
+            "task_id": "other-task",
+            "dispatch_intent_ref": "different-intent",
+            "status": "SUBMITTED",
+        }
+        result, body = self.request(
+            "POST", "/v1/execution-dispatch-intents/intent-1/dispatch",
+            {
+                "project_id": "project-1",
+                "plan_id": "plan-1",
+                "scc_task_id": "scc-task-1",
+                "request_id": "request-1",
+                "authorization_ref": "auth-1",
+                "request_digest": "a" * 64,
+                "idea": "Evaluate a service",
+                "context": {},
+            },
+        )
+        self.assertEqual(result["status"], "503 Service Unavailable")
+        self.assertEqual(body["error"], "runtime_unavailable")
+
+    def test_dispatch_intent_submission_lifecycle_api_is_fenced(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "Fenced dispatch"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Dispatchable task"
+        })
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Dispatch"
+        })
+        _, plan = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [{"task_id": task["task_id"]}]},
+        )
+        self.request("POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {})
+        governance = ExecutionGovernanceStore(self.service.store.database)
+        authorization = governance.authorize(
+            project_id=project["project_id"], plan_id=plan["plan_id"],
+            task_id=task["task_id"], principal_id="scc-api-service",
+            decision="ALLOW", policy_version="test-v1",
+            limits={},
+            expires_at="2099-01-01T00:00:00+00:00",
+            request_digest="c" * 64,
+        )
+        intent, _ = governance.create_intent(
+            authorization.authorization_id,
+            idempotency_key="fenced-dispatch-api",
+            request_digest="c" * 64,
+        )
+        claim_result, claim = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/claim",
+            {"worker_id": "cayu-bridge-1", "lease_seconds": 60},
+        )
+        self.assertEqual(claim_result["status"], "200 OK")
+        self.assertEqual(claim["state"], "CLAIMED")
+        self.assertEqual(claim["fencing_token"], 1)
+
+        stale_result, _ = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/submission-started",
+            {"worker_id": "other-worker", "fencing_token": 1},
+        )
+        self.assertEqual(stale_result["status"], "409 Conflict")
+
+        start_result, started = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/submission-started",
+            {"worker_id": "cayu-bridge-1", "fencing_token": 1},
+        )
+        self.assertEqual(start_result["status"], "200 OK")
+        self.assertEqual(started["state"], "SUBMISSION_STARTED")
+
+        stale_record, _ = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/runtime-submission",
+            {"worker_id": "stale-worker", "fencing_token": 1, "runtime_name": "cayu", "runtime_execution_id": "stale-task", "status": "QUEUED"},
+        )
+        self.assertEqual(stale_record["status"], "409 Conflict")
+
+        record_result, recorded = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/runtime-submission",
+            {"worker_id": "cayu-bridge-1", "fencing_token": 1, "runtime_name": "cayu", "runtime_execution_id": "cayu-task-001", "status": "QUEUED"},
+        )
+        self.assertEqual(record_result["status"], "200 OK")
+        self.assertEqual(recorded["state"], "SUBMITTED")
+        self.assertEqual(recorded["runtime_execution_id"], "cayu-task-001")
+
+    def test_dispatch_intent_submission_lifecycle_requires_bearer_auth(self):
+        result, body = self.request(
+            "POST", "/v1/execution-dispatch-intents/intent-1/claim",
+            {"worker_id": "worker-1", "lease_seconds": 60}, token="wrong",
+        )
+        self.assertEqual(result["status"], "401 Unauthorized")
+        self.assertEqual(body["error"], "unauthorized")
+
+    def test_execution_dispatch_intent_read_api_returns_minimal_status(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "Dispatch API"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Dispatchable evaluation"
+        })
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Evaluate dispatch"
+        })
+        _, plan = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [{"task_id": task["task_id"]}]},
+        )
+        self.request("POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {})
+        governance = ExecutionGovernanceStore(self.service.store.database)
+        authorization = governance.authorize(
+            project_id=project["project_id"],
+            plan_id=plan["plan_id"],
+            task_id=task["task_id"],
+            principal_id="scc-api-service",
+            decision="ALLOW",
+            policy_version="test-v1",
+            limits={"max_tokens": 10000},
+            expires_at="2099-01-01T00:00:00+00:00",
+            request_digest="b" * 64,
+        )
+        intent, created = governance.create_intent(
+            authorization.authorization_id,
+            idempotency_key="dispatch-api-test",
+            request_digest="b" * 64,
+        )
+        self.assertTrue(created)
+        result, body = self.request(
+            "GET", f"/v1/execution-dispatch-intents/{intent.intent_id}"
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(body["intent_id"], intent.intent_id)
+        self.assertEqual(body["authorization_id"], authorization.authorization_id)
+        self.assertEqual(body["state"], "PREPARED")
+        self.assertIsNone(body["runtime_execution_id"])
+        self.assertNotIn("claim_owner", body)
+
+    def test_execution_authorization_read_api_is_not_found_for_unknown_id(self):
+        result, body = self.request(
+            "GET", "/v1/execution-authorizations/auth-does-not-exist"
+        )
+        self.assertEqual(result["status"], "404 Not Found")
+        self.assertIn("Authorization not found", body["error"])
 
     def test_project_director_objective_and_plan_api_lifecycle(self):
         _, project = self.request("POST", "/v1/projects", {"name": "Director API"})

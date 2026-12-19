@@ -5,6 +5,7 @@ not call Cayu or start workers. All mutations are transactional in SQLite.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -17,6 +18,39 @@ from uuid import uuid4
 from .errors import AuthorizationError, ConflictError, NotFoundError, ValidationError
 from .store import SQLiteStore
 from .models import new_id, utc_now
+
+
+def opportunity_request_digest(
+    *,
+    project_id: str,
+    plan_id: str,
+    scc_task_id: str,
+    request_id: str,
+    idea: str,
+    context: dict[str, Any] | None = None,
+) -> str:
+    """Canonical SHA-256 contract shared with SCC-CAYU opportunity execution."""
+    values = {
+        "project_id": project_id,
+        "plan_id": plan_id,
+        "scc_task_id": scc_task_id,
+        "request_id": request_id,
+        "idea": idea,
+        "context": {} if context is None else context,
+    }
+    for key in ("project_id", "plan_id", "scc_task_id", "request_id", "idea"):
+        if not isinstance(values[key], str) or not values[key].strip():
+            raise ValidationError(f"{key} must be a non-empty string")
+    if not isinstance(values["context"], dict):
+        raise ValidationError("context must be an object")
+    try:
+        encoded = json.dumps(
+            values, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Opportunity request context must be canonical JSON") from exc
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _now() -> datetime:
@@ -631,11 +665,12 @@ class ExecutionGovernanceStore:
     def claim_submission_recovery(
         self, intent_id: str, *, worker_id: str, lease_seconds: int = 60,
     ) -> DispatchIntent:
-        """Claim an ambiguous submission for an exact operation-idempotent retry.
+        """Claim an ambiguous pre-identity submission for deterministic task recovery.
 
-        This path is only valid before a Cayu task identity has been persisted.
-        Cayu's durable operation receipt makes repeating the same operation_id
-        and byte-equivalent request safe; it is not a general task retry.
+        This path is only valid before a CAYU task identity has been persisted.
+        The SCC-CAYU bridge reserves the deterministic CAYU task ID in SCC
+        before creating the native task, then recovers by looking up or creating
+        that exact ID with byte-equivalent input. It is not a general task retry.
         """
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ValidationError("worker_id is required")
@@ -723,10 +758,14 @@ class ExecutionGovernanceStore:
         return self._intent(updated)
 
     def record_runtime_submission(
-        self, intent_id: str, *, runtime_name: str,
-        runtime_execution_id: str, status: str,
+        self, intent_id: str, *, worker_id: str, fencing_token: int,
+        runtime_name: str, runtime_execution_id: str, status: str,
     ) -> DispatchIntent:
         """Persist the external identity returned by a successful runtime submit."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
         if not isinstance(runtime_name, str) or not runtime_name.strip():
             raise ValidationError("runtime_name is required")
         if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
@@ -744,14 +783,16 @@ class ExecutionGovernanceStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            now = _now()
             if row["state"] != "SUBMISSION_STARTED":
-                if (row["runtime_name"] == runtime_name and
-                    row["runtime_execution_id"] == runtime_execution_id and
-                    row["state"] == allowed[normalized]):
-                    conn.commit()
-                    return self._intent(row)
-                raise ConflictError("Runtime submission can only be recorded once")
-            now_text = _now().isoformat(timespec="microseconds")
+                raise ConflictError("Runtime submission can only be recorded from SUBMISSION_STARTED")
+            if row["claim_owner"] != worker_id.strip() or row["fencing_token"] != fencing_token:
+                raise ConflictError("Runtime submission claim is stale or owned by another worker")
+            if not row["claim_expires_at"] or _timestamp(row["claim_expires_at"]) <= now:
+                raise ConflictError("Runtime submission claim lease has expired")
+            if row["runtime_name"] is not None or row["runtime_execution_id"] is not None:
+                raise ConflictError("Runtime identity has already been recorded")
+            now_text = now.isoformat(timespec="microseconds")
             target = allowed[normalized]
             conn.execute(
                 """UPDATE dispatch_intents SET runtime_name=?,runtime_execution_id=?,
