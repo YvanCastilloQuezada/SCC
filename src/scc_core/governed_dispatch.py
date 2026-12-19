@@ -379,6 +379,19 @@ class GovernedDispatchCoordinator:
             runtime_execution_id=submitted.runtime_execution_id,
         )
 
+    def get_intent_for_operation(self, operation_id: str):
+        """Resolve the durable dispatch intent linked to one SCC operation."""
+        if not isinstance(operation_id, str) or not operation_id.strip():
+            raise ValidationError("operation_id is required")
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT intent_id FROM dispatch_operation_links WHERE operation_id=?",
+                (operation_id,),
+            ).fetchone()
+        if row is None:
+            raise ConflictError("No governed dispatch intent is linked to this operation")
+        return self.governance.get_intent(row["intent_id"])
+
     def dispatch(
         self,
         *,
