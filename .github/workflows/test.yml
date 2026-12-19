@@ -20,7 +20,10 @@ jobs:
       - run: uv pip install --python .venv/bin/python pytest
       - run: uv pip install --python .venv/bin/python -e .
       - name: Run authority gate + verifier tests
+        env:
+          CAYU_DB_PATH: ${{ github.workspace }}/.ci/cayu.sqlite3
         run: |
+          mkdir -p .ci
           .venv/bin/python -m pytest -q \
             tests/test_scc_operation_authority.py \
             tests/test_scc_reconciliation.py \
