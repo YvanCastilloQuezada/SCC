@@ -194,7 +194,22 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         if len(parts) == 3 and parts[2]:
             from .execution_governance import ExecutionGovernanceStore
             governance = ExecutionGovernanceStore(service.store.database)
-            return governance.get_authorization(parts[2]), "200 OK"
+            authorization = governance.get_authorization(parts[2])
+            # Return only the execution-verification projection. The principal
+            # identity and free-text revocation reason are not needed by CAYU.
+            return {
+                "authorization_id": authorization.authorization_id,
+                "project_id": authorization.project_id,
+                "plan_id": authorization.plan_id,
+                "task_id": authorization.task_id,
+                "decision": authorization.decision,
+                "policy_version": authorization.policy_version,
+                "limits": authorization.limits,
+                "request_digest": authorization.request_digest,
+                "decided_at": authorization.decided_at,
+                "expires_at": authorization.expires_at,
+                "revoked_at": authorization.revoked_at,
+            }, "200 OK"
 
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
