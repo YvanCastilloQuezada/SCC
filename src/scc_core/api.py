@@ -32,6 +32,7 @@ from .service import SCCService
 _MAX_BODY_BYTES = 1_048_576
 _COPILOT_USE_PERMISSION = "copilot:use"
 _EXECUTION_DISPATCH_PERMISSION = "execution:dispatch"
+_EXECUTION_RECONCILE_PERMISSION = "execution:reconcile"
 
 
 def _json_default(value: Any) -> Any:
@@ -92,7 +93,7 @@ def create_app(
                     path == "/v1/operations/dispatch"
                     or (
                         path.startswith("/v1/execution-dispatch-intents/")
-                        and path.endswith("/dispatch")
+                        and path.endswith(("/dispatch", "/reconcile"))
                     )
                 )
             ):
@@ -101,8 +102,12 @@ def create_app(
                 principal = principal_resolver(environ)
                 if not isinstance(principal, AuthenticatedPrincipal):
                     raise AuthorizationError("verified execution principal is missing")
-                if _EXECUTION_DISPATCH_PERMISSION not in principal.permissions:
-                    raise AuthorizationError("principal lacks execution dispatch permission")
+                required_permission = (
+                    _EXECUTION_RECONCILE_PERMISSION if path.endswith("/reconcile")
+                    else _EXECUTION_DISPATCH_PERMISSION
+                )
+                if required_permission not in principal.permissions:
+                    raise AuthorizationError("principal lacks required execution permission")
                 result, status = _route(
                     service, director, method, path, query, body, principal=principal
                 )
@@ -418,6 +423,39 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
             intent_id, action = parts[2], parts[3]
             if not intent_id:
                 raise ValidationError("intent_id is required")
+            if method == "POST" and action == "reconcile":
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("trusted execution principal is required")
+                if set(body):
+                    raise ValidationError("reconcile accepts no request body fields")
+                from .budget_ledger import BudgetLedger
+                from .opportunity_reconciliation import SCCOpportunityReconciliationAdapter
+                from .runtime import CayuOpportunityHTTPTransport
+
+                base_url = os.environ.get("CAYU_SCC_READBACK_BASE_URL", "").strip()
+                token = os.environ.get("CAYU_SCC_DISPATCH_TOKEN", "").strip()
+                if not base_url or not token:
+                    raise RuntimeUnavailableError("CAYU opportunity readback is not configured")
+                try:
+                    timeout = float(os.environ.get("CAYU_SCC_READBACK_TIMEOUT_SECONDS", "15"))
+                except ValueError:
+                    raise ValidationError("CAYU readback timeout must be numeric") from None
+                transport = CayuOpportunityHTTPTransport(
+                    base_url=base_url,
+                    bearer_token=token,
+                    timeout_seconds=timeout,
+                    allow_insecure_internal_http=(
+                        os.environ.get("CAYU_SCC_READBACK_ALLOW_HTTP_INTERNAL", "").strip().lower()
+                        == "true"
+                    ),
+                )
+                adapter = SCCOpportunityReconciliationAdapter(
+                    runtime=transport,
+                    governance=governance,
+                    budget=BudgetLedger(service.store.database),
+                    worker_id=f"scc-reconciler:{principal.principal_id}",
+                )
+                return adapter.reconcile(intent_id), "200 OK"
             if method == "POST" and action in {"claim", "claim-submission-recovery"}:
                 if set(body) != {"worker_id", "lease_seconds"}:
                     raise ValidationError(
