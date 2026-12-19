@@ -203,6 +203,11 @@ def verify_cayu_opportunity_evidence(
     if not isinstance(task_input, dict) or not isinstance(task_metadata, dict) or not isinstance(result, dict):
         raise ValidationError("CAYU task input, metadata or result is missing")
 
+    request_id = _required_text(task_input.get("request_id"), "request_id")
+    idea = _required_text(task_input.get("idea"), "idea")
+    context = task_input.get("context", {})
+    if not isinstance(context, dict):
+        raise ValidationError("CAYU opportunity context must be an object")
     expected = {
         "project_id": intent.project_id,
         "plan_id": intent.plan_id,
@@ -246,7 +251,7 @@ def verify_cayu_opportunity_evidence(
         "project_id": intent.project_id,
         "plan_id": intent.plan_id,
         "scc_task_id": intent.task_id,
-        "request_id": task_input.get("request_id"),
+        "request_id": request_id,
         "authorization_ref": authorization.authorization_id,
         "task_id": runtime_id,
         "artifact_id": result.get("artifact_id"),
@@ -307,7 +312,7 @@ def verify_cayu_opportunity_evidence(
         "scc_task_id": intent.task_id,
         "request_id": task_input.get("request_id"),
         "authorization_ref": authorization.authorization_id,
-        "idea": task_input.get("idea"),
+        "idea": idea,
         "verification_status": "VERIFIED",
         "human_decision_required": True,
         "phase_status": _PHASES,
