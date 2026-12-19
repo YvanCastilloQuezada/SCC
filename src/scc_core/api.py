@@ -202,6 +202,120 @@ def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
            query: dict[str, list[str]], body: dict[str, Any],
            *, principal: AuthenticatedPrincipal | None = None):
+    if method == "GET" and path.startswith("/v1/execution-authorizations/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[2]:
+            from .execution_governance import ExecutionGovernanceStore
+            governance = ExecutionGovernanceStore(service.store.database)
+            authorization = governance.get_authorization(parts[2])
+            # Minimal verification projection; do not expose principal or revocation text.
+            return {
+                "authorization_id": authorization.authorization_id,
+                "project_id": authorization.project_id,
+                "plan_id": authorization.plan_id,
+                "task_id": authorization.task_id,
+                "decision": authorization.decision,
+                "policy_version": authorization.policy_version,
+                "limits": authorization.limits,
+                "request_digest": authorization.request_digest,
+                "decided_at": authorization.decided_at,
+                "expires_at": authorization.expires_at,
+                "revoked_at": authorization.revoked_at,
+            }, "200 OK"
+
+    if method == "GET" and path.startswith("/v1/execution-dispatch-intents/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[2]:
+            from .execution_governance import ExecutionGovernanceStore
+            governance = ExecutionGovernanceStore(service.store.database)
+            intent = governance.get_intent(parts[2])
+            return {
+                "intent_id": intent.intent_id,
+                "authorization_id": intent.authorization_id,
+                "project_id": intent.project_id,
+                "plan_id": intent.plan_id,
+                "task_id": intent.task_id,
+                "idempotency_key": intent.idempotency_key,
+                "request_digest": intent.request_digest,
+                "state": intent.state,
+                "fencing_token": intent.fencing_token,
+                "attempt_number": intent.attempt_number,
+                "runtime_name": intent.runtime_name,
+                "runtime_execution_id": intent.runtime_execution_id,
+                "updated_at": intent.updated_at,
+            }, "200 OK"
+
+    if path.startswith("/v1/execution-dispatch-intents/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[0:2] == ["v1", "execution-dispatch-intents"]:
+            from .execution_governance import ExecutionGovernanceStore
+            governance = ExecutionGovernanceStore(service.store.database)
+            intent_id, action = parts[2], parts[3]
+            if not intent_id:
+                raise ValidationError("intent_id is required")
+            if method == "POST" and action in {"claim", "claim-submission-recovery"}:
+                if set(body) != {"worker_id", "lease_seconds"}:
+                    raise ValidationError(
+                        f"{action} requires worker_id and lease_seconds only"
+                    )
+                if action == "claim":
+                    intent = governance.claim_intent(
+                        intent_id, worker_id=body["worker_id"],
+                        lease_seconds=body["lease_seconds"],
+                    )
+                else:
+                    intent = governance.claim_submission_recovery(
+                        intent_id, worker_id=body["worker_id"],
+                        lease_seconds=body["lease_seconds"],
+                    )
+            elif method == "POST" and action == "submission-started":
+                if set(body) != {"worker_id", "fencing_token"}:
+                    raise ValidationError(
+                        "submission-started requires worker_id and fencing_token only"
+                    )
+                intent = governance.mark_submission_started(
+                    intent_id, worker_id=body["worker_id"],
+                    fencing_token=body["fencing_token"],
+                )
+            elif method == "POST" and action == "runtime-submission":
+                required = {
+                    "worker_id", "fencing_token", "runtime_name",
+                    "runtime_execution_id", "status",
+                }
+                if set(body) != required:
+                    raise ValidationError(
+                        "runtime-submission requires worker_id, fencing_token, "
+                        "runtime_name, runtime_execution_id and status only"
+                    )
+                intent = governance.record_runtime_submission(
+                    intent_id,
+                    worker_id=body["worker_id"],
+                    fencing_token=body["fencing_token"],
+                    runtime_name=body["runtime_name"],
+                    runtime_execution_id=body["runtime_execution_id"],
+                    status=body["status"],
+                )
+            else:
+                intent = None
+            if intent is not None:
+                return {
+                    "intent_id": intent.intent_id,
+                    "authorization_id": intent.authorization_id,
+                    "project_id": intent.project_id,
+                    "plan_id": intent.plan_id,
+                    "task_id": intent.task_id,
+                    "idempotency_key": intent.idempotency_key,
+                    "request_digest": intent.request_digest,
+                    "state": intent.state,
+                    "claim_owner": intent.claim_owner,
+                    "claim_expires_at": intent.claim_expires_at,
+                    "fencing_token": intent.fencing_token,
+                    "attempt_number": intent.attempt_number,
+                    "runtime_name": intent.runtime_name,
+                    "runtime_execution_id": intent.runtime_execution_id,
+                    "updated_at": intent.updated_at,
+                }, "200 OK"
+
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
 
