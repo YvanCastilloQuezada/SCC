@@ -36,6 +36,7 @@ class NativeCayuIntegrationTests(unittest.TestCase):
             DenyByDefaultExecutionPolicy,
         )
         self.assertFalse(socket_path.exists())
+        self.assertTrue(callable(integration.evidence_verifier))
 
     def test_store_resolves_runtime_execution_to_one_scc_operation(self):
         project = self.store.create_project("Runtime correlation")
