@@ -411,6 +411,35 @@ class SQLiteStore:
             raise NotFoundError(f"Operation not found: {operation_id}")
         return self._operation(row)
 
+    def get_operation_request(self, operation_id: str) -> OperationRequest:
+        """Rehydrate the exact persisted dispatch request, including its payload."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM operations WHERE operation_id=?", (operation_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Operation not found: {operation_id}")
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            raise ValidationError("Persisted operation payload is not valid JSON") from None
+        if not isinstance(payload, dict):
+            raise ValidationError("Persisted operation payload must be an object")
+        request = OperationRequest(
+            operation_id=row["operation_id"],
+            idempotency_key=row["idempotency_key"],
+            project_id=row["project_id"],
+            task_id=row["task_id"],
+            actor_id=row["actor_id"],
+            action=row["action"],
+            payload=payload,
+            payload_digest=row["payload_digest"],
+            created_at=row["created_at"],
+        )
+        if request.payload_digest != self.digest_operation_request(request):
+            raise ValidationError("Persisted operation request digest is invalid")
+        return request
+
     def get_operation_by_runtime_execution_id(
         self, runtime_execution_id: str
     ) -> Operation:
