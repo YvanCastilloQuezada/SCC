@@ -1,7 +1,7 @@
 """Native local SCC-to-Cayu integration.
 
 SCC owns authorization, policy, budgets and dispatch governance.
-Cayu owns native task execution and verified completion.
+Cayu owns durable task execution and artifact publication.
 This module only wires the local IPC transport; it starts no process.
 """
 from __future__ import annotations
@@ -64,6 +64,8 @@ def build_native_cayu_scc_integration(
             "operation_id": operation.operation_id,
             "task_id": operation.task_id,
             "actor_id": operation.actor_id,
+            "action": operation.action,
+            "payload_digest": operation.payload_digest,
         }
 
     transport = CayuIPCTransport(
