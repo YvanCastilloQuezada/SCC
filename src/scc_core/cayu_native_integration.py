@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .errors import ValidationError
+from .budget_ledger import BudgetLedger
+from .project_director import ProjectDirectorStore
 from .execution_governance import ExecutionGovernanceStore
 from .governed_dispatch import (
     DenyByDefaultExecutionPolicy,
@@ -37,6 +39,8 @@ def build_native_cayu_scc_integration(
     *,
     policy: ExecutionPolicy | None = None,
     governance: ExecutionGovernanceStore | None = None,
+    budget: BudgetLedger | None = None,
+    director: ProjectDirectorStore | None = None,
     execution_enabled: bool = False,
     socket_path: str | None = None,
     timeout_seconds: float = 15.0,
@@ -84,6 +88,8 @@ def build_native_cayu_scc_integration(
         store=store,
         runtime=runtime,
         governance=governance,
+        budget=budget,
+        director=director,
         policy=policy or DenyByDefaultExecutionPolicy(),
         execution_enabled=execution_enabled,
         worker_id=worker_id,
