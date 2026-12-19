@@ -356,6 +356,9 @@ def verify_cayu_opportunity_evidence(
     artifact_id = receipt.get("artifact_id")
     if not isinstance(artifact_id, str) or not artifact_id.strip():
         raise CayuEvidenceError("CAYU receipt omitted artifact_id")
+    artifact_store_id = receipt.get("artifact_store_id")
+    if not isinstance(artifact_store_id, str) or not artifact_store_id.strip():
+        raise CayuEvidenceError("CAYU receipt omitted artifact_store_id")
     try:
         artifact = artifact_reader(runtime_id, artifact_id)
     except Exception as exc:
@@ -369,6 +372,8 @@ def verify_cayu_opportunity_evidence(
         or artifact.get("artifact_id") != artifact_id
         or any(artifact.get(key) != value for key, value in identity.items())
         or artifact.get("receipt") != receipt
+        or artifact.get("artifact_store_id") != artifact_store_id
+        or artifact.get("filename") != "opportunity-dossier.json"
     ):
         raise CayuEvidenceError("CAYU artifact response identity mismatch")
     content = artifact.get("content_bytes")
@@ -405,6 +410,12 @@ def verify_cayu_opportunity_evidence(
         or dossier.get("idea") != request_text("idea")
         or dossier.get("verification_status") != "VERIFIED"
         or dossier.get("human_decision_required") is not True
+        or not isinstance(dossier.get("opinions"), dict)
+        or set(dossier["opinions"]) != {"strategic", "technical", "financial"}
+        or any(not isinstance(item, dict) for item in dossier["opinions"].values())
+        or not isinstance(dossier.get("red_team"), dict)
+        or not isinstance(dossier.get("integrator"), dict)
+        or dossier["integrator"].get("recommendation") not in {"GO", "NO_GO", "PIVOT"}
     ):
         raise CayuEvidenceError("SCC independently verified dossier identity or digest mismatch")
     expected_phases = {
