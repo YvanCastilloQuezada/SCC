@@ -7,7 +7,7 @@ class FakeGovernance:
     def __init__(self, intents):
         self.intents = intents
 
-    def list_recovery_candidate_ids(self, *, limit):
+    def list_reconciliation_candidate_ids(self, *, limit):
         return tuple(self.intents)[:limit]
 
     def get_intent(self, intent_id):
