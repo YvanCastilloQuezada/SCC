@@ -252,6 +252,16 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                     worker_id=body["worker_id"],
                     lease_seconds=body["lease_seconds"],
                 )
+            elif method == "POST" and action == "claim-submission-recovery":
+                if set(body) != {"worker_id", "lease_seconds"}:
+                    raise ValidationError(
+                        "claim-submission-recovery requires worker_id and lease_seconds only"
+                    )
+                intent = governance.claim_submission_recovery(
+                    intent_id,
+                    worker_id=body["worker_id"],
+                    lease_seconds=body["lease_seconds"],
+                )
             elif method == "POST" and action == "submission-started":
                 if set(body) != {"worker_id", "fencing_token"}:
                     raise ValidationError(
