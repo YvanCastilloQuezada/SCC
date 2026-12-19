@@ -15,6 +15,60 @@ AuthorizationRefVerifier = Callable[
 ]
 
 
+def build_execution_authorization_verifier(
+    governance_store: Any, *, required_max_tokens: int
+) -> AuthorizationRefVerifier:
+    """Bind authorization_ref to SCC's durable, revocable execution authorization.
+
+    The referenced record must be ALLOW, unexpired, unrevoked, bound to the
+    exact project/plan/task/principal/request digest, explicitly allow this
+    action, and carry a token ceiling at least as large as the policy reserve.
+    """
+    if (
+        isinstance(required_max_tokens, bool)
+        or not isinstance(required_max_tokens, int)
+        or required_max_tokens <= 0
+    ):
+        raise ValidationError("required_max_tokens must be a positive integer")
+    if not callable(getattr(governance_store, "get_authorization", None)):
+        raise ValidationError("governance_store must expose get_authorization")
+
+    def verify(
+        project_id: str,
+        plan_id: str,
+        task_id: str,
+        principal_id: str,
+        authorization_ref: str,
+        request_digest: str,
+    ) -> bool:
+        try:
+            authorization = governance_store.get_authorization(authorization_ref)
+            expires_at = datetime.fromisoformat(
+                authorization.expires_at.replace("Z", "+00:00")
+            )
+            limits = authorization.limits
+            return (
+                authorization.authorization_id == authorization_ref
+                and authorization.project_id == project_id
+                and authorization.plan_id == plan_id
+                and authorization.task_id == task_id
+                and authorization.principal_id == principal_id
+                and authorization.decision == "ALLOW"
+                and authorization.revoked_at is None
+                and expires_at.tzinfo is not None
+                and expires_at > datetime.now(timezone.utc)
+                and authorization.request_digest == request_digest
+                and isinstance(limits, dict)
+                and "opportunity.evaluate" in limits.get("allowed_actions", [])
+                and type(limits.get("max_tokens")) is int
+                and limits["max_tokens"] >= required_max_tokens
+            )
+        except Exception:
+            return False
+
+    return verify
+
+
 class OpportunityEvaluationPolicy:
     """Allow only a bounded, approved opportunity evaluation.
 
