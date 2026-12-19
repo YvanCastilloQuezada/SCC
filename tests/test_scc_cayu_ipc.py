@@ -109,13 +109,13 @@ def test_read_artifact_decodes_and_rechecks_exact_content_digest(tmp_path):
         assert request["payload"] == {
             "runtime_execution_id": "runtime-002",
             **{key: IDENTITY[key] for key in ("project_id", "operation_id", "task_id", "actor_id")},
-            "action": IDENTITY["action"],
-            "payload_digest": IDENTITY["payload_digest"],
             "artifact_id": "artifact-001",
         }
         return {
             "runtime_execution_id": "runtime-002",
             **{key: IDENTITY[key] for key in ("project_id", "operation_id", "task_id", "actor_id")},
+            "action": IDENTITY["action"],
+            "payload_digest": IDENTITY["payload_digest"],
             "artifact_id": "artifact-001",
             "size_bytes": len(content),
             "content_type": "application/json",
