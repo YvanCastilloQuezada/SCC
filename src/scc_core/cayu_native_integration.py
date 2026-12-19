@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .errors import ValidationError
+from .execution_governance import ExecutionGovernanceStore
 from .governed_dispatch import (
     DenyByDefaultExecutionPolicy,
     ExecutionPolicy,
@@ -35,6 +36,7 @@ def build_native_cayu_scc_integration(
     store: SQLiteStore,
     *,
     policy: ExecutionPolicy | None = None,
+    governance: ExecutionGovernanceStore | None = None,
     execution_enabled: bool = False,
     socket_path: str | None = None,
     timeout_seconds: float = 15.0,
@@ -81,6 +83,7 @@ def build_native_cayu_scc_integration(
     dispatch = GovernedDispatchCoordinator(
         store=store,
         runtime=runtime,
+        governance=governance,
         policy=policy or DenyByDefaultExecutionPolicy(),
         execution_enabled=execution_enabled,
         worker_id=worker_id,
