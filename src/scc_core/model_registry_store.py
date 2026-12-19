@@ -61,9 +61,120 @@ class ModelRegistryStore:
 
     def register(self, model: RegisteredModel) -> None:
         validate_model_id(model.model_id)
-        caps = json.dumps([c.to_dict() for c in model.capabilities], ensure_ascii=False)
-        meta = json.dumps(model.metadata, ensure_ascii=False)
+
+        # La lectura y la fusión deben ocurrir bajo el mismo bloqueo
+        # de escritura para evitar actualizaciones perdidas.
         with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+
+            existing = con.execute(
+                "SELECT * FROM scc_model_registry WHERE model_id = ?",
+                (model.model_id,),
+            ).fetchone()
+
+            incoming_caps = {
+                cap.name: cap for cap in model.capabilities
+            }
+
+            if existing:
+                old_caps_raw = json.loads(
+                    existing["capabilities_json"] or "[]"
+                )
+                merged_caps = {
+                    item["name"]: ModelCapability(
+                        name=item["name"],
+                        status=item["status"],
+                        evidence=item.get("evidence"),
+                    )
+                    for item in old_caps_raw
+                }
+
+                priority = {
+                    "declared": 1,
+                    "inferred": 2,
+                    "verified": 3,
+                }
+
+                for name, incoming in incoming_caps.items():
+                    previous = merged_caps.get(name)
+
+                    if previous is None:
+                        merged_caps[name] = incoming
+                        continue
+
+                    old_priority = priority.get(previous.status, 0)
+                    new_priority = priority.get(incoming.status, 0)
+
+                    if new_priority > old_priority:
+                        merged_caps[name] = ModelCapability(
+                            name=name,
+                            status=incoming.status,
+                            evidence=incoming.evidence or previous.evidence,
+                        )
+                    elif new_priority == old_priority:
+                        merged_caps[name] = ModelCapability(
+                            name=name,
+                            status=incoming.status,
+                            evidence=incoming.evidence or previous.evidence,
+                        )
+
+                capabilities = [
+                    cap.to_dict()
+                    for cap in sorted(
+                        merged_caps.values(), key=lambda item: item.name
+                    )
+                ]
+
+                old_metadata = json.loads(
+                    existing["metadata_json"] or "{}"
+                )
+                metadata = dict(old_metadata)
+                metadata.update(model.metadata or {})
+
+                registered_at = existing["registered_at"]
+                last_verified_at = (
+                    model.last_verified_at
+                    if model.last_verified_at is not None
+                    else existing["last_verified_at"]
+                )
+
+                def preserve_if_none(field: str):
+                    incoming = getattr(model, field)
+                    return (
+                        incoming
+                        if incoming is not None
+                        else existing[field]
+                    )
+
+                provider_name = model.provider_name
+                base_url = model.base_url
+                family = preserve_if_none("family")
+                context_window = preserve_if_none("context_window")
+                max_output_tokens = preserve_if_none("max_output_tokens")
+                quantization = preserve_if_none("quantization")
+                parameters_billion = preserve_if_none("parameters_billion")
+
+            else:
+                capabilities = [
+                    cap.to_dict()
+                    for cap in sorted(
+                        incoming_caps.values(), key=lambda item: item.name
+                    )
+                ]
+                metadata = dict(model.metadata or {})
+                registered_at = model.registered_at
+                last_verified_at = model.last_verified_at
+                provider_name = model.provider_name
+                base_url = model.base_url
+                family = model.family
+                context_window = model.context_window
+                max_output_tokens = model.max_output_tokens
+                quantization = model.quantization
+                parameters_billion = model.parameters_billion
+
+            caps_json = json.dumps(capabilities, ensure_ascii=False)
+            meta_json = json.dumps(metadata, ensure_ascii=False)
+
             con.execute(
                 """
                 INSERT INTO scc_model_registry (
@@ -86,10 +197,18 @@ class ModelRegistryStore:
                     metadata_json=excluded.metadata_json
                 """,
                 (
-                    model.model_id, model.provider_name, model.base_url, model.family,
-                    model.context_window, model.max_output_tokens, model.quantization,
-                    model.parameters_billion, caps, model.registered_at,
-                    model.last_verified_at, meta,
+                    model.model_id,
+                    provider_name,
+                    base_url,
+                    family,
+                    context_window,
+                    max_output_tokens,
+                    quantization,
+                    parameters_billion,
+                    caps_json,
+                    registered_at,
+                    last_verified_at,
+                    meta_json,
                 ),
             )
 

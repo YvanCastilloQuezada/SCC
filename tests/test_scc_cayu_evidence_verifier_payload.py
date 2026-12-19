@@ -1,13 +1,16 @@
-"""F26-A: tests for real Cayu event structure (payload-nested usage/status)."""
+"""Tests for native Cayu 0.27.0 payload-nested events."""
 from __future__ import annotations
 
 import pytest
 
 from scc_core.cayu_evidence_verifier import verify_cayu_evidence
-from scc_core.cayu_execution_evidence import CayuEventAccumulator, CayuEvidenceError
+from scc_core.cayu_execution_evidence import (
+    CayuEventAccumulator,
+    CayuEvidenceError,
+)
 
 
-def _scc_block(task_id: str, operation_id: str) -> dict:
+def _context(task_id="t1", operation_id="op1"):
     return {
         "operation_id": operation_id,
         "project_id": "prj-1",
@@ -15,11 +18,12 @@ def _scc_block(task_id: str, operation_id: str) -> dict:
         "actor_id": "worker-1",
         "action": "scc.execute",
         "payload_digest": "sha256:" + "a" * 64,
+        "runtime_execution_id": task_id,
     }
 
 
-def _real_events(task_id: str, operation_id: str) -> list[dict]:
-    """Events in the exact shape Cayu 0.27.0 emits (payload-nested)."""
+def _real_events(task_id, operation_id):
+    """Native Cayu 0.27.0 event shape: identity may be payload-nested."""
     return [
         {
             "type": "task.started",
@@ -60,7 +64,7 @@ def _real_events(task_id: str, operation_id: str) -> list[dict]:
     ]
 
 
-def _raw(task_id: str, operation_id: str, result) -> dict:
+def _raw(task_id, operation_id, result):
     return {
         "id": task_id,
         "runtime_execution_id": task_id,
@@ -68,28 +72,31 @@ def _raw(task_id: str, operation_id: str, result) -> dict:
         "result": result,
         "error": None,
         "operation_id": operation_id,
-        "scc": _scc_block(task_id, operation_id),
     }
 
 
-def _store(task_id: str, operation_id: str, events: list[dict]):
-    def get_execution(tid: str):
+def _store(task_id, operation_id, events, result):
+    def get_execution(tid):
         if tid != task_id:
             return None
         return {
             "task_id": task_id,
             "operation_id": operation_id,
             "events": events,
+            "result": result,
         }
     return get_execution
 
 
 def test_accumulator_reads_payload_nested_usage_and_status():
     acc = CayuEventAccumulator(
-        task_id="t1", operation_id="op1", contract_digest="sha256:" + "b" * 64,
+        task_id="t1",
+        operation_id="op1",
+        contract_digest="sha256:" + "b" * 64,
     )
-    for ev in _real_events("t1", "op1"):
-        acc.ingest(ev)
+    for event in _real_events("t1", "op1"):
+        acc.ingest(event)
+
     evidence = acc.finalize()
     assert evidence.usage["total_tokens"] == 414
     assert evidence.usage["input_tokens"] == 329
@@ -98,10 +105,18 @@ def test_accumulator_reads_payload_nested_usage_and_status():
     assert evidence.terminal_verified is True
 
 
-def test_verifier_handles_real_payload_events_with_external_result():
+def test_verifier_uses_persisted_result_not_inspection_result():
+    persisted_result = {"answer": "persisted"}
     raw = _raw("t1", "op1", result={"answer": "from inspect"})
-    store = _store("t1", "op1", _real_events("t1", "op1"))
-    verified = verify_cayu_evidence(raw, get_execution=store)
+    store = _store(
+        "t1", "op1", _real_events("t1", "op1"), persisted_result
+    )
+
+    verified = verify_cayu_evidence(
+        raw,
+        operation_context=_context(),
+        get_execution=store,
+    )
     assert verified.actual_tokens == 414
     assert verified.usage_digest.startswith("sha256:")
     assert verified.evidence_digest.startswith("sha256:")
@@ -109,30 +124,45 @@ def test_verifier_handles_real_payload_events_with_external_result():
 
 def test_verifier_uses_usage_metrics_when_usage_absent():
     events = _real_events("t1", "op1")
-    for ev in events:
-        if ev["type"] == "model.completed":
-            del ev["payload"]["usage"]
-    raw = _raw("t1", "op1", result={"answer": "ok"})
-    store = _store("t1", "op1", events)
-    verified = verify_cayu_evidence(raw, get_execution=store)
+    for event in events:
+        if event["type"] == "model.completed":
+            del event["payload"]["usage"]
+
+    raw = _raw("t1", "op1", result={"answer": "inspect"})
+    store = _store(
+        "t1", "op1", events, {"answer": "persisted"}
+    )
+
+    verified = verify_cayu_evidence(
+        raw, operation_context=_context(), get_execution=store
+    )
     assert verified.actual_tokens == 414
 
 
 def test_verifier_fails_without_usage_in_either_location():
     events = _real_events("t1", "op1")
-    for ev in events:
-        if ev["type"] == "model.completed":
-            del ev["payload"]["usage"]
-            del ev["payload"]["usage_metrics"]
-    raw = _raw("t1", "op1", result={"answer": "ok"})
-    store = _store("t1", "op1", events)
+    for event in events:
+        if event["type"] == "model.completed":
+            del event["payload"]["usage"]
+            del event["payload"]["usage_metrics"]
+
+    raw = _raw("t1", "op1", result={"answer": "inspect"})
+    store = _store(
+        "t1", "op1", events, {"answer": "persisted"}
+    )
+
     with pytest.raises(CayuEvidenceError, match="incomplete"):
-        verify_cayu_evidence(raw, get_execution=store)
+        verify_cayu_evidence(
+            raw, operation_context=_context(), get_execution=store
+        )
 
 
-def test_verifier_fails_without_result_in_raw_or_events():
+def test_verifier_fails_without_persisted_result_even_if_inspect_has_one():
     events = _real_events("t1", "op1")
-    raw = _raw("t1", "op1", result=None)
-    store = _store("t1", "op1", events)
-    with pytest.raises(CayuEvidenceError, match="incomplete"):
-        verify_cayu_evidence(raw, get_execution=store)
+    raw = _raw("t1", "op1", result={"answer": "only in inspect"})
+    store = _store("t1", "op1", events, None)
+
+    with pytest.raises(CayuEvidenceError, match="persisted execution result"):
+        verify_cayu_evidence(
+            raw, operation_context=_context(), get_execution=store
+        )

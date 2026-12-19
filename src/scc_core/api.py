@@ -27,6 +27,7 @@ from .service import SCCService
 _MAX_BODY_BYTES = 1_048_576
 _COPILOT_USE_PERMISSION = "copilot:use"
 _EXECUTION_DISPATCH_PERMISSION = "execution:dispatch"
+_SYSTEM_OBSERVE_PERMISSION = "system:observe"
 
 
 def _json_default(value: Any) -> Any:
@@ -43,6 +44,7 @@ def create_app(
     *,
     copilot_sessions=None,
     principal_resolver: Callable[[dict[str, Any]], AuthenticatedPrincipal | None] | None = None,
+    runtime_observer: Callable[[dict[str, Any], AuthenticatedPrincipal], dict[str, Any]] | None = None,
 ) -> Callable:
     """Create a WSGI app protected by one constant-time checked bearer token.
 
@@ -56,6 +58,8 @@ def create_app(
     director = ProjectDirectorStore(service.store.database)
     if principal_resolver is not None and not callable(principal_resolver):
         raise ValidationError("principal_resolver must be callable")
+    if runtime_observer is not None and not callable(runtime_observer):
+        raise ValidationError("runtime_observer must be callable")
 
     def app(environ: dict[str, Any], start_response: Callable):
         method = environ.get("REQUEST_METHOD", "GET").upper()
@@ -68,7 +72,31 @@ def create_app(
         try:
             body = _read_json_body(environ) if method in {"POST", "PUT", "PATCH"} else {}
             query = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=False)
-            if path.startswith("/v1/copilot/"):
+            if method == "GET" and path == "/v1/system/runtime":
+                if runtime_observer is None:
+                    raise RuntimeUnavailableError(
+                        "Runtime observer is not configured"
+                    )
+                if principal_resolver is None:
+                    raise AuthorizationError(
+                        "trusted principal resolver is required"
+                    )
+                principal = principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError(
+                        "verified system observer principal is missing"
+                    )
+                if _SYSTEM_OBSERVE_PERMISSION not in principal.permissions:
+                    raise AuthorizationError(
+                        "principal lacks system observation permission"
+                    )
+                result = runtime_observer(environ, principal)
+                if not isinstance(result, dict):
+                    raise ValidationError(
+                        "runtime observer must return a JSON object"
+                    )
+                status = "200 OK"
+            elif path.startswith("/v1/copilot/"):
                 if copilot_sessions is None:
                     raise RuntimeUnavailableError("Copilot session service is not configured")
                 if principal_resolver is None:

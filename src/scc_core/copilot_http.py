@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .api import create_app
+from .runtime_observability_provider import RuntimeObservabilityProvider
 from .copilot import SCCCopilot, CopilotModel
 from .copilot_memory import CopilotMemoryStore, SCCCopilotSessionService
 from .identity import AuthenticatedPrincipal
@@ -28,6 +29,7 @@ def create_copilot_http_app(
     memory: CopilotMemoryStore | None = None,
     director_store: ProjectDirectorStore | None = None,
     project_memory_store: ProjectMemoryStore | None = None,
+    runtime_observer=None,
 ):
     """Build the authenticated SCC HTTP app with persistent Copilot sessions.
 
@@ -65,11 +67,15 @@ def create_copilot_http_app(
         project_memory_store=project_memory_store,
     )
     sessions = SCCCopilotSessionService(copilot=copilot, memory=memory)
+    if runtime_observer is None:
+        runtime_observer = RuntimeObservabilityProvider()
+
     return create_app(
         service,
         bearer_token,
         copilot_sessions=sessions,
         principal_resolver=principal_resolver,
+        runtime_observer=runtime_observer,
     )
 
 
@@ -83,6 +89,7 @@ def create_copilot_http_app_from_env(
     director_store: ProjectDirectorStore | None = None,
     project_memory_store: ProjectMemoryStore | None = None,
     verify_model: bool = True,
+    runtime_observer=None,
 ):
     """Build the real-model Copilot app from SCC_MODEL_* environment variables.
 
@@ -101,4 +108,5 @@ def create_copilot_http_app_from_env(
         memory=memory,
         director_store=director_store,
         project_memory_store=project_memory_store,
+        runtime_observer=runtime_observer,
     )

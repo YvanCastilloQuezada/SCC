@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -10,9 +11,10 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .model_registry import ModelRegistry
+from .model_discovery_coordinator import run_model_discovery
 from .model_registry_models import ModelCapability, RegisteredModel
 from .model_registry_selection import (
     SelectionConstraints,
@@ -63,8 +65,26 @@ class VerifyRequest(BaseModel):
     evidence: str = Field(..., min_length=1, max_length=4096)
 
 
-def build_app(db_path: Path | str | None = None) -> FastAPI:
+class DiscoverRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artifact_path: str | None = Field(default=None, min_length=1, max_length=2048)
+
+
+def build_app(
+    db_path: Path | str | None = None,
+    *,
+    artifact_roots: list[str | Path] | None = None,
+) -> FastAPI:
     registry = ModelRegistry(db_path)
+    configured_roots = (
+        list(artifact_roots)
+        if artifact_roots is not None
+        else [
+            item.strip()
+            for item in os.environ.get("SCC_MODEL_ARTIFACT_ROOTS", "").split(os.pathsep)
+            if item.strip()
+        ]
+    )
     app = FastAPI(
         title="SCC Model Registry",
         version="0.2.0",
@@ -160,6 +180,36 @@ def build_app(db_path: Path | str | None = None) -> FastAPI:
         logger.info("verified %s for %s", payload.capability_name, model_id)
         m = registry.get(model_id)
         return m.to_dict() if m else {}
+
+
+    @app.post(f"/{API_VERSION}/models/{{model_id}}/discover")
+    def discover_model(
+        model_id: str,
+        payload: DiscoverRequest | None = None,
+    ) -> dict[str, Any]:
+        """Run V3-V6 discovery for an already registered model."""
+        try:
+            validate_model_id(model_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        try:
+            return run_model_discovery(
+                registry,
+                model_id,
+                artifact_path=payload.artifact_path if payload else None,
+                allowed_roots=configured_roots,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="model not found")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            logger.exception("model discovery failed for %s", model_id)
+            raise HTTPException(
+                status_code=502,
+                detail="model discovery failed; inspect SCC server logs",
+            )
 
     @app.post(f"/{API_VERSION}/select")
     def select(payload: SelectRequest) -> dict[str, Any]:

@@ -56,36 +56,39 @@ def _normalize_status(value: Any) -> str | None:
     return _TERMINAL_MAP.get(text)
 
 
-def _contract_digest_from_scc(scc: Any, *, task_id: str, operation_id: str) -> str:
-    """Derive contract_digest from the scc block if present, else from task+operation.
+def _contract_digest_from_context(
+    context: dict[str, Any],
+    *,
+    task_id: str,
+    operation_id: str,
+) -> str:
+    """Derive the evidence contract digest from SCC's trusted context."""
+    required = (
+        "operation_id", "project_id", "actor_id",
+        "action", "payload_digest",
+    )
+    if not isinstance(context, dict):
+        raise CayuEvidenceError("trusted operation context is required")
 
-    The runtime may return either:
-      - raw.scc (the SCC block from the native gateway), or
-      - raw.scc_execution (the durable execution view from runtime.py).
-    When neither includes the full contract, fall back to a deterministic
-    digest of {task_id, operation_id}. This is consistent across runs.
-    """
-    if isinstance(scc, dict):
-        required = ("operation_id", "actor_id", "action", "payload_digest")
-        if all(
-            isinstance(scc.get(k), str) and scc[k].strip()
-            for k in required
-        ):
-            payload = {
-                "task_id": task_id,
-                "operation_id": scc["operation_id"],
-                "project_id": scc.get("project_id"),
-                "actor_id": scc["actor_id"],
-                "action": scc["action"],
-                "payload_digest": scc["payload_digest"],
-            }
-            return _sha256_prefixed(_canonical_json(payload))
-    # Fallback: minimal deterministic digest
-    return _sha256_prefixed(_canonical_json({
+    for key in required:
+        value = context.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise CayuEvidenceError(
+                f"trusted operation context is missing {key}"
+            )
+
+    if context["operation_id"] != operation_id:
+        raise CayuEvidenceError("operation_id differs from trusted context")
+
+    payload = {
         "task_id": task_id,
-        "operation_id": operation_id,
-        "source": "verifier-fallback",
-    }))
+        "operation_id": context["operation_id"],
+        "project_id": context["project_id"],
+        "actor_id": context["actor_id"],
+        "action": context["action"],
+        "payload_digest": context["payload_digest"],
+    }
+    return _sha256_prefixed(_canonical_json(payload))
 
 
 def _cost_to_microunits(cost: Any) -> int | None:
@@ -112,6 +115,7 @@ def _cost_to_microunits(cost: Any) -> int | None:
 def _reconstruct_evidence(
     raw: dict[str, Any],
     get_execution: Callable[[str], dict[str, Any] | None],
+    operation_context: dict[str, Any],
 ) -> tuple[CayuExecutionEvidence, dict[str, int | None]]:
     if not isinstance(raw, dict):
         raise CayuEvidenceError("raw inspection must be a dict")
@@ -123,41 +127,45 @@ def _reconstruct_evidence(
     runtime_execution_id = raw.get("runtime_execution_id") or raw.get("id")
     if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
         raise CayuEvidenceError("raw inspection is missing runtime_execution_id")
+
     if runtime_execution_id != task_id:
         raise CayuEvidenceError(
             "raw inspection task_id and runtime_execution_id disagree"
         )
 
-    scc = raw.get("scc")
-    operation_id = None
-    if isinstance(scc, dict):
-        operation_id = scc.get("operation_id")
-    if not operation_id:
-        operation_id = raw.get("operation_id")
+    operation_id = operation_context.get("operation_id")
     if not isinstance(operation_id, str) or not operation_id.strip():
-        raise CayuEvidenceError("raw inspection is missing operation_id")
+        raise CayuEvidenceError("trusted operation_id is missing")
 
-    contract_digest = _contract_digest_from_scc(
-        scc, task_id=task_id, operation_id=operation_id,
+    if operation_context.get("task_id") != task_id:
+        raise CayuEvidenceError("runtime task_id differs from SCC operation")
+
+    if operation_context.get("runtime_execution_id") != runtime_execution_id:
+        raise CayuEvidenceError("runtime execution differs from SCC operation")
+
+    contract_digest = _contract_digest_from_context(
+        operation_context,
+        task_id=task_id,
+        operation_id=operation_id,
     )
 
     persisted = get_execution(task_id)
-    if persisted is None:
-        raise CayuEvidenceError(
-            "no persisted SCC execution record for task; "
-            "the worker must have called save_execution"
-        )
+    if not isinstance(persisted, dict):
+        raise CayuEvidenceError("no persisted SCC execution record")
 
-    if persisted.get("operation_id") and persisted["operation_id"] != operation_id:
-        raise CayuEvidenceError(
-            "persisted SCC execution operation_id does not match raw inspection"
-        )
+    if persisted.get("task_id") != task_id:
+        raise CayuEvidenceError("persisted task_id mismatch")
+
+    if persisted.get("operation_id") != operation_id:
+        raise CayuEvidenceError("persisted operation_id mismatch")
+
+    persisted_result = persisted.get("result")
+    if persisted_result is None:
+        raise CayuEvidenceError("persisted execution result is missing")
 
     events = persisted.get("events")
     if not isinstance(events, list) or not events:
-        raise CayuEvidenceError(
-            "persisted SCC execution has no events to verify"
-        )
+        raise CayuEvidenceError("persisted execution has no events")
 
     observed_status = _normalize_status(raw.get("status"))
     if observed_status is None:
@@ -171,23 +179,37 @@ def _reconstruct_evidence(
         contract_digest=contract_digest,
         runtime_execution_id=runtime_execution_id,
     )
+
     for event in events:
         accumulator.ingest(event)
-
-    raw_result = raw.get("result")
-    if raw_result is not None:
-        accumulator.ingest({
-            "type": "scc.external_result",
-            "result": raw_result,
-            "source": "inspect_task",
-        })
 
     evidence = accumulator.finalize()
 
     if evidence.scc_status != observed_status:
         raise CayuEvidenceError(
-            "event-derived terminal status disagrees with raw inspection"
+            "event-derived terminal status disagrees with runtime inspection"
         )
+
+    # The durable result store is authoritative for the final result.
+    # Native Cayu 0.27.0 events do not necessarily emit a result event.
+    # If an event does contain a result, it must agree with the persisted one.
+    if evidence.result_present and evidence.result != persisted_result:
+        raise CayuEvidenceError(
+            "persisted result disagrees with event-derived result"
+        )
+
+    evidence.result = persisted_result
+    evidence.result_present = True
+
+    # Bind the persisted result to the event evidence digest. This prevents
+    # the final digest from authenticating events while leaving the durable
+    # result outside the evidence commitment.
+    evidence.evidence_digest = _sha256_prefixed(
+        _canonical_json({
+            "event_evidence_digest": evidence.evidence_digest,
+            "persisted_result": persisted_result,
+        })
+    )
 
     if not evidence.complete:
         missing = [
@@ -220,15 +242,17 @@ def _reconstruct_evidence(
 def verify_cayu_evidence(
     raw: dict[str, Any],
     *,
+    operation_context: dict[str, Any],
     get_execution: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> VerifiedExecutionEvidence:
-    """Build a VerifiedExecutionEvidence from raw inspection + persisted events.
+    """Verify runtime evidence against trusted SCC operation authority."""
+    if not isinstance(operation_context, dict):
+        raise CayuEvidenceError("trusted SCC operation context is required")
 
-    The default get_execution reads SCC's own SQLite table
-    scc_execution_results via scc_core.cayu_result_store.
-    """
     resolver = get_execution or _default_get_execution
-    evidence, usage = _reconstruct_evidence(raw, resolver)
+    evidence, usage = _reconstruct_evidence(
+        raw, resolver, operation_context
+    )
 
     total_tokens = usage.get("total_tokens")
     actual_tokens = None if total_tokens is None else int(total_tokens)

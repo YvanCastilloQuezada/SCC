@@ -141,5 +141,55 @@ class CopilotHTTPCompositionTests(unittest.TestCase):
         self.assertTrue(callable(app))
 
 
+    def test_factory_composes_default_runtime_observability_provider(self):
+        with patch(
+            "scc_core.copilot_http.RuntimeObservabilityProvider"
+        ) as provider_factory, patch(
+            "scc_core.copilot_http.create_app",
+            return_value="sentinel-app",
+        ) as create_app:
+            app = create_copilot_http_app(
+                self.service,
+                "test-service-token",
+                model=FakeModel(),
+                principal_resolver=trusted_resolver,
+            )
+
+        self.assertEqual(app, "sentinel-app")
+        provider_factory.assert_called_once_with()
+        self.assertIs(
+            create_app.call_args.kwargs["runtime_observer"],
+            provider_factory.return_value,
+        )
+
+    def test_factory_preserves_explicit_runtime_observer(self):
+        observer = lambda _environ, _principal: {
+            "schema_version": "1.0",
+            "observations": [],
+        }
+
+        with patch(
+            "scc_core.copilot_http.RuntimeObservabilityProvider"
+        ) as provider_factory, patch(
+            "scc_core.copilot_http.create_app",
+            return_value="sentinel-app",
+        ) as create_app:
+            app = create_copilot_http_app(
+                self.service,
+                "test-service-token",
+                model=FakeModel(),
+                principal_resolver=trusted_resolver,
+                runtime_observer=observer,
+            )
+
+        self.assertEqual(app, "sentinel-app")
+        provider_factory.assert_not_called()
+        self.assertIs(
+            create_app.call_args.kwargs["runtime_observer"],
+            observer,
+        )
+
+
+
 if __name__ == "__main__":
     unittest.main()
