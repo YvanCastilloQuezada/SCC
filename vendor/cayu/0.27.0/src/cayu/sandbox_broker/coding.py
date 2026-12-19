@@ -1,0 +1,1963 @@
+"""Coding environments in a sandbox brokered by Cayu Cloud.
+
+``BrokeredSandboxCodingEnvironmentFactory`` is the sibling of
+``SandboxCodingEnvironmentFactory`` for Agents that must not hold
+cloud-provider permissions. Each session asks the broker for its own sandbox
+from a catalog image, copies the durable source workspace into it, runs every
+file, search, check and command tool through the broker, copies changes back
+when the session ends, and destroys the sandbox, or with ``reuse`` keeps it for
+the factory's next session. The Agent holds only its broker credential.
+
+It composes the same parts as the direct factory: ``SyncBinding`` for
+copy-in and revision-aware copy-back, and a ``RunnerWorkspace`` (here
+``BrokeredSandboxWorkspace``) over the sandbox. Like Docker's coding binding,
+it commits each copy-in to an ephemeral Git baseline in the sandbox. The broker
+client, lease keeper and runner are each usable on their own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import secrets
+import weakref
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
+
+from cayu._validation import canonical_durable_json_bytes
+from cayu.egress.sandbox_coding import SandboxWorkspaceTransferLimits
+from cayu.environments import (
+    Environment,
+    EnvironmentFactory,
+    EnvironmentFactoryOperation,
+    EnvironmentFactoryReleaseAction,
+    EnvironmentFactoryRequest,
+    EnvironmentFactoryResult,
+    EnvironmentSpec,
+)
+from cayu.environments._ephemeral_git import (
+    initialize_ephemeral_git_baseline,
+    sync_bound_tree_size,
+)
+from cayu.environments._phase_timing import environment_phase_step
+from cayu.environments._setup_commands import (
+    run_setup_commands,
+    setup_command_failure_message,
+    setup_commands_sha256,
+    validate_setup_command_timeout,
+    validated_setup_commands,
+)
+from cayu.environments._sync_staging import SyncBindingStagingCapacity
+from cayu.environments.admission import (
+    ExecutionAdmissionCandidate,
+    ExecutionCapabilityEvidence,
+    ExecutionExecutableEvidence,
+    ExecutionRequirements,
+    ExecutionToolRequirementEvidence,
+)
+from cayu.environments.bindings import (
+    BoundWorkspace,
+    SyncBinding,
+    SyncBindingContext,
+    SyncTargetWorkspacePlan,
+    SyncTargetWorkspaceProvisioner,
+    WorkspaceSnapshot,
+)
+from cayu.environments.coding_toolchains import (
+    CodingToolchainError,
+    CodingToolchainProfile,
+    owned_coding_toolchain_profile,
+    run_coding_toolchain_admission_probes,
+    verify_local_coding_toolchain_dependencies,
+)
+from cayu.environments.lifecycle import (
+    EnvironmentLifecyclePhase,
+    current_environment_lifecycle_progress_reporter,
+)
+from cayu.runners import ExecCommand
+from cayu.runners.base import Runner
+from cayu.runtime._task_lease_authority import current_task_id
+from cayu.runtime.execution_identity import ExecutionProfileBehaviorIdentity
+from cayu.sandbox_broker.client import (
+    MAX_COMMAND_STDIN_BYTES,
+    SandboxBrokerClient,
+    SandboxBrokerError,
+    SandboxEgressMode,
+    SandboxNotFoundError,
+    SandboxProvenance,
+    SandboxRecord,
+    validate_egress,
+    validate_git_egress,
+    validate_git_repositories,
+    validate_keep_free,
+    validate_labels,
+    validate_lease_seconds,
+    validate_queue_seconds,
+)
+from cayu.sandbox_broker.lease import SandboxLeaseKeeper
+from cayu.sandbox_broker.queue import (
+    DEFAULT_QUEUE_HEARTBEAT_SECONDS,
+    DEFAULT_QUEUE_POLL_INTERVAL_SECONDS,
+    report_sandbox_queue_position,
+)
+from cayu.sandbox_broker.runner import (
+    BROKERED_SANDBOX_CANDIDATE,
+    MAX_TRANSFER_FILE_BYTES,
+    STAGED_FILE_OVERHEAD_BYTES,
+    ArchiveCompressionMode,
+    BrokeredSandboxRunner,
+    BrokeredSandboxWorkspace,
+    StagedCopiesMode,
+    sandbox_capability_claims,
+    validate_archive_compression_mode,
+    validate_staged_copies_mode,
+)
+from cayu.workspaces import LocalWorkspace, RunnerWorkspace, Workspace
+from cayu.workspaces._workspace_origin import metadata_with_workspace_origin
+from cayu.workspaces.sources import _source_name
+
+if TYPE_CHECKING:
+    from cayu.knowledge.base import KnowledgeStore
+    from cayu.knowledge.scopes import KnowledgeAccessScope
+
+__all__ = [
+    "BROKERED_SANDBOX_EGRESS_ENV",
+    "BROKERED_SANDBOX_EGRESS_HOSTS_ENV",
+    "BROKERED_SANDBOX_GIT_REPOSITORIES_ENV",
+    "BROKERED_SANDBOX_IMAGE_ENV",
+    "BROKERED_SANDBOX_LEASE_ENV",
+    "BrokeredCodingBackendOptions",
+    "BrokeredSandboxCodingBinding",
+    "BrokeredSandboxCodingEnvironmentFactory",
+    "BrokeredSandboxPool",
+    "BrokeredSandboxReuse",
+    "brokered_coding_backend",
+]
+
+#: Catalog image for coding sandboxes (default ``coding-python``).
+BROKERED_SANDBOX_IMAGE_ENV = "CAYU_CLOUD_SANDBOX_IMAGE"
+#: ``none``, ``public_web`` or ``allowlist``; required by ``from_env``, since there is no
+#: default network.
+BROKERED_SANDBOX_EGRESS_ENV = "CAYU_CLOUD_SANDBOX_EGRESS"
+#: With ``allowlist`` egress, and only with it: the hosts the sandbox may reach, separated by
+#: commas or whitespace (``pypi.org,files.pythonhosted.org,*.githubusercontent.com``).
+BROKERED_SANDBOX_EGRESS_HOSTS_ENV = "CAYU_CLOUD_SANDBOX_EGRESS_HOSTS"
+#: Optional: repositories the sandbox's git fetches with the Agent's brokered git credentials,
+#: ``host/path`` separated by commas or whitespace (``github.com/example/app.git``).
+BROKERED_SANDBOX_GIT_REPOSITORIES_ENV = "CAYU_CLOUD_SANDBOX_GIT_REPOSITORIES"
+#: Lease length in seconds, 60 to 3600 (default 900).
+BROKERED_SANDBOX_LEASE_ENV = "CAYU_CLOUD_SANDBOX_LEASE_SECONDS"
+
+_LOGGER = logging.getLogger(__name__)
+DEFAULT_IMAGE = "coding-python"
+DEFAULT_LEASE_SECONDS = 900
+# Cloud's contract tells clients to wait up to queue_seconds plus 330 seconds for
+# ``ready``: its provisioning limit counts from the provider submission, after any
+# queueing, so the queue time a create asks for is added to this.
+DEFAULT_READY_TIMEOUT_SECONDS = 330.0
+# How often a queued sandbox's position is read, and reported when unchanged, while
+# lifecycle progress is reported.
+_QUEUE_POLL_INTERVAL_SECONDS = DEFAULT_QUEUE_POLL_INTERVAL_SECONDS
+_QUEUE_HEARTBEAT_SECONDS = DEFAULT_QUEUE_HEARTBEAT_SECONDS
+#: How long each setup command may run, unless the factory sets otherwise.
+DEFAULT_BROKERED_SETUP_COMMAND_TIMEOUT_SECONDS = 600
+_PROTECTED_DIRECTORY_NAMES = (".cayu", ".git", ".runtime")
+_FACTORY_LABEL_KEYS = frozenset({"cayu.environment", "cayu.session"})
+_MAX_USER_LABELS = 10 - len(_FACTORY_LABEL_KEYS)
+_TOOLCHAIN_WORKSPACE = "/workspace"
+#: How long clearing a reused sandbox's workspace may take.
+_WORKSPACE_RESET_TIMEOUT_SECONDS = 300
+# Room for the JSON around the kept paths in one command's stdin.
+_WORKSPACE_RESET_STDIN_MARGIN_BYTES = 4096
+# Run in the workspace with the kept paths as a JSON list on stdin. It removes
+# everything else, protected and excluded directories included, even where a
+# session took away write permission. A kept file stays only as a regular file
+# with one link, its permissions set as copy-in sets them.
+_WORKSPACE_RESET_PROGRAM = r"""
+import json, os, shutil, stat, sys
+
+keep = set(json.load(sys.stdin))
+parents = set()
+for path in keep:
+    while "/" in path:
+        path = path.rsplit("/", 1)[0]
+        parents.add(path)
+removed = kept = 0
+
+
+def remove_tree(path):
+    count = 0
+    os.chmod(path, 0o700)
+    for root, names, files in os.walk(path):
+        for name in names:
+            child = os.path.join(root, name)
+            if not os.path.islink(child):
+                os.chmod(child, 0o700)
+        count += len(files)
+    shutil.rmtree(path)
+    return count
+
+
+def clear(directory):
+    global removed, kept
+    try:
+        os.chmod(directory or ".", 0o755)
+    except OSError:
+        if directory:
+            raise
+    with os.scandir(directory or ".") as entries:
+        found = list(entries)
+    for entry in found:
+        path = f"{directory}/{entry.name}" if directory else entry.name
+        info = entry.stat(follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            if path in parents:
+                clear(path)
+            else:
+                removed += remove_tree(path)
+        elif stat.S_ISREG(info.st_mode) and path in keep and info.st_nlink == 1:
+            os.chmod(path, 0o755 if info.st_mode & 0o111 else 0o644)
+            kept += 1
+        else:
+            os.unlink(path)
+            removed += 1
+
+
+clear("")
+print(json.dumps({"removed": removed, "kept": kept}))
+"""
+_T = TypeVar("_T")
+
+
+@dataclass(frozen=True)
+class BrokeredSandboxReuse:
+    """Keep a session's sandbox for the factory's next session instead of destroying it.
+
+    When a session's binding finalizes successfully, its sandbox goes back to
+    the factory with its lease still renewed, and the factory's next session of
+    the same Agent and environment, with the same execution requirements,
+    takes it instead of allocating one. A session whose requirements say
+    ``code_trust="untrusted"`` or ``cleanup="confirmed"`` neither takes nor
+    leaves one. At most ``max_idle`` sandboxes wait at once; one left unused
+    for ``idle_seconds`` is destroyed. A sandbox with less than
+    ``min_lifetime_seconds`` (at least 300, the workspace reset's timeout)
+    left before the broker's maximum lifetime isn't reused.
+
+    Before copy-in, a reused sandbox's ``/workspace`` is reset to the source:
+    everything is removed, protected and excluded directories included, but
+    the files it already holds as the source does, and only the rest is
+    copied in. So a session never sees what an earlier one wrote there.
+    Everything outside ``/workspace`` stays: what
+    ``setup_commands`` installed (they run once per sandbox), and anything a
+    session wrote elsewhere, and a process a session left running in the
+    background, which may still write into the workspace. So reuse suits
+    trusted sessions of one Agent that may see each other's leftovers (or,
+    with a ``BrokeredSandboxPool(share_across_agents=True)``, of one
+    application's Agents); it isn't a boundary between them.
+    """
+
+    max_idle: int = 1
+    idle_seconds: int = 600
+    min_lifetime_seconds: int = 1800
+
+    def __post_init__(self) -> None:
+        for name, minimum in (
+            ("max_idle", 1),
+            ("idle_seconds", 1),
+            ("min_lifetime_seconds", _WORKSPACE_RESET_TIMEOUT_SECONDS),
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or value < minimum:
+                raise ValueError(
+                    f"BrokeredSandboxReuse {name} must be an integer of at least {minimum}."
+                )
+
+
+@dataclass(eq=False)
+class _IdleSandbox:
+    """A sandbox waiting for the pool's next session, its lease still renewed."""
+
+    sandbox: SandboxRecord
+    keeper: SandboxLeaseKeeper
+    loop: asyncio.AbstractEventLoop
+    # The Agent (empty in a pool shared across Agents), environment (or, in a
+    # shared pool, the sandbox configuration) and execution requirements of the
+    # sessions it may serve.
+    key: tuple[str, str, str]
+    broker: SandboxBrokerClient
+    expiry: asyncio.Task[None] | None = None
+
+
+class BrokeredSandboxPool:
+    """Sandboxes kept for reuse, shared by every factory given the same pool.
+
+    By default each ``BrokeredSandboxCodingEnvironmentFactory`` with ``reuse``
+    keeps its own pool, and a kept sandbox serves only the next session of the
+    same Agent and environment. Factories given one pool as ``reuse_pool`` hand
+    sandboxes to each other instead: a sandbox one of them kept serves the next
+    session of the same Agent and execution requirements on any of them whose
+    sandboxes are built alike (the same broker and credential, image, egress, git repositories,
+    lease, ``setup_commands`` and toolchain profile), whatever its environment
+    or source. That suits an Agent that registers a new environment over a new
+    source directory for each session of one workspace slot. The pool counts
+    ``max_idle`` across all of them, and a kept sandbox keeps the labels it was
+    allocated with.
+
+    With ``share_across_agents=True`` the Agent no longer matters either: a
+    kept sandbox serves the next session of any Agent with the same execution
+    requirements on a factory of the pool whose sandboxes are built alike. That
+    suits one application whose Agents take turns on one workspace slot, such
+    as a hunter, then a verifier, then a fixer. Since sandboxes built alike
+    share their broker, application and credential, it never crosses from one
+    application to another. Everything else about reuse holds, the reset of
+    ``/workspace`` included, but what one Agent's session left outside
+    ``/workspace`` (files, installed packages, a background process) is there
+    for the next Agent's session. So share across Agents only within one
+    trusted application whose Agents may see each other's leftovers.
+    """
+
+    def __init__(self, *, share_across_agents: bool = False) -> None:
+        if type(share_across_agents) is not bool:
+            raise TypeError("share_across_agents must be a bool.")
+        self._share_across_agents = share_across_agents
+        self._idle: list[_IdleSandbox] = []
+        # Sandboxes sessions hold now, by ID, while their runner lives.
+        self._in_use: weakref.WeakValueDictionary[str, BrokeredSandboxRunner] = (
+            weakref.WeakValueDictionary()
+        )
+        # Idle sandboxes a create took and is still preparing for its session.
+        self._checking_out: set[str] = set()
+
+    @property
+    def share_across_agents(self) -> bool:
+        """Whether a kept sandbox may serve another Agent's session, not only its own Agent's."""
+
+        return self._share_across_agents
+
+
+class BrokeredSandboxCodingBinding(SyncBinding):
+    """``SyncBinding`` that destroys the brokered sandbox once finalization succeeds.
+
+    With ``git_baseline`` (the default), each copy-in is committed to an
+    ephemeral local Git repository in the sandbox, as Docker's coding binding
+    does, so ``git_changes`` and the guest's own ``git`` see what the session
+    changed. The repository is made in the target's directory and replaces
+    any ``.git`` there, so with it the binding requires, before copying
+    anything, a ``LocalWorkspace`` source and a ``RunnerWorkspace`` target on
+    the bound sandbox runner, both excluding ``.git``. The source's repository
+    never enters the sandbox, and the sandbox's never reaches the source.
+
+    When copy-back fails, for example on a source conflict, the binding keeps
+    the sandbox for a retry but stops renewing its lease, so the broker
+    destroys it when the lease lapses if no retry comes.
+
+    ``release_sandbox``, when given, takes the sandbox's runner once
+    finalization succeeds, in place of closing it, which destroys the sandbox;
+    the factory's ``reuse`` passes one that keeps the sandbox for its next
+    session.
+
+    ``reset_sandbox_workspace`` (which the factory sets on a reused sandbox)
+    makes the clean before copy-in empty the sandbox's workspace in one
+    command, protected and excluded directories included, except the files
+    that ``copy_in_scope="changed"`` found it already holds as the source
+    does; copy-in then sends only the rest.
+    """
+
+    def __init__(
+        self,
+        *,
+        git_baseline: bool = True,
+        workspace_setup_commands: Sequence[str] = (),
+        setup_command_timeout_s: int = DEFAULT_BROKERED_SETUP_COMMAND_TIMEOUT_SECONDS,
+        workspace_repository: str | None = None,
+        release_sandbox: Callable[[BrokeredSandboxRunner], Awaitable[None]] | None = None,
+        reset_sandbox_workspace: bool = False,
+        **options: Any,
+    ) -> None:
+        if type(git_baseline) is not bool:
+            raise TypeError("git_baseline must be a bool.")
+        if type(reset_sandbox_workspace) is not bool:
+            raise TypeError("reset_sandbox_workspace must be a bool.")
+        if release_sandbox is not None and not callable(release_sandbox):
+            raise TypeError("release_sandbox must be callable or None.")
+        self._setup_command_timeout_s = validate_setup_command_timeout(setup_command_timeout_s)
+        super().__init__(**options)
+        self._git_baseline = git_baseline
+        self._release_sandbox = release_sandbox
+        self._reset_sandbox_workspace = reset_sandbox_workspace
+        self._workspace_repository = (
+            None if workspace_repository is None else _source_name(workspace_repository)
+        )
+        self._workspace_setup_commands = validated_setup_commands(
+            workspace_setup_commands, field_name="workspace_setup_commands"
+        )
+
+    async def bind(
+        self,
+        workspace: Workspace | None,
+        runner: Runner | None,
+        *,
+        session_id: str,
+        agent_name: str | None = None,
+        environment_name: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> BoundWorkspace:
+        if self._git_baseline and not (
+            isinstance(workspace, LocalWorkspace) and ".git" in workspace.excluded_directory_names
+        ):
+            raise ValueError(
+                "A brokered coding Git baseline requires a source LocalWorkspace "
+                "that excludes .git."
+            )
+        bound = await super().bind(
+            workspace,
+            runner,
+            session_id=session_id,
+            agent_name=agent_name,
+            environment_name=environment_name,
+            metadata=await metadata_with_workspace_origin(
+                self._workspace_repository, workspace, metadata
+            ),
+        )
+        if not self._git_baseline and not self._workspace_setup_commands:
+            return bound
+        try:
+            target = bound.workspace
+            if not isinstance(target, RunnerWorkspace) or not isinstance(
+                bound.runner, BrokeredSandboxRunner
+            ):
+                raise RuntimeError("Brokered coding binding lost its sandbox target.")
+            if self._git_baseline:
+                tree_bytes, tree_files = sync_bound_tree_size(bound.metadata)
+                with environment_phase_step("git_baseline"):
+                    await initialize_ephemeral_git_baseline(
+                        bound.runner,
+                        cwd=target.runner_cwd,
+                        tree_bytes=tree_bytes,
+                        tree_files=tree_files,
+                    )
+            with environment_phase_step(
+                "workspace_setup_commands", when=bool(self._workspace_setup_commands)
+            ):
+                await run_setup_commands(
+                    bound.runner,
+                    self._workspace_setup_commands,
+                    label="Brokered sandbox workspace setup command",
+                    timeout_s=self._setup_command_timeout_s,
+                    cwd=target.runner_cwd,
+                )
+        except BaseException:
+            self.abandon(bound)
+            raise
+        return bound
+
+    async def _target_workspace(
+        self, context: SyncBindingContext
+    ) -> tuple[Workspace, SyncTargetWorkspaceProvisioner | None]:
+        target, provision = await super()._target_workspace(context)
+        if self._git_baseline and not (
+            isinstance(context.runner, BrokeredSandboxRunner)
+            and isinstance(target, RunnerWorkspace)
+            and target.is_bound_to_runner(context.runner)
+            and ".git" in target.excluded_directory_names
+        ):
+            raise ValueError(
+                "A brokered coding Git baseline requires a target RunnerWorkspace "
+                "on the bound sandbox runner that excludes .git."
+            )
+        return target, provision
+
+    async def _clean_target(
+        self, target: Workspace, *, runner: Runner | None, keep: frozenset[str]
+    ) -> tuple[int, frozenset[str]]:
+        if not (
+            self._reset_sandbox_workspace
+            and isinstance(runner, BrokeredSandboxRunner)
+            and isinstance(target, RunnerWorkspace)
+            and target.is_bound_to_runner(runner)
+        ):
+            return await super()._clean_target(target, runner=runner, keep=keep)
+        with environment_phase_step("sandbox_reset"):
+            return await _reset_sandbox_workspace(
+                runner, target.runner_cwd, keep, python=target.python_executable
+            )
+
+    async def finalize(
+        self,
+        bound: BoundWorkspace,
+        *,
+        outcome: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> WorkspaceSnapshot | None:
+        runner = bound.runner
+        if not isinstance(runner, BrokeredSandboxRunner):
+            raise ValueError("Brokered coding cleanup requires its BrokeredSandboxRunner.")
+        try:
+            snapshot = await super().finalize(bound, outcome=outcome, metadata=metadata)
+        except BaseException:
+            if runner.lease_keeper is not None:
+                with contextlib.suppress(Exception):
+                    await runner.lease_keeper.stop()
+            raise
+        try:
+            with environment_phase_step("sandbox_release"):
+                if self._release_sandbox is None:
+                    await runner.close()
+                else:
+                    await self._release_sandbox(runner)
+        except Exception as error:
+            # Publication succeeded and renewal has stopped, so the broker
+            # destroys the sandbox when its lease lapses.
+            _LOGGER.warning(
+                "Destroying brokered sandbox %s failed (%s); its lease will lapse.",
+                runner.sandbox_id,
+                type(error).__name__,
+            )
+        return snapshot
+
+    def _completion_requires_successful_finalization(self, bound: BoundWorkspace) -> bool:
+        # The sandbox belongs to this binding even when nothing is published.
+        super()._completion_requires_successful_finalization(bound)
+        return True
+
+    def _retained_release_end(self, bound: BoundWorkspace) -> Awaitable[str] | None:
+        """End a retained release when the sandbox is gone.
+
+        A finalize retry needs this exact sandbox, since completion recovery is
+        refused, so once the sandbox is destroyed nothing can publish or change
+        the bound copy. Renewal stops, so a retry has until the lease lapses.
+        That holds only for a target inside the sandbox; a target anywhere else
+        outlives it, so its release keeps waiting for ordinary settlement.
+        """
+
+        super()._retained_release_end(bound)
+        runner = bound.runner
+        target = bound.workspace
+        if not (
+            isinstance(runner, BrokeredSandboxRunner)
+            and isinstance(target, RunnerWorkspace)
+            and target.is_bound_to_runner(runner)
+        ):
+            return None
+        return runner._await_destroyed()
+
+    async def _recover_completion_finalization(
+        self,
+        workspace: Workspace | None,
+        runner: Runner | None,
+        *,
+        session_id: str,
+        agent_name: str | None,
+        environment_name: str | None,
+        recovery_state: dict[str, Any],
+    ) -> BoundWorkspace:
+        """Refuse completion recovery: the bound sandbox can't be reattached.
+
+        Recovery would run against a fresh, empty sandbox and publish its
+        emptiness back to the source as deletions. The source keeps its last
+        published state instead.
+        """
+
+        del workspace, runner, session_id, agent_name, environment_name, recovery_state
+        raise RuntimeError(
+            "Brokered sandboxes can't be reattached, so completion finalization can't be "
+            "recovered; the source workspace keeps its last published state."
+        )
+
+
+class BrokeredSandboxCodingEnvironmentFactory(EnvironmentFactory):
+    """Run coding tools in a per-session sandbox brokered by Cayu Cloud.
+
+    ``source_workspace`` stays outside the sandbox and is the only durable
+    copy, exactly as with ``SandboxCodingEnvironmentFactory``: it is copied
+    into ``/workspace`` before the first tool call and receives changes back
+    according to ``sync_back``. The sandbox copy excludes what the source
+    excludes, ``sandbox_excluded_directory_names``, and the protected
+    ``.git``, ``.cayu`` and ``.runtime`` directories. Copy-back is
+    revision-aware: a source file changed outside the sandbox after copy-in
+    fails finalization with a conflict.
+
+    With ``git_baseline`` (the default) the sandbox's copy is committed to an
+    ephemeral local Git repository right after copy-in, as with
+    ``DockerCodingEnvironmentFactory``, so ``git_changes`` works in the
+    sandbox. The image then needs ``git``; ``git_baseline=False`` drops the
+    baseline for an image without it.
+
+    The network is the broker's: ``egress="none"`` gives the sandbox no
+    outbound network, ``egress="public_web"`` the open internet through Cloud's
+    logging proxy, and ``egress="allowlist"`` with ``egress_hosts`` only the
+    HTTPS hosts listed (1 to 50 DNS names, each exact or ``*.name``), through
+    the same proxy. No credential ever enters the sandbox. The choice is
+    explicit; there is no default.
+
+    ``git_repositories`` (``host/path``, such as
+    ``github.com/example/app.git``) asks Cayu Cloud to authenticate the
+    sandbox's git fetches of those repositories with the Agent's git credential
+    bound to them in Cloud; the token stays in Cloud's broker, and only fetches
+    of exactly those repositories are let through on their hosts. It needs
+    ``egress="allowlist"`` naming each host, or ``"public_web"``; name each
+    repository the way the clone URL spells it.
+
+    ``none`` and ``allowlist`` sandboxes can be admitted for
+    ``ExecutionRequirements.untrusted()`` (``network_access="deny_by_default"``)
+    when their record carries the guarantee items behind it; ``public_web``
+    can't. No mode of this factory is ``network_access="brokered_egress"``,
+    which needs Runtime's own egress broker in the network path; Cloud's
+    ``agent_broker`` egress, through ``CloudAgentBrokerEgressAdapter`` and
+    ``VirtualEgressEnvironmentFactory``, puts it there.
+
+    Each session creates one sandbox under a fresh idempotency key and keeps
+    its lease renewed at a third of ``lease_seconds``. The sandbox is destroyed
+    when the session's binding finalizes, or by the factory's release on a
+    failed setup. If the Agent process dies, nothing renews the lease and the
+    broker destroys the sandbox within ``lease_seconds``. Each turn of a
+    session gets a new sandbox, copied in from the source workspace; completion
+    recovery after a crash is refused, so it never runs against an empty
+    replacement.
+
+    With ``reuse`` (a ``BrokeredSandboxReuse``; default ``None``) a sandbox
+    whose session finalized successfully waits, its lease still renewed, for
+    the factory's next session or turn of the same Agent and environment
+    instead of allocating a sandbox and running ``setup_commands``. That
+    session resets ``/workspace`` to the source: it keeps the files the sandbox
+    holds as the source does, removes everything else and copies in only the
+    rest. Untrusted workloads never share one. A sandbox serves one session at
+    a time; concurrent sessions each get their own. A failed setup or
+    finalization still destroys the sandbox, and ``release_idle_resources``
+    (or ``close_idle_resources`` at shutdown) destroys the waiting ones. With
+    a ``toolchain_profile`` a reused sandbox is admitted again before use.
+    Factories given one ``reuse_pool`` (a ``BrokeredSandboxPool``) share the
+    waiting sandboxes across environments and sources, and with its
+    ``share_across_agents`` across an application's Agents too (see the
+    pool); without one, each factory keeps its own.
+
+    With ``queue_seconds`` (default 0, up to ``MAX_QUEUE_SECONDS``) a create
+    over one of Cloud's limits waits in Cloud's queue for up to that long
+    instead of failing the session. ``ready_timeout_s`` (default 330) bounds
+    provisioning once Cloud admits the sandbox, so the factory waits
+    ``queue_seconds + ready_timeout_s`` in all. While the sandbox is queued and
+    the environment has a lifecycle policy, its queue position goes out as
+    ``environment.lifecycle.progress`` in the phase the runtime runs the create
+    under (see ``report_sandbox_queue_position``), and that phase's deadline
+    still applies.
+
+    With ``keep_free`` (default 0, up to ``MAX_KEEP_FREE``) Cloud admits each
+    create only if that many places stay free beside it, for work the caller
+    keeps them for; otherwise the session fails with
+    ``SandboxPlacesKeptFreeError`` and nothing is allocated (see the client's
+    ``create``). It can't be combined with ``queue_seconds``.
+
+    ``setup_commands`` run in the fresh sandbox before the workspace is copied
+    in. ``workspace_setup_commands`` run after copy-in (and after the Git
+    baseline) in ``/workspace``, for example to install the project's locked
+    dependencies; anything they write under ``/workspace`` is published back
+    like any other change, so write environments elsewhere (for example
+    ``UV_PROJECT_ENVIRONMENT=/tmp/venv``). Each setup command may run for
+    ``setup_command_timeout_s`` (default 600 s); a failure ends with a
+    masked tail of the command's output.
+
+    ``staged_copies`` chooses when the workspace moves through the sandbox's
+    staged copies (see ``BrokeredSandboxWorkspace``): ``"auto"`` (the default)
+    where needed, falling back to split archives when a staged copy-in fails;
+    ``"never"``; or ``"always"``, which refuses a sandbox without them. Without
+    ``transfer_limits`` the largest file follows each sandbox: what its staged
+    copies carry where it offers them, otherwise one broker archive.
+
+    ``archive_compression`` chooses whether the split archives copy-in uploads
+    are gzip-compressed (see ``BrokeredSandboxWorkspace``): ``"auto"`` (the
+    default) where the sandbox says it unpacks them, ``"gzip"`` always, or
+    ``"none"``.
+
+    ``toolchain_profile`` binds every sandbox to one neutral
+    ``CodingToolchainProfile``, so ``run_check`` and ``run_command`` with that
+    same profile work here as they do on Docker. It requires ``egress="none"``
+    (profiles prohibit the network, an allowlist included) and no setup
+    commands (profiles prohibit installing packages at run time), and refuses
+    a ``DockerCodingToolchainProfile``:
+    pass ``profile.coding_toolchain()``. Before allocation the profile's
+    dependency inputs are verified in the source workspace. After allocation
+    the factory requires the sandbox image to report the profile's
+    ``trusted_build_context_sha256`` when the profile sets one, checks the
+    read-only support paths exist (it can't prove they are read-only), runs the
+    profile's admission probes and probes its executables live. The runner's
+    evidence then names the profile, which the tools require.
+
+    ``knowledge_store`` and ``knowledge_access_scope`` go to every session's
+    environment, where ``search_knowledge`` and the other knowledge tools find
+    them; the scope defaults to the one bound to the store. Without a store the
+    sessions have no knowledge. Neither enters the sandbox: the tools run in
+    the Agent process.
+
+    ``workspace_repository`` names the workspace source (registered with
+    ``CayuApp.register_workspace_source``) that ``source_workspace`` is a Git
+    checkout of. Each session then records the commit the checkout was at when
+    it copied in, and whether it had uncommitted changes, so
+    ``cayu eval add-session`` can start the case at that commit. A factory
+    re-sourced with ``with_source_workspace`` doesn't carry it.
+    """
+
+    source_workspace: LocalWorkspace
+
+    @property
+    def secret_resolution_scope(self) -> Literal["static"]:
+        return "static"
+
+    def __init__(
+        self,
+        *,
+        broker: SandboxBrokerClient,
+        source_workspace: LocalWorkspace,
+        egress: SandboxEgressMode,
+        egress_hosts: Sequence[str] | None = None,
+        git_repositories: Sequence[str] | None = None,
+        image: str = DEFAULT_IMAGE,
+        lease_seconds: int = DEFAULT_LEASE_SECONDS,
+        labels: Mapping[str, str] | None = None,
+        setup_commands: Sequence[str] = (),
+        transfer_limits: SandboxWorkspaceTransferLimits | None = None,
+        sync_back: Literal["always", "on_success", "never"] = "on_success",
+        sandbox_excluded_directory_names: Sequence[str] = (),
+        staging_capacity: SyncBindingStagingCapacity | None = None,
+        ready_timeout_s: float = DEFAULT_READY_TIMEOUT_SECONDS,
+        queue_seconds: int = 0,
+        keep_free: int = 0,
+        renew_every_s: float | None = None,
+        git_baseline: bool = True,
+        workspace_setup_commands: Sequence[str] = (),
+        toolchain_profile: CodingToolchainProfile | None = None,
+        setup_command_timeout_s: int = DEFAULT_BROKERED_SETUP_COMMAND_TIMEOUT_SECONDS,
+        staged_copies: StagedCopiesMode = "auto",
+        archive_compression: ArchiveCompressionMode = "auto",
+        knowledge_store: KnowledgeStore | None = None,
+        knowledge_access_scope: KnowledgeAccessScope | None = None,
+        workspace_repository: str | None = None,
+        reuse: BrokeredSandboxReuse | None = None,
+        reuse_pool: BrokeredSandboxPool | None = None,
+    ) -> None:
+        if not isinstance(broker, SandboxBrokerClient):
+            raise TypeError("broker must be a SandboxBrokerClient.")
+        if reuse is not None and type(reuse) is not BrokeredSandboxReuse:
+            raise TypeError("reuse must be a BrokeredSandboxReuse or None.")
+        if reuse_pool is not None:
+            if not isinstance(reuse_pool, BrokeredSandboxPool):
+                raise TypeError("reuse_pool must be a BrokeredSandboxPool or None.")
+            if reuse is None:
+                raise ValueError("reuse_pool needs reuse, which says how sandboxes are kept.")
+        # The concrete environment's validation, once, before any allocation.
+        knowledge = Environment(
+            EnvironmentSpec(name="coding"),
+            knowledge_store=knowledge_store,
+            knowledge_access_scope=knowledge_access_scope,
+        )
+        self._knowledge_store = knowledge.knowledge_store
+        self._knowledge_access_scope = knowledge.knowledge_access_scope
+        if not isinstance(source_workspace, LocalWorkspace):
+            raise TypeError(
+                "source_workspace must be a LocalWorkspace: durable storage outside the "
+                "sandbox whose protected paths can be excluded before traversal."
+            )
+        egress, owned_hosts = validate_egress(egress, egress_hosts)
+        owned_repositories = None
+        if git_repositories is not None:
+            owned_repositories = validate_git_repositories(git_repositories)
+            validate_git_egress(owned_repositories, egress, owned_hosts)
+        if type(image) is not str or not image.strip():
+            raise ValueError("image must name a sandbox catalog entry.")
+        owned_staged_copies = validate_staged_copies_mode(staged_copies)
+        owned_archive_compression = validate_archive_compression_mode(archive_compression)
+        # Without explicit limits, the largest file follows what each sandbox
+        # can carry: its staged copies where it offers them, else one archive.
+        self._max_file_bytes_follow_sandbox = transfer_limits is None
+        if transfer_limits is None:
+            transfer_limits = SandboxWorkspaceTransferLimits(max_file_bytes=MAX_TRANSFER_FILE_BYTES)
+        elif type(transfer_limits) is not SandboxWorkspaceTransferLimits:
+            raise TypeError("transfer_limits must be SandboxWorkspaceTransferLimits.")
+        elif (
+            owned_staged_copies == "never"
+            and transfer_limits.max_file_bytes > MAX_TRANSFER_FILE_BYTES
+        ):
+            raise ValueError(
+                f"transfer_limits.max_file_bytes={transfer_limits.max_file_bytes} needs staged "
+                f"copies, which staged_copies='never' turns off; one broker archive carries "
+                f"files of at most {MAX_TRANSFER_FILE_BYTES} bytes."
+            )
+        if type(ready_timeout_s) not in {int, float} or ready_timeout_s <= 0:
+            raise ValueError("ready_timeout_s must be positive.")
+        if type(git_baseline) is not bool:
+            raise TypeError("git_baseline must be a bool.")
+        owned_setup = validated_setup_commands(setup_commands, field_name="setup_commands")
+        owned_workspace_setup = validated_setup_commands(
+            workspace_setup_commands, field_name="workspace_setup_commands"
+        )
+        owned_profile = _brokered_toolchain_profile(
+            toolchain_profile,
+            egress=egress,
+            setup_commands=owned_setup,
+            workspace_setup_commands=owned_workspace_setup,
+        )
+        self.broker = broker
+        self.source_workspace = source_workspace
+        #: The registered workspace source ``source_workspace`` is a Git checkout of, if any.
+        #: Evidence only, so it stays out of the configuration fingerprint.
+        self.workspace_repository = (
+            None if workspace_repository is None else _source_name(workspace_repository)
+        )
+        self.egress: SandboxEgressMode = egress
+        #: The canonical hosts of an ``allowlist`` egress; ``None`` for the other modes.
+        self.egress_hosts: tuple[str, ...] | None = owned_hosts
+        #: The canonical repositories fetched with brokered git credentials, or ``None``.
+        self.git_repositories: tuple[str, ...] | None = owned_repositories
+        self.image = image
+        self.lease_seconds = validate_lease_seconds(lease_seconds)
+        self.labels = validate_labels(labels or {})
+        reserved = set(self.labels).intersection(_FACTORY_LABEL_KEYS)
+        if reserved:
+            raise ValueError(
+                "Sandbox labels cayu.environment and cayu.session are set by the factory."
+            )
+        if len(self.labels) > _MAX_USER_LABELS:
+            raise ValueError(
+                f"The factory adds {len(_FACTORY_LABEL_KEYS)} labels of its own, so it accepts "
+                f"at most {_MAX_USER_LABELS}."
+            )
+        self.setup_commands = owned_setup
+        self.workspace_setup_commands = owned_workspace_setup
+        self.toolchain_profile = owned_profile
+        self.transfer_limits = transfer_limits
+        self.sync_back = sync_back
+        self.staging_capacity = staging_capacity
+        self.ready_timeout_s = float(ready_timeout_s)
+        #: How long a create may wait in Cloud's queue; 0 fails it at once when over a limit.
+        self.queue_seconds = validate_queue_seconds(queue_seconds)
+        #: How many places each create keeps free beside it; 0 keeps none.
+        self.keep_free = validate_keep_free(keep_free, queue_seconds=self.queue_seconds)
+        self.renew_every_s = renew_every_s
+        self.git_baseline = git_baseline
+        self.setup_command_timeout_s = validate_setup_command_timeout(setup_command_timeout_s)
+        self.staged_copies: StagedCopiesMode = owned_staged_copies
+        self.archive_compression: ArchiveCompressionMode = owned_archive_compression
+        #: Whether and how sandboxes outlive their sessions; ``None`` destroys each.
+        self.reuse = reuse
+        #: The pool shared with other factories, or ``None`` when this factory keeps its own.
+        self.reuse_pool = reuse_pool
+        self._pool = BrokeredSandboxPool() if reuse_pool is None else reuse_pool
+        self._reuse_closed = False
+        # Set only by the Cayu Cloud coding backend, for a broker client it made.
+        self._backend_broker: _BackendBroker | None = None
+        owned_sandbox_exclusions = tuple(sandbox_excluded_directory_names)
+        names = {
+            name.casefold(): name
+            for name in (
+                *source_workspace.excluded_directory_names,
+                *owned_sandbox_exclusions,
+                *_PROTECTED_DIRECTORY_NAMES,
+            )
+        }
+        self._excluded = tuple(names[key] for key in sorted(names))
+        self._excluded_patterns = source_workspace.excluded_path_patterns
+        self._protected_source = LocalWorkspace(
+            source_workspace.root,
+            workspace_id=source_workspace.id,
+            excluded_directory_names=self._excluded,
+            excluded_path_patterns=self._excluded_patterns,
+        )
+        self._profile_identity = ExecutionProfileBehaviorIdentity(
+            name="cayu.brokered_sandbox_coding_environment",
+            behavior_version="1",
+            implementation_version=_configuration_fingerprint(self),
+        )
+        self._sandbox_fingerprint = _sandbox_fingerprint(self)
+        # Everything but the source, for with_source_workspace: the values this
+        # factory owns, so a caller changing what it passed changes neither.
+        self._source_independent_arguments: dict[str, Any] = {
+            "broker": self.broker,
+            "egress": self.egress,
+            "egress_hosts": self.egress_hosts,
+            "git_repositories": self.git_repositories,
+            "image": self.image,
+            "lease_seconds": self.lease_seconds,
+            "labels": dict(self.labels),
+            "setup_commands": self.setup_commands,
+            # Without explicit limits the largest file follows each sandbox.
+            "transfer_limits": None
+            if self._max_file_bytes_follow_sandbox
+            else self.transfer_limits,
+            "sync_back": self.sync_back,
+            "sandbox_excluded_directory_names": owned_sandbox_exclusions,
+            "staging_capacity": self.staging_capacity,
+            "ready_timeout_s": self.ready_timeout_s,
+            "queue_seconds": self.queue_seconds,
+            "keep_free": self.keep_free,
+            "renew_every_s": self.renew_every_s,
+            "git_baseline": self.git_baseline,
+            "workspace_setup_commands": self.workspace_setup_commands,
+            "toolchain_profile": self.toolchain_profile,
+            "setup_command_timeout_s": self.setup_command_timeout_s,
+            "staged_copies": self.staged_copies,
+            "archive_compression": self.archive_compression,
+            "knowledge_store": self._knowledge_store,
+            "knowledge_access_scope": self._knowledge_access_scope,
+            "reuse": self.reuse,
+            # A rebuilt factory shares a pool it was given, and keeps its own otherwise.
+            "reuse_pool": self.reuse_pool,
+        }
+
+    @property
+    def execution_profile_identity(self) -> ExecutionProfileBehaviorIdentity:
+        """Identity of what every session's sandbox is built from; it never reconnects."""
+
+        return self._profile_identity
+
+    def with_source_workspace(
+        self, source_workspace: LocalWorkspace
+    ) -> BrokeredSandboxCodingEnvironmentFactory | None:
+        """Return this factory's configuration over ``source_workspace``.
+
+        The source must exclude what this factory's source excludes, since the
+        exclusions are part of the configuration fingerprint. A subclass gets
+        ``None`` unless it overrides this, since this factory can't rebuild a
+        subclass's own configuration.
+        """
+
+        if not isinstance(source_workspace, LocalWorkspace):
+            raise TypeError("source_workspace must be a LocalWorkspace.")
+        if type(self) is not BrokeredSandboxCodingEnvironmentFactory:
+            return None
+        if (
+            source_workspace.excluded_directory_names
+            != self.source_workspace.excluded_directory_names
+            or source_workspace.excluded_path_patterns
+            != self.source_workspace.excluded_path_patterns
+        ):
+            raise ValueError(
+                "source_workspace must exclude the same paths as the factory's own source."
+            )
+        factory = BrokeredSandboxCodingEnvironmentFactory(
+            source_workspace=source_workspace, **self._source_independent_arguments
+        )
+        if factory.execution_profile_identity != self.execution_profile_identity:
+            raise ValueError(
+                "The factory's configuration changed since it was created, so a factory "
+                "rebuilt over another source would behave differently."
+            )
+        return factory
+
+    @property
+    def configured_knowledge_store(self) -> KnowledgeStore | None:
+        """The knowledge store every session's environment carries, for the knowledge tools."""
+
+        return self._knowledge_store
+
+    @property
+    def configured_knowledge_access_scope(self) -> KnowledgeAccessScope | None:
+        """A copy of the access scope that goes with ``configured_knowledge_store``."""
+
+        from cayu.knowledge.scopes import copy_knowledge_access_scope
+
+        scope = self._knowledge_access_scope
+        return None if scope is None else copy_knowledge_access_scope(scope)
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        source_workspace: LocalWorkspace,
+        environ: Mapping[str, str] | None = None,
+        **options: Any,
+    ) -> BrokeredSandboxCodingEnvironmentFactory:
+        """Build from ``CAYU_CLOUD_*`` variables (see ``docs/environment-factories.md``)."""
+
+        env = os.environ if environ is None else environ
+        egress = env.get(BROKERED_SANDBOX_EGRESS_ENV, "").strip()
+        modes: dict[str, SandboxEgressMode] = {
+            "none": "none",
+            "public_web": "public_web",
+            "allowlist": "allowlist",
+        }
+        mode = modes.get(egress)
+        if mode is None:
+            raise ValueError(
+                f"{BROKERED_SANDBOX_EGRESS_ENV} must be set to 'none', 'public_web' or 'allowlist'."
+            )
+        hosts = _env_list(env, BROKERED_SANDBOX_EGRESS_HOSTS_ENV)
+        if mode == "allowlist" and hosts is None:
+            raise ValueError(
+                f"{BROKERED_SANDBOX_EGRESS_ENV}=allowlist needs {BROKERED_SANDBOX_EGRESS_HOSTS_ENV}."
+            )
+        if mode != "allowlist" and hosts is not None:
+            raise ValueError(
+                f"{BROKERED_SANDBOX_EGRESS_HOSTS_ENV} is only for "
+                f"{BROKERED_SANDBOX_EGRESS_ENV}=allowlist."
+            )
+        lease_text = env.get(BROKERED_SANDBOX_LEASE_ENV, "").strip()
+        try:
+            lease_seconds = int(lease_text) if lease_text else DEFAULT_LEASE_SECONDS
+        except ValueError:
+            raise ValueError(f"{BROKERED_SANDBOX_LEASE_ENV} must be an integer.") from None
+        return cls(
+            broker=SandboxBrokerClient.from_env(env),
+            source_workspace=source_workspace,
+            egress=mode,
+            egress_hosts=hosts,
+            git_repositories=_env_list(env, BROKERED_SANDBOX_GIT_REPOSITORIES_ENV),
+            image=env.get(BROKERED_SANDBOX_IMAGE_ENV, "").strip() or DEFAULT_IMAGE,
+            lease_seconds=lease_seconds,
+            **options,
+        )
+
+    def construction_admission_candidate(self) -> ExecutionAdmissionCandidate:
+        return self._declared_candidate(ExecutionRequirements.trusted())
+
+    def execution_admission_candidate(
+        self, request: EnvironmentFactoryRequest
+    ) -> ExecutionAdmissionCandidate:
+        """Declare, before allocation, what every brokered sandbox must then prove.
+
+        The final admission uses the sandbox record's ``guarantees`` and live
+        executable probes, so an untrusted workload is refused on a sandbox
+        whose record lacks a required guarantee item.
+        """
+
+        if not isinstance(request, EnvironmentFactoryRequest):
+            raise TypeError("Brokered admission requires an EnvironmentFactoryRequest.")
+        return self._declared_candidate(request.execution_requirements)
+
+    def _declared_candidate(
+        self, requirements: ExecutionRequirements
+    ) -> ExecutionAdmissionCandidate:
+        probes = {probe.executable: probe.fingerprint for probe in requirements.executable_probes()}
+        fingerprint = (
+            "sha256:"
+            + sha256(
+                "\0".join(
+                    (
+                        "brokered-sandbox-configuration",
+                        self.broker.settings.api_url,
+                        self.broker.settings.application_id,
+                        self.image,
+                        self.egress,
+                        # Only allowlist names hosts; the other modes keep their fingerprint.
+                        *(() if self.egress_hosts is None else self.egress_hosts),
+                        # Likewise, only a factory with git repositories names them.
+                        *(() if self.git_repositories is None else ("git", *self.git_repositories)),
+                    )
+                ).encode()
+            ).hexdigest()
+        )
+        return ExecutionAdmissionCandidate(
+            candidate=BROKERED_SANDBOX_CANDIDATE,
+            evidence=ExecutionCapabilityEvidence(
+                subject=BROKERED_SANDBOX_CANDIDATE,
+                claims=sandbox_capability_claims(None, egress_mode=self.egress, declared=True),
+                environment_fingerprint=fingerprint,
+                toolchain_profile_fingerprint=(
+                    None if self.toolchain_profile is None else self.toolchain_profile.fingerprint
+                ),
+                tool_requirements=ExecutionToolRequirementEvidence(
+                    environment_fingerprint=fingerprint,
+                    executables=tuple(
+                        ExecutionExecutableEvidence(
+                            executable=name,
+                            state="declared",
+                            requirement_fingerprint=probes.get(name),
+                        )
+                        for name in requirements.executable_names()
+                    ),
+                ),
+            ),
+        )
+
+    async def create(self, request: EnvironmentFactoryRequest) -> EnvironmentFactoryResult:
+        if (
+            request.operation is EnvironmentFactoryOperation.RECONNECT
+            and request.reconnect_metadata
+        ):
+            # This factory never publishes reconnect metadata, so it can't be ours.
+            raise RuntimeError(
+                "Brokered sandboxes do not reconnect; the session must start a new sandbox."
+            )
+        # A RECONNECT without metadata is a follow-up turn: it gets a fresh
+        # sandbox, which binding fills from the source. Completion recovery
+        # against that sandbox is refused by the binding.
+        profile = self.toolchain_profile
+        if profile is not None:
+            # Like Docker: a stale source fails before any sandbox is allocated.
+            verify_local_coding_toolchain_dependencies(profile, self.source_workspace.root)
+        keeper: SandboxLeaseKeeper | None = None
+        reused = None
+        reuse_key = self._reuse_key(request)
+        if reuse_key is not None:
+            with environment_phase_step("sandbox_reuse", when=bool(self._pool._idle)):
+                reused = await self._take_idle(reuse_key)
+        if reused is None:
+            with environment_phase_step("sandbox_allocation"):
+                sandbox = await self._allocate(request)
+        else:
+            sandbox, keeper = reused
+        runner: BrokeredSandboxRunner | None = None
+        try:
+            if keeper is None:
+                keeper = SandboxLeaseKeeper(
+                    self.broker,
+                    sandbox,
+                    lease_seconds=self.lease_seconds,
+                    renew_every_s=self.renew_every_s,
+                ).start()
+            runner = BrokeredSandboxRunner(
+                self.broker,
+                sandbox,
+                lease_keeper=keeper,
+                toolchain_profile_fingerprint=None if profile is None else profile.fingerprint,
+                toolchain_executables=() if profile is None else profile.required_executables,
+            )
+            self._require_transfer_capacity(sandbox)
+            if profile is not None:
+                # A reused sandbox too: an earlier session may have changed its image.
+                with environment_phase_step("toolchain_admission"):
+                    await _admit_toolchain(runner, profile)
+            # A reused sandbox ran them when it was allocated.
+            setup_commands = self.setup_commands if reused is None else ()
+            with environment_phase_step("setup_commands", when=bool(setup_commands)):
+                for command in setup_commands:
+                    result = await runner.exec(
+                        ExecCommand.bash(command), timeout_s=self.setup_command_timeout_s
+                    )
+                    if result.exit_code != 0 or result.timed_out:
+                        raise RuntimeError(
+                            setup_command_failure_message(
+                                "Brokered sandbox setup command",
+                                result,
+                                timeout_s=self.setup_command_timeout_s,
+                            )
+                        )
+            environment = Environment(
+                EnvironmentSpec(name=request.environment_name),
+                workspace=self._protected_source,
+                runner=runner,
+                binding=self._binding(
+                    sandbox, reset_workspace=reused is not None, reuse_key=reuse_key
+                ),
+                knowledge_store=self._knowledge_store,
+                knowledge_access_scope=self._knowledge_access_scope,
+            )
+        except BaseException as original:
+            self._pool._checking_out.discard(sandbox.id)
+            await self._discard(sandbox, keeper, runner, original)
+            raise
+        owned_runner = runner
+        if self.reuse is not None:
+            self._pool._in_use[sandbox.id] = owned_runner
+            self._pool._checking_out.discard(sandbox.id)
+
+        async def release(action: EnvironmentFactoryReleaseAction) -> None:
+            # A brokered sandbox cannot be reattached, so every release destroys it,
+            # reused or not: a failed setup leaves it in an unknown state. Once the
+            # binding handed it back for reuse, the runner is closed and this does
+            # nothing.
+            del action
+            await owned_runner.close()
+
+        metadata: dict[str, Any] = {
+            "sandbox_id": sandbox.id,
+            "sandbox_image": sandbox.image,
+            "sandbox_egress": sandbox.egress.mode,
+        }
+        if self.reuse is not None:
+            metadata["sandbox_reused"] = reused is not None
+        if sandbox.image_identity is not None:
+            metadata["sandbox_image_fingerprint"] = sandbox.image_identity.fingerprint
+        if profile is not None:
+            metadata.update(profile.evidence())
+        return EnvironmentFactoryResult(
+            environment=environment,
+            metadata=metadata,
+            release=release,
+        )
+
+    async def discard_unreachable_allocation(
+        self,
+        request: EnvironmentFactoryRequest,
+        metadata: Mapping[str, Any],
+    ) -> bool:
+        """Destroy a sandbox a crashed or superseded run left, by the ID its creation reported.
+
+        A brokered sandbox can't be reattached, so a resumed workflow run gets a
+        new one and the old one, with any work only it held, is lost. Its lease
+        lapses by itself; this destroys it sooner. An already destroyed or
+        unknown sandbox counts as gone.
+        """
+
+        del request
+        sandbox_id = metadata.get("sandbox_id")
+        if type(sandbox_id) is not str or not sandbox_id.strip():
+            return False
+        if self.reuse is not None:
+            holder = self._pool._in_use.get(sandbox_id)
+            if sandbox_id in self._pool._checking_out or (
+                holder is not None and not holder.is_closed
+            ):
+                # A reused sandbox another session of this process holds or is taking.
+                return False
+            for entry in [entry for entry in self._pool._idle if entry.sandbox.id == sandbox_id]:
+                self._pool._idle.remove(entry)
+                self._cancel_expiry(entry)
+                await entry.keeper.stop()
+        with contextlib.suppress(SandboxNotFoundError):
+            await self.broker.destroy(sandbox_id)
+        return True
+
+    async def release_idle_resources(self) -> None:
+        """Destroy the sandboxes waiting for reuse; later sessions may keep sandboxes again.
+
+        With a shared ``reuse_pool`` that is every sandbox waiting in the pool.
+        """
+
+        loop = asyncio.get_running_loop()
+        for entry in [entry for entry in self._pool._idle if entry.loop is loop]:
+            # Another create or the idle timer may have taken it meanwhile.
+            if entry in self._pool._idle:
+                self._pool._idle.remove(entry)
+                await self._destroy_idle(entry)
+
+    async def close_idle_resources(self) -> None:
+        """Destroy the sandboxes waiting for reuse, and keep none from now on.
+
+        The ``broker`` passed in stays open for its owner. A broker client the
+        Cayu Cloud coding backend made is closed here once every factory
+        built on it has closed.
+        """
+
+        self._reuse_closed = True
+        await self.release_idle_resources()
+        if self._backend_broker is not None:
+            await self._backend_broker.factory_closed(self)
+
+    def _reuse_key(self, request: EnvironmentFactoryRequest) -> tuple[str, str, str] | None:
+        """Which idle sandboxes ``request``'s session may take and leave, or ``None`` for none."""
+
+        requirements = request.execution_requirements
+        if (
+            self.reuse is None
+            or requirements.code_trust != "trusted"
+            or requirements.cleanup == "confirmed"
+        ):
+            return None
+        fingerprint = sha256(requirements.model_dump_json().encode()).hexdigest()
+        if self.reuse_pool is None:
+            return request.agent_name, request.environment_name, fingerprint
+        # A shared pool serves any of its factories whose sandboxes are built alike,
+        # and, shared across Agents, any Agent's session; no Agent's name is empty.
+        agent = "" if self.reuse_pool.share_across_agents else request.agent_name
+        return agent, self._sandbox_fingerprint, fingerprint
+
+    async def _take_idle(
+        self, key: tuple[str, str, str]
+    ) -> tuple[SandboxRecord, SandboxLeaseKeeper] | None:
+        """A waiting sandbox for ``key`` that is still ready, with its keeper, or ``None``.
+
+        The sandbox stays reserved against ``discard_unreachable_allocation``
+        until ``create`` hands it to its session or discards it.
+        """
+
+        loop = asyncio.get_running_loop()
+        while True:
+            # The keeper renews on its own event loop, so only that loop's sandboxes qualify.
+            entry = next(
+                (entry for entry in self._pool._idle if entry.loop is loop and entry.key == key),
+                None,
+            )
+            if entry is None:
+                return None
+            self._pool._idle.remove(entry)
+            self._cancel_expiry(entry)
+            if not self._reusable(entry.sandbox, entry.keeper):
+                await self._destroy_idle(entry)
+                continue
+            self._pool._checking_out.add(entry.sandbox.id)
+            try:
+                record = await self.broker.get(entry.sandbox.id)
+            except SandboxBrokerError:
+                record = None
+            except BaseException:
+                # Cancelled while asking: the sandbox waits on.
+                self._pool._checking_out.discard(entry.sandbox.id)
+                self._park(entry)
+                raise
+            if record is None or record.status != "ready":
+                self._pool._checking_out.discard(entry.sandbox.id)
+                await self._destroy_idle(entry)
+                continue
+            return record, entry.keeper
+
+    async def _return_sandbox(
+        self, runner: BrokeredSandboxRunner, key: tuple[str, str, str]
+    ) -> None:
+        """Keep a finalized session's sandbox for the next session like it, or destroy it."""
+
+        if self._pool._in_use.get(runner.sandbox_id) is runner:
+            del self._pool._in_use[runner.sandbox_id]
+        reuse = self.reuse
+        keeper = runner.lease_keeper
+        loop = asyncio.get_running_loop()
+        if (
+            reuse is None
+            or self._reuse_closed
+            or keeper is None
+            or not self._reusable(runner.sandbox, keeper)
+            or sum(entry.loop is loop for entry in self._pool._idle) >= reuse.max_idle
+        ):
+            await runner.close()
+            return
+        try:
+            runner.detach()
+        except RuntimeError:
+            await runner.close()
+            return
+        self._park(_IdleSandbox(runner.sandbox, keeper, loop, key, self.broker))
+
+    def _park(self, entry: _IdleSandbox) -> None:
+        reuse = self.reuse
+        assert reuse is not None
+        entry.expiry = asyncio.create_task(
+            self._expire_idle(entry, reuse.idle_seconds),
+            name=f"sandbox-idle:{entry.sandbox.id}",
+        )
+        self._pool._idle.append(entry)
+
+    async def _expire_idle(self, entry: _IdleSandbox, idle_seconds: int) -> None:
+        await asyncio.sleep(idle_seconds)
+        if entry in self._pool._idle:
+            self._pool._idle.remove(entry)
+            entry.expiry = None
+            await self._destroy_idle(entry)
+
+    @staticmethod
+    def _cancel_expiry(entry: _IdleSandbox) -> None:
+        expiry, entry.expiry = entry.expiry, None
+        if expiry is not None:
+            expiry.cancel()
+
+    async def _destroy_idle(self, entry: _IdleSandbox) -> None:
+        self._cancel_expiry(entry)
+        try:
+            await entry.keeper.stop()
+            with contextlib.suppress(SandboxNotFoundError):
+                # The broker that allocated it, which in a shared pool may be another factory's.
+                await entry.broker.destroy(entry.sandbox.id)
+        except Exception as error:
+            # Renewal has stopped, so the broker destroys it when its lease lapses.
+            _LOGGER.warning(
+                "Destroying idle brokered sandbox %s failed (%s); its lease will lapse.",
+                entry.sandbox.id,
+                type(error).__name__,
+            )
+
+    def _releaser(
+        self, key: tuple[str, str, str]
+    ) -> Callable[[BrokeredSandboxRunner], Awaitable[None]]:
+        async def release(runner: BrokeredSandboxRunner) -> None:
+            await self._return_sandbox(runner, key)
+
+        return release
+
+    def _reusable(self, sandbox: SandboxRecord, keeper: SandboxLeaseKeeper) -> bool:
+        """Whether the lease is still renewed and the sandbox has lifetime left for a session."""
+
+        reuse = self.reuse
+        if reuse is None or keeper.lost is not None or not keeper.running:
+            return False
+        if sandbox.max_expires_at is None:
+            return True
+        remaining = (sandbox.max_expires_at - datetime.now(UTC)).total_seconds()
+        return remaining >= reuse.min_lifetime_seconds
+
+    def _require_transfer_capacity(self, sandbox: SandboxRecord) -> None:
+        """Refuse a sandbox that can't move the largest file the limits allow.
+
+        One archive carries a file of up to ``MAX_TRANSFER_FILE_BYTES``; a larger
+        one moves only as a staged copy, which the install must offer and size.
+        With ``staged_copies="always"`` the sandbox must offer staged copies.
+        """
+
+        staged = sandbox.staged_copies
+        if self.staged_copies == "always" and staged is None:
+            raise RuntimeError(
+                "staged_copies='always', but this sandbox broker offers no staged copies."
+            )
+        limits = self.transfer_limits
+        if self._max_file_bytes_follow_sandbox or limits.max_file_bytes <= MAX_TRANSFER_FILE_BYTES:
+            return
+        needed = limits.max_file_bytes + STAGED_FILE_OVERHEAD_BYTES
+        if staged is None or staged.max_bytes < needed:
+            raise RuntimeError(
+                f"transfer_limits.max_file_bytes={limits.max_file_bytes} needs staged copies of "
+                f"at least {needed} bytes, which this sandbox broker doesn't offer; one broker "
+                f"archive carries files of at most {MAX_TRANSFER_FILE_BYTES} bytes."
+            )
+
+    async def _allocate(self, request: EnvironmentFactoryRequest) -> SandboxRecord:
+        scope = sha256(f"{request.session_id}\0{request.environment_name}".encode()).hexdigest()[
+            :32
+        ]
+        # Fresh per allocation: the key only makes this create's retries idempotent.
+        idempotency_key = f"cayu-{scope}-{secrets.token_hex(8)}"
+        labels = {
+            **self.labels,
+            "cayu.environment": request.environment_name[:200],
+            "cayu.session": scope,
+        }
+        sandbox = await self.broker.create(
+            idempotency_key=idempotency_key,
+            image=self.image,
+            egress_mode=self.egress,
+            egress_hosts=self.egress_hosts,
+            git_repositories=self.git_repositories,
+            lease_seconds=self.lease_seconds,
+            labels=labels,
+            queue_seconds=self.queue_seconds,
+            keep_free=self.keep_free,
+            # What Cloud records the sandbox was for; the client adds the process's Release.
+            provenance=SandboxProvenance(session_id=request.session_id, task_id=current_task_id()),
+        )
+        # The runtime runs a follow-up turn's create under the reconnect phase.
+        phase = (
+            EnvironmentLifecyclePhase.FACTORY_RECONNECT
+            if request.operation is EnvironmentFactoryOperation.RECONNECT
+            else EnvironmentLifecyclePhase.FACTORY_PROVISIONING
+        )
+        try:
+            return await self._await_ready(sandbox, phase=phase)
+        except BaseException as original:
+            await self._discard(sandbox, None, None, original)
+            raise
+
+    async def _await_ready(
+        self, sandbox: SandboxRecord, *, phase: EnvironmentLifecyclePhase
+    ) -> SandboxRecord:
+        # Time in the queue comes before provisioning, which ready_timeout_s bounds.
+        ready = self.broker.wait_until_ready(
+            sandbox.id, timeout_s=self.ready_timeout_s + self.queue_seconds
+        )
+        if sandbox.queued_until is None:
+            return await ready
+        _LOGGER.info(
+            "Brokered sandbox %s waits in Cayu Cloud's queue for capacity, at most until %s.",
+            sandbox.id,
+            sandbox.queued_until.isoformat(),
+        )
+        reporter = current_environment_lifecycle_progress_reporter()
+        if reporter is None:
+            return await ready
+        return await _await_beside(
+            ready,
+            report_sandbox_queue_position(
+                self.broker,
+                sandbox.id,
+                reporter=reporter,
+                phase=phase,
+                poll_interval_s=_QUEUE_POLL_INTERVAL_SECONDS,
+                heartbeat_s=_QUEUE_HEARTBEAT_SECONDS,
+            ),
+        )
+
+    async def _discard(
+        self,
+        sandbox: SandboxRecord,
+        keeper: SandboxLeaseKeeper | None,
+        runner: BrokeredSandboxRunner | None,
+        original: BaseException,
+    ) -> None:
+        try:
+            if runner is not None:
+                await runner.close()
+            else:
+                if keeper is not None:
+                    await keeper.stop()
+                await self.broker.destroy(sandbox.id)
+        except (Exception, asyncio.CancelledError) as cleanup_error:
+            original.add_note(
+                f"Destroying sandbox {sandbox.id} also failed ({type(cleanup_error).__name__}); "
+                "the broker destroys it when its lease lapses."
+            )
+
+    def _max_file_bytes(self, sandbox: SandboxRecord) -> int:
+        """The largest file one session moves through this sandbox."""
+
+        limits = self.transfer_limits
+        staged = sandbox.staged_copies
+        if (
+            not self._max_file_bytes_follow_sandbox
+            or staged is None
+            or self.staged_copies == "never"
+        ):
+            return limits.max_file_bytes
+        # A file moves alone as one staged copy, beside its tar framing.
+        return max(
+            limits.max_file_bytes,
+            min(staged.max_bytes - STAGED_FILE_OVERHEAD_BYTES, limits.max_total_bytes),
+        )
+
+    def _binding(
+        self,
+        sandbox: SandboxRecord,
+        *,
+        reset_workspace: bool = False,
+        reuse_key: tuple[str, str, str] | None = None,
+    ) -> BrokeredSandboxCodingBinding:
+        limits = self.transfer_limits
+        excluded = self._excluded
+        excluded_patterns = self._excluded_patterns
+        staged_copies = self.staged_copies
+        archive_compression = self.archive_compression
+
+        def target_plan(context: SyncBindingContext) -> SyncTargetWorkspacePlan:
+            runner = context.runner
+            if not isinstance(runner, BrokeredSandboxRunner) or context.session_id is None:
+                raise RuntimeError("A brokered coding target needs the session's sandbox runner.")
+            return SyncTargetWorkspacePlan(
+                workspace=BrokeredSandboxWorkspace(
+                    runner,
+                    staged_copies=staged_copies,
+                    archive_compression=archive_compression,
+                    workspace_id=f"brokered-sandbox:{context.session_id}",
+                    excluded_directory_names=excluded,
+                    excluded_path_patterns=excluded_patterns,
+                )
+            )
+
+        return BrokeredSandboxCodingBinding(
+            target_workspace_plan_factory=target_plan,
+            max_files=limits.max_files,
+            max_file_bytes=self._max_file_bytes(sandbox),
+            max_total_bytes=limits.max_total_bytes,
+            max_archive_bytes=limits.max_archive_bytes,
+            clean_target="always",
+            sync_back=self.sync_back,
+            delete_missing=True,
+            source_conflict_policy="require_revision",
+            preserve_git_modes=True,
+            staging_capacity=self.staging_capacity,
+            git_baseline=self.git_baseline,
+            workspace_setup_commands=self.workspace_setup_commands,
+            setup_command_timeout_s=self.setup_command_timeout_s,
+            workspace_repository=self.workspace_repository,
+            release_sandbox=None if reuse_key is None else self._releaser(reuse_key),
+            # A reused sandbox already holds an earlier copy; send only what differs.
+            copy_in_scope="changed" if reset_workspace else "all",
+            reset_sandbox_workspace=reset_workspace,
+        )
+
+
+async def _reset_sandbox_workspace(
+    runner: BrokeredSandboxRunner, cwd: str, keep: frozenset[str], *, python: str
+) -> tuple[int, frozenset[str]]:
+    """Remove everything in a reused sandbox's workspace but ``keep``, in one command.
+
+    Returns how many files went and the paths kept. When the kept paths don't
+    fit in one command's stdin, or the command found some of them no longer as
+    measured, the workspace is emptied instead and copy-in sends everything.
+    """
+
+    # ASCII, so the guest reads it whatever its locale.
+    payload = json.dumps(sorted(keep))
+    if len(payload.encode()) > MAX_COMMAND_STDIN_BYTES - _WORKSPACE_RESET_STDIN_MARGIN_BYTES:
+        keep, payload = frozenset(), "[]"
+    removed, kept = await _run_workspace_reset(runner, cwd, payload, python=python)
+    if kept != len(keep):
+        more, _ = await _run_workspace_reset(runner, cwd, "[]", python=python)
+        return removed + more, frozenset()
+    return removed, keep
+
+
+async def _run_workspace_reset(
+    runner: BrokeredSandboxRunner, cwd: str, payload: str, *, python: str
+) -> tuple[int, int]:
+    result = await runner.exec_system(
+        # Isolated, so nothing a session left in the workspace shadows its imports.
+        ExecCommand.process(python, "-I", "-c", _WORKSPACE_RESET_PROGRAM),
+        cwd=cwd,
+        stdin=payload,
+        timeout_s=_WORKSPACE_RESET_TIMEOUT_SECONDS,
+        output_limit_bytes=4096,
+    )
+    counts: Any = None
+    if result.exit_code == 0 and not result.timed_out:
+        with contextlib.suppress(ValueError):
+            counts = json.loads(result.stdout)
+    removed = counts.get("removed") if isinstance(counts, dict) else None
+    kept = counts.get("kept") if isinstance(counts, dict) else None
+    if type(removed) is not int or type(kept) is not int or removed < 0 or kept < 0:
+        raise RuntimeError("The reused brokered sandbox's workspace could not be reset.")
+    return removed, kept
+
+
+async def _await_beside(main: Awaitable[_T], side: Awaitable[None]) -> _T:
+    """Await ``main`` while ``side`` runs beside it; an error from ``side`` ends both."""
+
+    main_task = asyncio.ensure_future(main)
+    side_task = asyncio.ensure_future(side)
+    try:
+        done, _ = await asyncio.wait({main_task, side_task}, return_when=asyncio.FIRST_COMPLETED)
+        # A side that failed ends main, even when main finished in the same loop turn; one
+        # that finished cleanly leaves main running.
+        if side_task in done:
+            side_task.result()
+        return await main_task
+    finally:
+        for task in (side_task, main_task):
+            if not task.done():
+                task.cancel()
+        # Retrieves every outcome, so none is reported as never retrieved.
+        await asyncio.gather(side_task, main_task, return_exceptions=True)
+
+
+def _env_list(env: Mapping[str, str], name: str) -> tuple[str, ...] | None:
+    """A variable's entries, separated by commas or whitespace; ``None`` when it has none."""
+
+    items = tuple(env.get(name, "").replace(",", " ").split())
+    return items or None
+
+
+def _brokered_toolchain_profile(
+    profile: object,
+    *,
+    egress: str,
+    setup_commands: tuple[str, ...],
+    workspace_setup_commands: tuple[str, ...],
+) -> CodingToolchainProfile | None:
+    if profile is None:
+        return None
+    from cayu.environments.docker_toolchains import DockerCodingToolchainProfile
+
+    if type(profile) is DockerCodingToolchainProfile:
+        raise TypeError(
+            "A brokered sandbox can't verify a Docker image; pass the neutral profile "
+            "(profile.coding_toolchain()) instead of a DockerCodingToolchainProfile."
+        )
+    owned = owned_coding_toolchain_profile(profile)
+    if egress != "none":
+        # An allowlist is still network: a profile's checks must not depend on any host.
+        raise ValueError(
+            "A toolchain profile prohibits the network, so a brokered sandbox with one needs "
+            "egress='none'."
+        )
+    if setup_commands or workspace_setup_commands:
+        raise ValueError(
+            "A toolchain profile prohibits installing packages at run time, so a brokered "
+            "sandbox with one takes no setup_commands or workspace_setup_commands; build "
+            "the dependencies into the sandbox image instead."
+        )
+    if owned.workspace_path != _TOOLCHAIN_WORKSPACE:
+        raise ValueError(
+            f"A brokered sandbox's workspace is {_TOOLCHAIN_WORKSPACE}; the toolchain "
+            f"profile names {owned.workspace_path}."
+        )
+    return owned
+
+
+async def _admit_toolchain(runner: BrokeredSandboxRunner, profile: CodingToolchainProfile) -> None:
+    """Bind one allocated sandbox to the profile before anything is copied in."""
+
+    expected_context = profile.trusted_build_context_sha256
+    identity = runner.sandbox.image_identity
+    if expected_context is not None and (
+        identity is None or identity.trusted_build_context_sha256 != expected_context
+    ):
+        raise CodingToolchainError(
+            "toolchain_image_unverified",
+            "The brokered sandbox image does not report the trusted build context this "
+            "toolchain profile was built from. Catalog images don't carry an application's "
+            "dependencies; use an image the broker built from the same coding image inputs "
+            "(for example the Release's own image).",
+        )
+    await run_coding_toolchain_admission_probes(runner, profile)
+    try:
+        await runner.refresh_execution_admission()
+    except SandboxBrokerError:
+        raise CodingToolchainError(
+            "toolchain_executables_unverified",
+            "The brokered sandbox's toolchain executables could not be probed.",
+        ) from None
+    evidence = runner.execution_admission_candidate().evidence.tool_requirements
+    unavailable = tuple(
+        executable
+        for executable in profile.required_executables
+        if evidence is None
+        or (claim := evidence.executable_for(executable)) is None
+        or claim.state != "live_verified"
+    )
+    if unavailable:
+        raise CodingToolchainError(
+            "toolchain_executables_unavailable",
+            f"{len(unavailable)} of the toolchain profile's {len(profile.required_executables)} "
+            "executables are missing in the brokered sandbox image.",
+            paths=unavailable,
+        )
+
+
+def _configuration_fingerprint(factory: BrokeredSandboxCodingEnvironmentFactory) -> str:
+    limits = factory.transfer_limits
+    material = {
+        "schema": "cayu.brokered_sandbox_coding_environment.v1",
+        "image": factory.image,
+        "egress": factory.egress,
+        "sync_back": factory.sync_back,
+        "git_baseline": factory.git_baseline,
+        "staged_copies": factory.staged_copies,
+        "transfer_limits": {
+            "max_files": limits.max_files,
+            # Without explicit limits it follows each sandbox's staged copies.
+            "max_file_bytes": (
+                "sandbox" if factory._max_file_bytes_follow_sandbox else limits.max_file_bytes
+            ),
+            "max_total_bytes": limits.max_total_bytes,
+            "max_archive_bytes": limits.max_archive_bytes,
+        },
+        "excluded_directory_names": list(factory._excluded),
+        "excluded_path_patterns": list(factory._excluded_patterns),
+        "setup_commands_sha256": setup_commands_sha256(factory.setup_commands),
+        "workspace_setup_commands_sha256": setup_commands_sha256(factory.workspace_setup_commands),
+        "toolchain_profile_fingerprint": (
+            None if factory.toolchain_profile is None else factory.toolchain_profile.fingerprint
+        ),
+    }
+    if factory.egress_hosts is not None:
+        # Only allowlist names hosts; the other modes keep their earlier fingerprint.
+        material["egress_hosts"] = list(factory.egress_hosts)
+    if factory.git_repositories is not None:
+        material["git_repositories"] = list(factory.git_repositories)
+    if factory.reuse is not None:
+        # A reused sandbox keeps what earlier sessions left outside its workspace.
+        material["reuse"] = {
+            "max_idle": factory.reuse.max_idle,
+            "idle_seconds": factory.reuse.idle_seconds,
+            "min_lifetime_seconds": factory.reuse.min_lifetime_seconds,
+        }
+        if factory.reuse_pool is not None:
+            # In a shared pool, one may also come from another environment's session.
+            material["reuse"]["shared_pool"] = True
+            if factory.reuse_pool.share_across_agents:
+                # And from another Agent's.
+                material["reuse"]["shared_across_agents"] = True
+    return (
+        "sha256:"
+        + sha256(
+            canonical_durable_json_bytes(material, "brokered_sandbox_coding_configuration")
+        ).hexdigest()
+    )
+
+
+def _sandbox_fingerprint(factory: BrokeredSandboxCodingEnvironmentFactory) -> str:
+    """What makes a kept sandbox fit another factory's session in a shared pool.
+
+    The broker it lives in and the credential its lease is renewed with, how it
+    was allocated and set up, and how its lease is kept; not the source, the
+    copy-in or what runs in ``/workspace``, which every session resets.
+    """
+
+    material = {
+        "schema": "cayu.brokered_sandbox_reuse_fit.v1",
+        "api_url": factory.broker.settings.api_url,
+        "application_id": factory.broker.settings.application_id,
+        # The kept lease keeper renews with the credential it was allocated with.
+        "token_sha256": sha256(factory.broker.settings.token.encode()).hexdigest(),
+        "image": factory.image,
+        "egress": factory.egress,
+        "egress_hosts": None if factory.egress_hosts is None else list(factory.egress_hosts),
+        "git_repositories": (
+            None if factory.git_repositories is None else list(factory.git_repositories)
+        ),
+        "lease_seconds": factory.lease_seconds,
+        "renew_every_s": factory.renew_every_s,
+        "setup_commands_sha256": setup_commands_sha256(factory.setup_commands),
+        "toolchain_profile_fingerprint": (
+            None if factory.toolchain_profile is None else factory.toolchain_profile.fingerprint
+        ),
+    }
+    return (
+        "sha256:"
+        + sha256(canonical_durable_json_bytes(material, "brokered_sandbox_reuse_fit")).hexdigest()
+    )
+
+
+@dataclass(frozen=True)
+class BrokeredCodingBackendOptions:
+    """How the ``cayu-cloud`` coding backend asks Cayu Cloud's broker for sandboxes.
+
+    Sandboxes always run with ``egress="none"``: toolchain profiles prohibit
+    the network, so an allowlist isn't offered here. ``image`` names the
+    catalog entry, or the image a broker builds for the application (for
+    example ``"release"``). ``broker`` reuses
+    an existing client, which stays open for its owner to close; otherwise one
+    is made from the ``CAYU_CLOUD_*`` variables, shared by every workspace the
+    backend serves, and closed once each of their factories has closed, as an
+    app's ``aclose()`` closes the factories registered with it.
+    """
+
+    image: str = DEFAULT_IMAGE
+    lease_seconds: int = DEFAULT_LEASE_SECONDS
+    transfer_limits: SandboxWorkspaceTransferLimits | None = None
+    broker: SandboxBrokerClient | None = None
+    labels: Mapping[str, str] | None = None
+    git_baseline: bool = True
+    staged_copies: StagedCopiesMode = "auto"
+    #: How long a create may wait in Cloud's queue for capacity (see the factory).
+    queue_seconds: int = 0
+    archive_compression: ArchiveCompressionMode = "auto"
+    #: Keep sandboxes between sessions (see the factory); ``None`` destroys each.
+    reuse: BrokeredSandboxReuse | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.image) is not str or not self.image.strip():
+            raise ValueError("image must name a sandbox catalog entry.")
+        validate_lease_seconds(self.lease_seconds)
+        if self.broker is not None and not isinstance(self.broker, SandboxBrokerClient):
+            raise TypeError("broker must be a SandboxBrokerClient or None.")
+        if type(self.git_baseline) is not bool:
+            raise TypeError("git_baseline must be a bool.")
+        validate_staged_copies_mode(self.staged_copies)
+        validate_archive_compression_mode(self.archive_compression)
+        validate_queue_seconds(self.queue_seconds)
+        if self.reuse is not None and type(self.reuse) is not BrokeredSandboxReuse:
+            raise TypeError("reuse must be a BrokeredSandboxReuse or None.")
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> BrokeredCodingBackendOptions:
+        """Read ``CAYU_CLOUD_SANDBOX_IMAGE`` and ``CAYU_CLOUD_SANDBOX_LEASE_SECONDS``.
+
+        ``CAYU_CLOUD_SANDBOX_EGRESS``, when set, must be ``none``, and
+        ``CAYU_CLOUD_SANDBOX_EGRESS_HOSTS`` must be unset: the toolchain prohibits
+        the network, an allowlist included.
+        """
+
+        env = os.environ if environ is None else environ
+        egress = env.get(BROKERED_SANDBOX_EGRESS_ENV, "").strip()
+        if egress not in ("", "none"):
+            raise ValueError(
+                f"{BROKERED_SANDBOX_EGRESS_ENV}={egress} conflicts with the coding toolchain, "
+                "which prohibits the network; set it to 'none' or leave it unset."
+            )
+        if _env_list(env, BROKERED_SANDBOX_EGRESS_HOSTS_ENV) is not None:
+            raise ValueError(
+                f"{BROKERED_SANDBOX_EGRESS_HOSTS_ENV} conflicts with the coding toolchain, "
+                "which prohibits the network; leave it unset."
+            )
+        if _env_list(env, BROKERED_SANDBOX_GIT_REPOSITORIES_ENV) is not None:
+            raise ValueError(
+                f"{BROKERED_SANDBOX_GIT_REPOSITORIES_ENV} conflicts with the coding toolchain, "
+                "which prohibits the network; leave it unset."
+            )
+        lease_text = env.get(BROKERED_SANDBOX_LEASE_ENV, "").strip()
+        try:
+            lease_seconds = int(lease_text) if lease_text else DEFAULT_LEASE_SECONDS
+        except ValueError:
+            raise ValueError(f"{BROKERED_SANDBOX_LEASE_ENV} must be an integer.") from None
+        return cls(
+            image=env.get(BROKERED_SANDBOX_IMAGE_ENV, "").strip() or DEFAULT_IMAGE,
+            lease_seconds=lease_seconds,
+        )
+
+
+class _BackendBroker:
+    """A broker client the Cayu Cloud coding backend made, and the factories built on it.
+
+    The client closes once every factory still alive has closed its idle
+    resources, which an app's ``aclose()`` does for the factories registered
+    with it. Factories are held weakly, so one dropped without closing (an
+    unregistered environment) doesn't keep the client open. Copies made by
+    ``with_source_workspace`` aren't tracked: they share the client while their
+    original lives.
+    """
+
+    def __init__(self, client: SandboxBrokerClient) -> None:
+        self.client = client
+        self._open: weakref.WeakSet[BrokeredSandboxCodingEnvironmentFactory] = weakref.WeakSet()
+
+    def track(self, factory: BrokeredSandboxCodingEnvironmentFactory) -> None:
+        factory._backend_broker = self
+        self._open.add(factory)
+
+    async def factory_closed(self, factory: BrokeredSandboxCodingEnvironmentFactory) -> None:
+        if factory not in self._open:
+            return  # Closed already.
+        if len(self._open) == 1:
+            # Forgotten only once closed, so a close that failed is retried.
+            await self.client.aclose()
+        self._open.discard(factory)
+
+
+def brokered_coding_backend(context: Any) -> Any:
+    """Build the ``cayu-cloud`` coding backend from a ``CodingBackendContext``."""
+
+    from cayu.environments.coding_backends import (
+        CLOUD_CODING_BACKEND,
+        CodingBackend,
+        CodingBackendContext,
+    )
+
+    if type(context) is not CodingBackendContext:
+        raise TypeError("context must be a CodingBackendContext.")
+    options = context.options
+    if options is None:
+        options = BrokeredCodingBackendOptions.from_env(context.environ)
+    if type(options) is not BrokeredCodingBackendOptions:
+        raise TypeError("options['cayu-cloud'] must be BrokeredCodingBackendOptions or omitted.")
+    profile = context.toolchain_profile
+    # Refuse a profile the broker can't host before any workspace is registered.
+    _brokered_toolchain_profile(
+        profile, egress="none", setup_commands=(), workspace_setup_commands=()
+    )
+    # One client for every workspace of this process: it holds the broker's connections.
+    # A client passed in stays with its owner; one made here closes with its factories.
+    broker = options.broker
+    owned = None
+    if broker is None:
+        broker = SandboxBrokerClient.from_env(context.environ)
+        owned = _BackendBroker(broker)
+
+    def build_factory(
+        source_workspace: LocalWorkspace,
+        *,
+        artifact_store: Any = None,
+        knowledge_store: KnowledgeStore | None = None,
+        knowledge_access_scope: KnowledgeAccessScope | None = None,
+    ) -> BrokeredSandboxCodingEnvironmentFactory:
+        # The artifact store is registered with the app; sandboxes never hold it.
+        del artifact_store
+        factory = BrokeredSandboxCodingEnvironmentFactory(
+            broker=broker,
+            source_workspace=source_workspace,
+            egress="none",
+            image=options.image,
+            lease_seconds=options.lease_seconds,
+            labels=options.labels,
+            transfer_limits=options.transfer_limits,
+            git_baseline=options.git_baseline,
+            toolchain_profile=profile,
+            staged_copies=options.staged_copies,
+            archive_compression=options.archive_compression,
+            queue_seconds=options.queue_seconds,
+            reuse=options.reuse,
+            knowledge_store=knowledge_store,
+            knowledge_access_scope=knowledge_access_scope,
+        )
+        if owned is not None:
+            owned.track(factory)
+        return factory
+
+    return CodingBackend(
+        name=CLOUD_CODING_BACKEND,
+        candidate=BROKERED_SANDBOX_CANDIDATE,
+        toolchain_profile=profile,
+        build_factory=build_factory,
+        metadata={
+            "execution_kind": "trusted_repository_brokered_sandbox",
+            "sandbox_image": options.image,
+        },
+    )

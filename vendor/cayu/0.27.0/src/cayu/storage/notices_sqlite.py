@@ -1,0 +1,182 @@
+"""SQLite store for application notices."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from pathlib import Path
+from typing import TypeVar
+
+from cayu.notices import Notice, NoticeStatus, NoticeStore, notice_key
+from cayu.storage import _sqlite_connection as sqlite_connection
+from cayu.storage import _sqlite_support as sqlite_support
+from cayu.storage import migrations as schema
+from cayu.storage._notice_schema import NOTICE_TEXT_AUDIENCE_REVISION, NOTICES_TABLE
+from cayu.storage._phase_timing import TimedStoreLock
+from cayu.storage._sqlite_connection import _run_off_thread_with_connection_ownership
+from cayu.storage.targets import require_sqlite_store_allowed
+
+_T = TypeVar("_T")
+
+
+def _notice(row: tuple) -> Notice:
+    """A stored notice, with the audience of its text kept beside the record."""
+
+    notice = Notice.model_validate_json(row[0])
+    return notice if row[1] is None else notice.model_copy(update={"text_audience": row[1]})
+
+
+class SQLiteNoticeStore(NoticeStore):
+    """Notices on SQLite, sharing Cayu's schema revision history.
+
+    Point it at the application's database file. Like the other SQLite stores,
+    ``CREATE`` initializes an empty database and otherwise validates; an older
+    database requires ``cayu storage migrate``.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        schema_mode: schema.SchemaMode = schema.SchemaMode.CREATE,
+        read_only: bool = False,
+    ) -> None:
+        """Open the notice store at ``path``. ``read_only=True`` opens an existing database
+        for reading only, as ``cayu knowledge`` inspects it; it requires
+        ``schema_mode=SchemaMode.VALIDATE``, and writes fail."""
+
+        require_sqlite_store_allowed("SQLiteNoticeStore")
+        if isinstance(path, Path):
+            db_path = path
+        elif type(path) is str and path.strip():
+            db_path = Path(path)
+        else:
+            raise TypeError("SQLiteNoticeStore path must be a nonblank path.")
+        if not isinstance(schema_mode, schema.SchemaMode):
+            raise TypeError("schema_mode must be a SchemaMode.")
+        if type(read_only) is not bool:
+            raise TypeError("read_only must be a bool.")
+        if read_only and schema_mode is not schema.SchemaMode.VALIDATE:
+            raise ValueError("read_only SQLite stores require schema_mode=validate.")
+        self.path = db_path
+        self._lock = TimedStoreLock()
+        self._closed = False
+        if not read_only:
+            self._connection = sqlite_connection.connect(db_path)
+        elif sqlite_support.current_diagnostic_store_inspection() is not None:
+            self._connection = sqlite_connection.connect_read_only_inspection(db_path)
+        else:
+            self._connection = sqlite_connection.connect(db_path, read_only=True)
+        try:
+            sqlite_support.reconcile_schema(
+                self._connection, schema_mode, app_min_supported=NOTICE_TEXT_AUDIENCE_REVISION
+            )
+        except BaseException:
+            self._connection.close()
+            raise
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        await _run_off_thread_with_connection_ownership(
+            self._lock, self._connection, lambda connection: connection.close()
+        )
+
+    async def _run(self, operation: Callable[[sqlite3.Connection], _T]) -> _T:
+        if self._closed:
+            raise RuntimeError("SQLiteNoticeStore is closed.")
+        return await _run_off_thread_with_connection_ownership(
+            self._lock, self._connection, operation
+        )
+
+    async def get_notice(self, key: str) -> Notice | None:
+        key = notice_key(key)
+
+        def load(connection: sqlite3.Connection) -> Notice | None:
+            with sqlite_connection._transaction(connection, begin_immediate=False):
+                row = connection.execute(
+                    f"SELECT notice_json, text_audience FROM {NOTICES_TABLE} WHERE notice_key = ?",
+                    (key,),
+                ).fetchone()
+            return None if row is None else _notice(row)
+
+        return await self._run(load)
+
+    async def _list(
+        self, statuses: tuple[NoticeStatus, ...], after: str | None, limit: int
+    ) -> list[Notice]:
+        marks = ", ".join("?" for _ in statuses)
+
+        def load(connection: sqlite3.Connection) -> list[Notice]:
+            with sqlite_connection._transaction(connection, begin_immediate=False):
+                rows = connection.execute(
+                    f"SELECT notice_json, text_audience FROM {NOTICES_TABLE} WHERE status IN ({marks}) "
+                    "AND notice_key > ? ORDER BY notice_key LIMIT ?",
+                    (*statuses, "" if after is None else after, limit),
+                ).fetchall()
+            return [_notice(row) for row in rows]
+
+        return await self._run(load)
+
+    async def _list_prefixed(
+        self,
+        ranges: tuple[tuple[str, str], ...],
+        statuses: tuple[NoticeStatus, ...],
+        after: str | None,
+        limit: int,
+    ) -> list[Notice]:
+        marks = ", ".join("?" for _ in statuses)
+        within = " OR ".join("(notice_key > ? AND notice_key < ?)" for _ in ranges)
+        bounds = tuple(bound for pair in ranges for bound in pair)
+
+        def load(connection: sqlite3.Connection) -> list[Notice]:
+            with sqlite_connection._transaction(connection, begin_immediate=False):
+                rows = connection.execute(
+                    f"SELECT notice_json, text_audience FROM {NOTICES_TABLE} WHERE status IN ({marks}) "
+                    f"AND notice_key > ? AND ({within}) ORDER BY notice_key LIMIT ?",
+                    (*statuses, "" if after is None else after, *bounds, limit),
+                ).fetchall()
+            return [_notice(row) for row in rows]
+
+        return await self._run(load)
+
+    async def _count(self, statuses: tuple[NoticeStatus, ...]) -> int:
+        marks = ", ".join("?" for _ in statuses)
+
+        def count(connection: sqlite3.Connection) -> int:
+            with sqlite_connection._transaction(connection, begin_immediate=False):
+                row = connection.execute(
+                    f"SELECT COUNT(*) FROM {NOTICES_TABLE} WHERE status IN ({marks})", statuses
+                ).fetchone()
+            return int(row[0])
+
+        return await self._run(count)
+
+    async def _change(
+        self, key: str, change: Callable[[Notice | None], Notice | None]
+    ) -> Notice | None:
+        def write(connection: sqlite3.Connection) -> Notice | None:
+            with sqlite_connection._transaction(connection):
+                row = connection.execute(
+                    f"SELECT notice_json, text_audience FROM {NOTICES_TABLE} WHERE notice_key = ?",
+                    (key,),
+                ).fetchone()
+                current = None if row is None else _notice(row)
+                changed = change(current)
+                if changed is None:
+                    return current
+                connection.execute(
+                    f"INSERT INTO {NOTICES_TABLE} "
+                    "(notice_key, status, notice_json, text_audience) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT (notice_key) DO UPDATE SET "
+                    "status = excluded.status, notice_json = excluded.notice_json, "
+                    "text_audience = excluded.text_audience",
+                    (key, changed.status, changed.model_dump_json(), changed.text_audience),
+                )
+            return changed
+
+        return await self._run(write)
+
+
+__all__ = ["SQLiteNoticeStore"]

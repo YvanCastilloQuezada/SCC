@@ -139,6 +139,8 @@ class SQLiteStore:
                     UNIQUE(project_id, idempotency_key)
                 );
                 CREATE INDEX IF NOT EXISTS idx_operations_status ON operations(status);
+                CREATE INDEX IF NOT EXISTS idx_operations_runtime_execution_id
+                    ON operations(runtime_execution_id);
                 CREATE TABLE IF NOT EXISTS audit_events (
                     event_id TEXT PRIMARY KEY,
                     aggregate_type TEXT NOT NULL,
@@ -408,6 +410,80 @@ class SQLiteStore:
         if row is None:
             raise NotFoundError(f"Operation not found: {operation_id}")
         return self._operation(row)
+
+    def get_operation_request(self, operation_id: str) -> OperationRequest:
+        """Rehydrate the exact persisted dispatch request, including its payload."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM operations WHERE operation_id=?", (operation_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Operation not found: {operation_id}")
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            raise ValidationError("Persisted operation payload is not valid JSON") from None
+        if not isinstance(payload, dict):
+            raise ValidationError("Persisted operation payload must be an object")
+        request = OperationRequest(
+            operation_id=row["operation_id"],
+            idempotency_key=row["idempotency_key"],
+            project_id=row["project_id"],
+            task_id=row["task_id"],
+            actor_id=row["actor_id"],
+            action=row["action"],
+            payload=payload,
+            payload_digest=row["payload_digest"],
+            created_at=row["created_at"],
+        )
+        if request.payload_digest != self.digest_operation_request(request):
+            raise ValidationError("Persisted operation request digest is invalid")
+        return request
+
+    def get_operation_by_runtime_execution_id(
+        self, runtime_execution_id: str
+    ) -> Operation:
+        """Resolve one SCC operation from its persisted runtime correlation ID."""
+        if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
+            raise ValidationError("runtime_execution_id cannot be empty")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM operations WHERE runtime_execution_id=? "
+                "ORDER BY created_at, operation_id LIMIT 2",
+                (runtime_execution_id.strip(),),
+            ).fetchall()
+        if not rows:
+            raise NotFoundError(
+                f"Operation not found for runtime execution: {runtime_execution_id}"
+            )
+        if len(rows) != 1:
+            raise ConflictError(
+                "Runtime execution ID is correlated to multiple SCC operations"
+            )
+        return self._operation(rows[0])
+
+    def get_operation_request(self, operation_id: str) -> OperationRequest:
+        """Recover the exact durable request for an idempotent runtime resubmission."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM operations WHERE operation_id=?", (operation_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Operation not found: {operation_id}")
+        request = OperationRequest(
+            operation_id=row["operation_id"],
+            idempotency_key=row["idempotency_key"],
+            project_id=row["project_id"],
+            task_id=row["task_id"],
+            actor_id=row["actor_id"],
+            action=row["action"],
+            payload=json.loads(row["payload_json"]),
+            payload_digest=row["payload_digest"],
+            created_at=row["created_at"],
+        )
+        if request.payload_digest != self.digest_operation_request(request):
+            raise ValidationError("Persisted operation request failed its digest check")
+        return request
 
     def record_event(
         self, aggregate_type: str, aggregate_id: str,

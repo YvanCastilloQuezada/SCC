@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -11,6 +12,7 @@ from urllib.request import Request, urlopen
 
 from .errors import RuntimeUnavailableError, ValidationError
 from .models import OperationRequest
+from .cayu_result_store import get_execution
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,15 +50,18 @@ class CayuHTTPTransport:
         -> task detail with id/status.
 
     The Cayu application must register the configured task type and start its
-    worker. The bearer token must be a full-access operator token. The token is
-    held only in memory and is never included in exception messages.
+    worker. Supports either Bearer authentication (for a configured trusted
+    identity provider) or HTTP Basic authentication (for Cayu BasicAuth).
+    Credentials are held only in memory and are never included in exceptions.
     """
 
     def __init__(
         self,
         *,
         base_url: str,
-        bearer_token: str,
+        bearer_token: str | None = None,
+        basic_username: str | None = None,
+        basic_password: str | None = None,
         task_type: str,
         api_prefix: str = "/api",
         timeout_seconds: float = 15.0,
@@ -64,8 +69,15 @@ class CayuHTTPTransport:
     ) -> None:
         if not base_url.startswith(("http://", "https://")):
             raise ValidationError("Cayu base_url must use http or https")
-        if not bearer_token.strip():
-            raise ValidationError("Cayu bearer token cannot be empty")
+        bearer_configured = isinstance(bearer_token, str) and bool(bearer_token.strip())
+        basic_configured = (
+            isinstance(basic_username, str) and bool(basic_username.strip())
+            and isinstance(basic_password, str) and bool(basic_password.strip())
+        )
+        if bearer_configured == basic_configured:
+            raise ValidationError(
+                "Configure exactly one Cayu authentication mode: Bearer or Basic"
+            )
         if not task_type.strip():
             raise ValidationError("Cayu task_type cannot be empty")
         if not api_prefix.startswith("/") or api_prefix.endswith("/"):
@@ -73,7 +85,13 @@ class CayuHTTPTransport:
         if timeout_seconds <= 0 or max_response_bytes < 1:
             raise ValidationError("Cayu HTTP limits must be positive")
         self._base_url = base_url.rstrip("/")
-        self._token = bearer_token
+        self._auth_header = (
+            f"Bearer {bearer_token}"
+            if bearer_configured
+            else "Basic " + base64.b64encode(
+                f"{basic_username}:{basic_password}".encode("utf-8")
+            ).decode("ascii")
+        )
         self._task_type = task_type
         self._api_prefix = api_prefix
         self._timeout = timeout_seconds
@@ -88,7 +106,7 @@ class CayuHTTPTransport:
             data=encoded,
             method=method,
             headers={
-                "Authorization": f"Bearer {self._token}",
+                "Authorization": self._auth_header,
                 "Accept": "application/json",
                 **({"Content-Type": "application/json"} if encoded is not None else {}),
             },
@@ -217,4 +235,7 @@ class CayuRuntimeAdapter:
         status = result.get("status")
         if isinstance(status, str):
             result = {**result, "scc_status": self._STATUS_MAP.get(status, "UNKNOWN")}
+        durable_result = get_execution(runtime_execution_id)
+        if durable_result is not None:
+            result = {**result, "scc_execution": durable_result}
         return result

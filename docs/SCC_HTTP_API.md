@@ -1,6 +1,6 @@
 # SCC HTTP API — initial service boundary
 
-Status: implemented, local tests NOT_RUN.
+Status: initial service API implemented; Copilot session routes added behind a trusted principal resolver. Deployment wiring and live integration tests remain pending.
 
 ## Purpose
 
@@ -19,6 +19,79 @@ All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
 | GET | `/v1/tasks?project_id=&status=&limit=&offset=` | Query tasks |
 | GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
 | POST | `/v1/operations/dispatch` | Request authorized dispatch |
+
+| GET | `/v1/projects/{project_id}/contradictions?status=&limit=&offset=` | Paginated contradiction review cases for one project; optional status: PENDING_REVIEW or REVIEWED |
+| GET | `/v1/projects/{project_id}/contradictions/{case_id}/dossier` | Read-only contradiction provenance dossier, strictly scoped to the supplied project and case |
+
+## Project contradiction listing route
+
+The listing returns `project_id`, an `items` array and pagination metadata
+(`limit`, `offset`, `total`, `has_more`). Results are scoped to the path
+project and ordered by case creation time and case ID. The optional status
+filter accepts only `PENDING_REVIEW` or `REVIEWED`. This is a read-only query;
+it does not stage new findings or change review state.
+
+## Contradiction dossier route
+
+The dossier endpoint returns the persisted contradiction case, its LEFT/RIGHT
+evidence and source-revision checks, candidate and ingestion lineage, accepted
+memory and its human acceptance event where present, the ordered human
+contradiction-review events, and a normalized chronological `timeline` of
+candidate recording, ingestion completion, memory acceptance and review events.
+Timeline entries retain source timestamps and side association where applicable.
+The endpoint performs read-only reconstruction;
+it does not create or repair lineage, classify contradictions, or change review
+or memory state. A case that cannot be fully reconstructed is returned with
+explicit partial/missing provenance statuses.
+
+The route requires the shared SCC service bearer token. It is not yet protected
+by per-user project authorization: the project identifier is a scope selector,
+not proof that an end user is entitled to read that project. Keep this endpoint
+behind the same trusted internal service boundary. Project-level RBAC must be
+implemented before exposing it to multi-user or public clients.
+
+## Copilot session routes
+
+The Copilot transport reuses the existing SCC WSGI application. It does not
+create a second server or expose the model provider directly.
+
+| Method | Route | Purpose |
+|---|---|---|
+| POST | `/v1/copilot/sessions` | Create a principal-owned session; body: `{"title":"..." }` |
+| GET | `/v1/copilot/sessions?limit=&offset=` | List only the authenticated principal's sessions |
+| POST | `/v1/copilot/sessions/{session_id}/turn` | Submit a user message and persist the exchange |
+| POST | `/v1/copilot/sessions/{session_id}/archive` | Archive an owned session |
+
+Copilot routes require both the existing SCC service bearer token and a
+configured `principal_resolver` callback. The callback receives the WSGI
+environment and must return an `scc_core.identity.AuthenticatedPrincipal`
+created only after a trusted credential verifier has authenticated the caller.
+The principal carries a stable subject, issuer, and immutable permission set;
+the HTTP layer requires `copilot:use`. A plain string, missing principal, or
+principal without that permission is rejected. SCC does not derive identity
+from JSON fields, query parameters, or client-provided actor labels. Session
+ownership is checked by the persistent memory store before the Copilot model
+is invoked.
+
+The session API deliberately does not accept `principal_id` or `project_id`
+from the request body. Project association must wait until project-level
+authorization exists; knowing a project identifier is not proof of access.
+
+Example application composition:
+
+```python
+app = create_app(
+    service,
+    bearer_token=service_token,
+    copilot_sessions=session_service,
+    principal_resolver=trusted_authentication_middleware.resolve_principal,
+)
+```
+
+The resolver shown is an integration contract, not an included identity
+provider. Do not implement it by trusting a raw request header. The deployment
+must authenticate the caller and inject the verified principal into the WSGI
+environment before the SCC application is called.
 
 ## Project Director routes
 
@@ -67,7 +140,7 @@ The dispatch route calls SCCService. With the default deny-by-default authorizer
 - `Cache-Control: no-store` on responses.
 - No token persistence in the SQLite database.
 
-This is a first internal service boundary, not a public internet deployment. It has one shared service token, no user sessions, no RBAC/tenant model, no rate limiting, no TLS implementation, and no secret rotation mechanism. Deploy only behind a trusted network/TLS reverse proxy with secrets injected at runtime. Do not expose it directly to the public internet.
+This is a first internal service boundary, not a public internet deployment. The API still has one shared service token and delegates end-user identity to an external trusted resolver; SCC does not yet provide an identity provider, RBAC/tenant policy, rate limiting, TLS termination, or secret rotation. Deploy only behind a trusted network/TLS reverse proxy with secrets injected at runtime. Do not expose it directly to the public internet.
 
 ## WSGI integration
 

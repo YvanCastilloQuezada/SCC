@@ -1,0 +1,129 @@
+"""Content-free observations for knowledge searches inside a runtime context.
+
+A ``knowledge.lookup`` event says two things. ``entry_ids`` (with ``revisions``) are what
+a search returned: knowledge lookup counts, "unused" flags and Cloud usage reports count
+them. ``shown_ids``, ``shown_revisions`` and ``shown_as`` are the exact revisions put in
+front of the model and how: an outcome of rejected work counts against them
+(``cayu.knowledge.outcomes``). A read or a listing shows knowledge without searching, so
+its lookup returns nothing and shows what it shows; a search shows what it returned,
+less what a check withheld; automatic recall's searches show nothing themselves, and
+what it admitted into the context is a lookup of its own.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime
+from typing import Literal, NamedTuple, get_args
+
+from cayu.events import Event, EventType
+
+#: How a revision was put in front of the model: its text (``read_knowledge``, recall's
+#: focused items), a preview of its text (``search_knowledge``, ``list_knowledge``,
+#: recall's offers), or by title in a listing (``find_knowledge``).
+KnowledgeShownAs = Literal["text", "preview", "listed"]
+KNOWLEDGE_SHOWN_AS: frozenset[KnowledgeShownAs] = frozenset(get_args(KnowledgeShownAs))
+
+
+class KnowledgeShown(NamedTuple):
+    """One exact revision put in front of the model, and how."""
+
+    entry_id: str
+    revision: int
+    shown_as: KnowledgeShownAs
+
+
+#: Called with the content-free ``knowledge.lookup`` payload of one lookup.
+KnowledgeLookupObserver = Callable[[dict[str, object]], Awaitable[None]]
+_LOOKUP_OBSERVER: ContextVar[KnowledgeLookupObserver | None] = ContextVar(
+    "cayu_knowledge_lookup_observer", default=None
+)
+
+
+@contextmanager
+def knowledge_lookup_scope(observer: KnowledgeLookupObserver | None) -> Iterator[None]:
+    """Bind the runtime's observer; standalone store reads have no session to count."""
+    token = _LOOKUP_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _LOOKUP_OBSERVER.reset(token)
+
+
+async def record_knowledge_lookup(
+    namespace: str | None,
+    entry_ids: Sequence[str] = (),
+    *,
+    revisions: Sequence[int] | None = None,
+    shown: Iterable[KnowledgeShown] | None = None,
+) -> None:
+    """Record one lookup: what it returned and what it showed, never query or text.
+
+    ``entry_ids`` are what a search returned, each counted once; ``revisions`` gives the
+    revision returned for each id, in the same order (an id returned twice keeps the
+    first). ``shown`` names the exact revisions put in front of the model and how; ``()``
+    says it showed none. Left out, the lookup counts what it returned as shown as
+    previews, as every lookup recorded before lookups said what they showed does.
+    ``namespace`` is the searched namespace; a lookup that returned nothing may have none.
+    """
+    observer = _LOOKUP_OBSERVER.get()
+    if observer is None:
+        return
+    payload = knowledge_lookup_payload(namespace, entry_ids, revisions, shown)
+    if payload["entry_ids"] or payload.get("shown_ids"):
+        await observer(payload)
+
+
+def knowledge_lookup_payload(
+    namespace: str | None,
+    entry_ids: Sequence[str],
+    revisions: Sequence[int] | None,
+    shown: Iterable[KnowledgeShown] | None = None,
+) -> dict[str, object]:
+    """The ``knowledge.lookup`` payload: returned ids and revisions, and what was shown."""
+
+    if revisions is not None and len(revisions) != len(entry_ids):
+        raise ValueError("revisions must give one revision for each entry id.")
+    if entry_ids and type(namespace) is not str:
+        raise ValueError("A lookup that returned entries must name its namespace.")
+    first: dict[str, int | None] = {}
+    for index, entry_id in enumerate(entry_ids):
+        first.setdefault(entry_id, None if revisions is None else revisions[index])
+    payload: dict[str, object] = {} if namespace is None else {"namespace": namespace}
+    payload["entry_ids"] = list(first)
+    returned = [revision for revision in first.values() if revision is not None]
+    if revisions is not None and len(returned) == len(first):
+        payload["revisions"] = returned
+    if shown is not None:
+        items = list(dict.fromkeys(KnowledgeShown(*item) for item in shown))
+        if any(item.shown_as not in KNOWLEDGE_SHOWN_AS for item in items):
+            raise ValueError(f"shown_as must be one of {sorted(KNOWLEDGE_SHOWN_AS)}.")
+        payload["shown_ids"] = [item.entry_id for item in items]
+        payload["shown_revisions"] = [item.revision for item in items]
+        payload["shown_as"] = [item.shown_as for item in items]
+    return payload
+
+
+def knowledge_usage_contribution(event: Event) -> tuple[str, tuple[str, ...]] | None:
+    """One lookup's namespace and distinct returned IDs, shared with Cloud.
+
+    Registration/access eligibility and timestamp aggregation belong to readers;
+    this pure projection never includes query or document content.
+    """
+    if event.type != EventType.KNOWLEDGE_LOOKUP:
+        return None
+    namespace = event.payload.get("namespace")
+    ids = event.payload.get("entry_ids")
+    if not isinstance(namespace, str) or not isinstance(ids, list):
+        return None
+    return namespace, tuple(dict.fromkeys(value for value in ids if isinstance(value, str)))
+
+
+class KnowledgeLookupTotal(NamedTuple):
+    """One entry's lookups, the sessions that made them and the latest lookup time."""
+
+    lookups: int
+    sessions: int
+    last_lookup_at: datetime

@@ -1,0 +1,560 @@
+"""Recurring task series: occurrence times, idempotent publication and the handler wrapper."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from cayu.applications import CayuApp
+from cayu.storage.sqlite import SQLiteTaskStore
+from cayu.tasks import (
+    TaskCreate,
+    TaskRecurrence,
+    TaskSeries,
+    last_occurrence,
+    next_occurrence,
+    occurrence_task_id,
+    publish_next_occurrence,
+    series_task_handler,
+    task_occurrence,
+)
+from cayu.tasks.memory import InMemoryTaskStore
+from cayu.tasks.queries import TaskQuery
+from cayu.tasks.records import Task, TaskRetryPolicy, TaskStatus
+from cayu.tasks.retry import TaskRetryAttemptDisposition, TaskRetryAttemptReport
+from cayu.tasks.scheduling import TaskMisfirePolicy
+from cayu.tasks.store import TaskStore
+from cayu.tasks.worker import complete_managed_task, run_task_worker
+
+START = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _utc(*args: int) -> datetime:
+    return datetime(*args, tzinfo=UTC)
+
+
+def test_cron_occurrences_follow_the_time_zone_and_day_rules() -> None:
+    # Mondays at 9:00 in Los Angeles: 17:00 UTC in winter, 16:00 in summer.
+    weekly = TaskRecurrence(cron="0 9 * * MON", timezone="America/Los_Angeles", start_at=START)
+    assert next_occurrence(weekly, START) == _utc(2026, 1, 5, 17)
+    assert next_occurrence(weekly, _utc(2026, 1, 5, 17)) == _utc(2026, 1, 12, 17)
+    assert next_occurrence(weekly, _utc(2026, 3, 9)) == _utc(2026, 3, 9, 16)
+    assert last_occurrence(weekly, _utc(2026, 1, 12, 17)) == _utc(2026, 1, 12, 17)
+    assert last_occurrence(weekly, _utc(2026, 1, 12, 16)) == _utc(2026, 1, 5, 17)
+    assert last_occurrence(weekly, _utc(2026, 1, 5, 16)) is None
+
+    monthly = TaskRecurrence(cron="0 6 1 * *", start_at=START)
+    assert next_occurrence(monthly, _utc(2026, 1, 31)) == _utc(2026, 2, 1, 6)
+    # Both day fields restricted: either matches, as in cron.
+    either = TaskRecurrence(cron="0 0 13 * FRI", start_at=START)
+    assert next_occurrence(either, START) == _utc(2026, 1, 2)
+    steps = TaskRecurrence(cron="*/15 8-9 * JAN,FEB 1-5", start_at=START)
+    assert next_occurrence(steps, _utc(2026, 1, 2, 9, 45)) == _utc(2026, 1, 5, 8)
+
+    # 2:30 doesn't exist on the spring-forward day, so that day has no occurrence.
+    nightly = TaskRecurrence(cron="30 2 * * *", timezone="America/Los_Angeles", start_at=START)
+    assert next_occurrence(nightly, _utc(2026, 3, 8, 0)) == _utc(2026, 3, 9, 9, 30)
+    never = TaskRecurrence(cron="0 0 30 FEB *", start_at=START)
+    assert next_occurrence(never, START) is None
+
+
+def test_interval_occurrences_count_from_start() -> None:
+    hourly = TaskRecurrence(every_seconds=3600, start_at=START)
+    assert next_occurrence(hourly, START - timedelta(days=1)) == START
+    assert next_occurrence(hourly, START) == START + timedelta(hours=1)
+    assert next_occurrence(hourly, START + timedelta(minutes=90)) == START + timedelta(hours=2)
+    assert last_occurrence(hourly, START + timedelta(minutes=90)) == START + timedelta(hours=1)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"cron": "0 9 * * MON", "every_seconds": 3600},
+        {"cron": "0 9 * *"},
+        {"cron": "61 * * * *"},
+        {"cron": "0 9 * * MON", "timezone": "Mars/Base"},
+        {"every_seconds": 1},
+    ],
+)
+def test_invalid_recurrences_are_refused(fields: dict) -> None:
+    with pytest.raises(ValidationError):
+        TaskRecurrence(start_at=START, **fields)
+
+
+def test_a_template_leaves_the_occurrence_fields_to_the_series() -> None:
+    recurrence = TaskRecurrence(every_seconds=3600, start_at=START)
+    for fields in (
+        {"task_id": "x"},
+        {"available_at": START},
+        {"retry_key": "k"},
+        {"retry_policy": {"max_attempts": 2}},
+    ):
+        with pytest.raises(ValidationError):
+            TaskSeries(
+                series_id="s",
+                recurrence=recurrence,
+                task=TaskCreate(type="review", **fields),
+            )
+    with pytest.raises(ValidationError, match="'@'"):
+        TaskSeries(series_id="a@b", recurrence=recurrence, task=TaskCreate(type="review"))
+    # Retries come from the series, which can't time them from when it queues a task.
+    with pytest.raises(ValidationError, match="max_elapsed_seconds"):
+        TaskSeries(
+            series_id="s",
+            recurrence=recurrence,
+            task=TaskCreate(type="review"),
+            retry_policy=TaskRetryPolicy(max_attempts=2, max_elapsed_seconds=600.0),
+        )
+    with pytest.raises(ValidationError):
+        TaskSeries(
+            series_id="s",
+            recurrence=recurrence,
+            task=TaskCreate(type="review", restartable=True),
+            retry_policy=TaskRetryPolicy(max_attempts=2),
+        )
+
+
+def _series(**fields) -> TaskSeries:
+    return TaskSeries(
+        series_id="review-owner-1",
+        recurrence=TaskRecurrence(cron="0 9 * * MON", start_at=START),
+        task=TaskCreate(type="review", input={"owner": "1"}, labels={"owner": "1"}),
+        **fields,
+    )
+
+
+def _store(backend: str, tmp_path: Path) -> TaskStore:
+    if backend == "memory":
+        return InMemoryTaskStore()
+    return SQLiteTaskStore(tmp_path / "tasks.db")
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+def test_publication_is_idempotent_and_skips_or_catches_up_missed_occurrences(
+    backend: str, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        store = _store(backend, tmp_path)
+        series = _series()
+        now = _utc(2025, 12, 30)
+        racing = await asyncio.gather(
+            *(publish_next_occurrence(store, series, now=now) for _ in range(3))
+        )
+        assert {task.id for task in racing if task is not None} == {
+            "review-owner-1@20260105T090000Z"
+        }
+        [first] = await store.list_tasks(TaskQuery(type="review"))
+        assert first.available_at == _utc(2026, 1, 5, 9)
+        assert first.input == {"owner": "1"}
+        assert first.invocation.access_labels == {"owner": "1"}
+        assert task_occurrence(first) == ("review-owner-1", _utc(2026, 1, 5, 9))
+
+        # Published long after: SKIP goes on with the next future occurrence ...
+        late = _utc(2026, 2, 4)
+        skipped = await publish_next_occurrence(store, series, after=_utc(2026, 1, 5, 9), now=late)
+        assert skipped is not None and skipped.available_at == _utc(2026, 2, 9, 9)
+        # The occurrence after the jump records the four Mondays it jumped over.
+        assert skipped.metadata["cayu_series"]["missed"] == {
+            "count": 4,
+            "first_at": _utc(2026, 1, 12, 9).isoformat(),
+            "last_at": _utc(2026, 2, 2, 9).isoformat(),
+        }
+        # ... and FIRE_ONCE queues the latest missed one, once.
+        catch_up = _series(misfire_policy=TaskMisfirePolicy.FIRE_ONCE)
+        caught = await publish_next_occurrence(store, catch_up, after=_utc(2026, 1, 5, 9), now=late)
+        assert caught is not None and caught.id == occurrence_task_id(
+            "review-owner-1", _utc(2026, 2, 2, 9)
+        )
+        assert caught.metadata["cayu_series"]["missed"]["count"] == 3
+        assert "missed" not in first.metadata["cayu_series"]
+        close = getattr(store, "close", None)
+        if close is not None:
+            await close()
+
+    asyncio.run(scenario())
+
+
+def test_the_handler_wrapper_publishes_the_next_occurrence_first_and_honours_pause() -> None:
+    async def scenario() -> None:
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        clock = {"now": now}
+        store = InMemoryTaskStore(clock=lambda: clock["now"], ownership_clock=lambda: clock["now"])
+        app = CayuApp(task_store=store, enable_logging=False)
+        series = TaskSeries(
+            series_id="digest",
+            recurrence=TaskRecurrence(every_seconds=3600, start_at=now),
+            task=TaskCreate(type="digest"),
+        )
+        paused: set[str] = set()
+        ran: list[str] = []
+
+        async def handler(_app: CayuApp, task: Task, worker_id: str) -> None:
+            ran.append(task.id)
+            await complete_managed_task(store, task, worker_id, {"ok": True})
+
+        wrapped = series_task_handler(
+            store, handler, series_for=lambda task: None if paused else series
+        )
+        first = await publish_next_occurrence(store, series, now=now)
+        assert first is not None and first.id == occurrence_task_id("digest", now)
+        claimed = await store.claim_task("worker", TaskQuery(type="digest"))
+        assert claimed is not None and claimed.id == first.id
+        await wrapped(app, claimed, "worker")
+        assert ran == [first.id]
+        second_id = occurrence_task_id("digest", now + timedelta(hours=1))
+        upcoming = await store.load_task(second_id)
+        assert upcoming is not None and upcoming.status is TaskStatus.PENDING
+
+        # A paused series completes its queued occurrence without running it,
+        # and publishes nothing more.
+        paused.add("digest")
+        clock["now"] = now + timedelta(hours=1)
+        second = await store.claim_task("worker", TaskQuery(type="digest"))
+        assert second is not None and second.id == second_id
+        await wrapped(app, second, "worker")
+        done = await store.load_task(second_id)
+        assert done is not None and done.result == {"series_paused": True}
+        assert ran == [first.id]
+        assert len(await store.list_tasks(TaskQuery(type="digest"))) == 2
+
+        # Ordinary tasks pass straight through.
+        await store.create_task(TaskCreate(task_id="plain", type="other"))
+        plain = await store.claim_task("worker", TaskQuery(type="other"))
+        assert plain is not None
+        await wrapped(app, plain, "worker")
+        assert ran[-1] == "plain"
+        await app.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_late_occurrence_of_a_skip_series_is_skipped_but_the_series_goes_on() -> None:
+    async def scenario() -> None:
+        store = InMemoryTaskStore()
+        app = CayuApp(task_store=store, enable_logging=False)
+        start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=2, minutes=30)
+        series = TaskSeries(
+            series_id="late",
+            recurrence=TaskRecurrence(every_seconds=3600, start_at=start),
+            task=TaskCreate(type="late"),
+        )
+        ran: list[str] = []
+
+        async def handler(_app: CayuApp, task: Task, worker_id: str) -> None:
+            ran.append(task.id)
+
+        # Published on time, but no worker ran it until two and a half hours later.
+        await publish_next_occurrence(store, series, now=start)
+        claimed = await store.claim_task("worker", TaskQuery(type="late"))
+        assert claimed is not None
+        await series_task_handler(store, handler, series_for=lambda task: series)(
+            app, claimed, "worker"
+        )
+        assert ran == []
+        skipped = await store.load_task(claimed.id)
+        assert skipped is not None and skipped.result == {"series_skipped": True}
+        pending = await store.list_tasks(TaskQuery(type="late", status=TaskStatus.PENDING))
+        assert [task.available_at for task in pending] == [start + timedelta(hours=3)]
+        await app.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_resuming_steps_over_a_cancelled_future_occurrence() -> None:
+    async def scenario() -> None:
+        from cayu.tasks.scheduling import TaskScheduleCancelRequest
+
+        store = InMemoryTaskStore()
+        series = _series()
+        now = _utc(2025, 12, 30)
+        queued = await publish_next_occurrence(store, series, now=now)
+        assert queued is not None and queued.schedule is not None
+        await store.cancel_scheduled_task(
+            TaskScheduleCancelRequest(
+                task_id=queued.id, operation_id="pause", expected_revision=queued.schedule.revision
+            )
+        )
+        resumed = await publish_next_occurrence(store, series, after=now, now=now)
+        assert resumed is not None and resumed.available_at == _utc(2026, 1, 12, 9)
+        assert resumed.status is TaskStatus.PENDING
+
+    asyncio.run(scenario())
+
+
+def test_a_series_retry_policy_retries_a_failed_occurrence() -> None:
+    async def scenario() -> None:
+        store = InMemoryTaskStore()
+        app = CayuApp(task_store=store, enable_logging=False)
+        start = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=5)
+        series = TaskSeries(
+            series_id="report",
+            recurrence=TaskRecurrence(every_seconds=3600, start_at=start),
+            task=TaskCreate(type="report"),
+            retry_policy=TaskRetryPolicy(max_attempts=2, initial_backoff_seconds=0.0),
+        )
+        attempts: list[int] = []
+
+        async def handler(_app: CayuApp, task: Task, _worker_id: str) -> TaskRetryAttemptReport:
+            assert task.retry_series is not None
+            attempts.append(task.retry_series.attempt)
+            if task.retry_series.attempt == 1:
+                return TaskRetryAttemptReport(
+                    idempotency_key=f"failed:{task.id}",
+                    disposition=TaskRetryAttemptDisposition.RETRYABLE_FAILURE,
+                    error={"code": "flaky"},
+                )
+            return TaskRetryAttemptReport(
+                idempotency_key=f"done:{task.id}",
+                disposition=TaskRetryAttemptDisposition.SUCCEEDED,
+                result={"ok": True},
+            )
+
+        first = await publish_next_occurrence(store, series)
+        assert first is not None and first.retry_series is not None
+        ran = await run_task_worker(
+            app,
+            store,
+            series_task_handler(store, handler, series_for=lambda task: series),
+            worker_id="worker",
+            max_tasks=2,
+            reclaim=False,
+            recover_interrupted_handoffs=False,
+        )
+        assert ran == 2 and attempts == [1, 2]
+        tasks = await store.list_tasks(TaskQuery(type="report"))
+        by_status = {task.status: task for task in tasks}
+        assert sorted(task.status.value for task in tasks) == ["completed", "failed", "pending"]
+        retried = by_status[TaskStatus.COMPLETED]
+        assert retried.result == {"ok": True}
+        assert task_occurrence(retried) == ("report", start)
+        assert by_status[TaskStatus.PENDING].id == occurrence_task_id(
+            "report", start + timedelta(hours=1)
+        )
+
+        # A paused series settles its retrying occurrence as a succeeded attempt.
+        paused = series.model_copy(update={"series_id": "paused-report"})
+        await publish_next_occurrence(store, paused)
+        await run_task_worker(
+            app,
+            store,
+            series_task_handler(store, handler, series_for=lambda task: None),
+            worker_id="worker",
+            max_tasks=1,
+            reclaim=False,
+            recover_interrupted_handoffs=False,
+        )
+        done = await store.load_task(occurrence_task_id("paused-report", start))
+        assert done is not None and done.status is TaskStatus.COMPLETED
+        assert done.result == {"series_paused": True}
+        await app.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_late_retry_converges_on_the_queued_occurrence_and_records_no_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import cayu.tasks.series as series_module
+
+    async def scenario() -> None:
+        store = InMemoryTaskStore()
+        app = CayuApp(task_store=store, enable_logging=False)
+        start = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=5)
+        series = TaskSeries(
+            series_id="retried",
+            recurrence=TaskRecurrence(every_seconds=3600, start_at=start),
+            task=TaskCreate(type="retried"),
+            retry_policy=TaskRetryPolicy(max_attempts=2, initial_backoff_seconds=0.0),
+        )
+
+        ran = 0
+
+        async def handler(_app: CayuApp, task: Task, _worker_id: str) -> TaskRetryAttemptReport:
+            nonlocal ran
+            ran += 1
+            return TaskRetryAttemptReport(
+                idempotency_key=f"failed:{task.id}",
+                disposition=TaskRetryAttemptDisposition.RETRYABLE_FAILURE,
+                error={"code": "flaky"},
+            )
+
+        wrapped = series_task_handler(store, handler, series_for=lambda task: series)
+        options = {"worker_id": "worker", "reclaim": False, "recover_interrupted_handoffs": False}
+        await publish_next_occurrence(store, series)
+        # The first attempt runs on time and queues the next occurrence.
+        assert await run_task_worker(app, store, wrapped, max_tasks=1, **options) == 1
+        queued = occurrence_task_id("retried", start + timedelta(hours=1))
+        assert await store.load_task(queued) is not None
+
+        # The retry runs three and a half hours later, past the grace of the
+        # occurrence already queued. It publishes again, as of when the occurrence
+        # was admitted, so it finds that one queued and counts nothing as missed.
+        later = start + timedelta(hours=3, minutes=30)
+
+        class _Later(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return later
+
+        monkeypatch.setattr(series_module, "datetime", _Later)
+        assert await run_task_worker(app, store, wrapped, max_tasks=1, **options) == 1
+        assert ran == 2, "an occurrence admitted on time runs on every attempt"
+        tasks = await store.list_tasks(TaskQuery(type="retried"))
+        assert queued in {task.id for task in tasks} and len(tasks) == 3
+        assert all("missed" not in task.metadata["cayu_series"] for task in tasks)
+        await app.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_missed_cron_occurrences_are_counted_by_day() -> None:
+    import time
+
+    every_minute = TaskSeries(
+        series_id="minutely",
+        recurrence=TaskRecurrence(cron="* * * * *", start_at=START),
+        task=TaskCreate(type="tick"),
+    )
+    # A week down: every minute from the one after START through the week's last
+    # is missed, and counting them takes no search per occurrence.
+    began = time.monotonic()
+    at, missed = series_planned(
+        every_minute, after=START, now=START + timedelta(days=7, seconds=30)
+    )
+    assert time.monotonic() - began < 2
+    assert at == START + timedelta(days=7, minutes=1)
+    assert missed == {
+        "count": 7 * 24 * 60,
+        "first_at": (START + timedelta(minutes=1)).isoformat(),
+        "last_at": (START + timedelta(days=7)).isoformat(),
+    }
+
+    # Across a spring-forward day the count matches walking the occurrences one by one.
+    nightly = TaskSeries(
+        series_id="nightly",
+        recurrence=TaskRecurrence(
+            cron="30 1-3 * * *", timezone="America/Los_Angeles", start_at=START
+        ),
+        task=TaskCreate(type="tick"),
+    )
+    after, now = _utc(2026, 3, 5, 12, 7), _utc(2026, 3, 11, 10, 40)
+    at, missed = series_planned(nightly, after=after, now=now)
+    walked, moment = 0, next_occurrence(nightly.recurrence, after)
+    while moment is not None and moment < at:
+        walked, moment = walked + 1, next_occurrence(nightly.recurrence, moment)
+    assert missed is not None and missed["count"] == walked == 17
+
+
+def series_planned(series: TaskSeries, *, after: datetime, now: datetime):
+    from cayu.tasks.series import planned_occurrence
+
+    return planned_occurrence(series, after=after, now=now)
+
+
+async def _close_store(store: TaskStore) -> None:
+    close = getattr(store, "close", None)
+    if close is not None:
+        await close()
+
+
+class _Clock:
+    def __init__(self, value: datetime) -> None:
+        self.value = value
+
+    def __call__(self) -> datetime:
+        return self.value
+
+
+@pytest.mark.parametrize("kept_by", ["application", "store"])
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+def test_an_attempt_lost_before_it_published_does_not_stop_the_series(
+    kept_by: str, backend: str, tmp_path: Path
+) -> None:
+    from cayu.tasks import retry_lost_task_attempt
+
+    async def scenario() -> None:
+        start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=5)
+        clock = _Clock(start)
+        store: TaskStore = (
+            InMemoryTaskStore(clock=clock, ownership_clock=clock)
+            if backend == "memory"
+            else SQLiteTaskStore(tmp_path / "tasks.db", clock=clock, ownership_clock=clock)
+        )
+        app = CayuApp(task_store=store, enable_logging=False)
+        series = TaskSeries(
+            series_id="lost",
+            recurrence=TaskRecurrence(every_seconds=3600, start_at=start),
+            task=TaskCreate(type="lost"),
+            retry_policy=TaskRetryPolicy(max_attempts=2, initial_backoff_seconds=0.0),
+        )
+        if kept_by == "store":
+            await store.save_task_series(series)
+        else:
+            await publish_next_occurrence(store, series, now=start)
+
+        async def handler(_app: CayuApp, task: Task, _worker_id: str) -> TaskRetryAttemptReport:
+            return TaskRetryAttemptReport(
+                idempotency_key=f"done:{task.id}",
+                disposition=TaskRetryAttemptDisposition.SUCCEEDED,
+                result={"ok": True},
+            )
+
+        wrapped = series_task_handler(
+            store, handler, series_for=None if kept_by == "store" else lambda task: series
+        )
+        # The first attempt's worker dies after the store admitted it and before the
+        # wrapper published anything; recovery queues the second attempt.
+        claimed = await store.claim_task("worker-a", TaskQuery(type="lost"), lease_seconds=30)
+        assert claimed is not None and claimed.lease_expires_at is not None
+        await store.mark_claimed_task_execution_started(
+            claimed.id, "worker-a", claimed.lease_expires_at
+        )
+        clock.value = claimed.lease_expires_at + timedelta(seconds=1)
+        await store.reclaim_expired(query=TaskQuery(type="lost"))
+        fenced = await store.load_task(claimed.id)
+        assert fenced is not None
+        recovered = await retry_lost_task_attempt(
+            store, fenced, validator_id="test", validator_version="1", evidence_id="gone"
+        )
+        assert recovered.successor is not None
+        following_id = occurrence_task_id("lost", start + timedelta(hours=1))
+        if kept_by == "store":
+            # The store queued the next occurrence in the transaction that ended the
+            # lost attempt.
+            state = await store.load_task_series("lost")
+            assert state is not None and state.next_task_id == following_id
+            assert state.missed_occurrences == 0
+            await app.aclose()
+            await _close_store(store)
+            return
+
+        # The second attempt runs three and a half hours later and queues the next
+        # occurrence, as of when the first was admitted: nothing was missed then.
+        clock.value = start + timedelta(hours=3, minutes=30)
+        second = await store.claim_task("worker-b", TaskQuery(type="lost"))
+        assert second is not None and second.id == recovered.successor.id
+        report = await wrapped(app, second, "worker-b")
+        assert isinstance(report, TaskRetryAttemptReport) and report.result == {"ok": True}
+        following = await store.load_task(following_id)
+        assert following is not None and following.status is TaskStatus.PENDING
+        assert "missed" not in following.metadata["cayu_series"]
+
+        # That occurrence is admitted late, so it is skipped, and the one it
+        # publishes records the two hours missed since.
+        late = await store.claim_task("worker-b", TaskQuery(type="lost"))
+        assert late is not None and late.id == following.id
+        skipped = await wrapped(app, late, "worker-b")
+        assert isinstance(skipped, TaskRetryAttemptReport)
+        assert skipped.result == {"series_skipped": True}
+        after = await store.load_task(occurrence_task_id("lost", start + timedelta(hours=4)))
+        assert after is not None
+        assert after.metadata["cayu_series"]["missed"]["count"] == 2
+        await app.aclose()
+        await _close_store(store)
+
+    asyncio.run(scenario())

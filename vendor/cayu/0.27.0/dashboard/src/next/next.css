@@ -1,0 +1,4 @@
+/* The prototype and production shell share the same tokens. */
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "../theme.css";

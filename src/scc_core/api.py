@@ -18,12 +18,15 @@ from .errors import (
     AuthorizationError, ConflictError, InvalidTransitionError, NotFoundError,
     RuntimeUnavailableError, ValidationError,
 )
+from .identity import AuthenticatedPrincipal
 from .models import OperationStatus, TaskStatus
 from .planning import PlannedTask
 from .project_director import ProjectDirectorStore
 from .service import SCCService
 
 _MAX_BODY_BYTES = 1_048_576
+_COPILOT_USE_PERMISSION = "copilot:use"
+_EXECUTION_DISPATCH_PERMISSION = "execution:dispatch"
 
 
 def _json_default(value: Any) -> Any:
@@ -34,7 +37,13 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"Cannot JSON encode {type(value).__name__}")
 
 
-def create_app(service: SCCService, bearer_token: str) -> Callable:
+def create_app(
+    service: SCCService,
+    bearer_token: str,
+    *,
+    copilot_sessions=None,
+    principal_resolver: Callable[[dict[str, Any]], AuthenticatedPrincipal | None] | None = None,
+) -> Callable:
     """Create a WSGI app protected by one constant-time checked bearer token.
 
     The token is an initial service boundary, not a multi-user identity system.
@@ -45,6 +54,8 @@ def create_app(service: SCCService, bearer_token: str) -> Callable:
         raise ValidationError("SCC API bearer token cannot be empty")
 
     director = ProjectDirectorStore(service.store.database)
+    if principal_resolver is not None and not callable(principal_resolver):
+        raise ValidationError("principal_resolver must be callable")
 
     def app(environ: dict[str, Any], start_response: Callable):
         method = environ.get("REQUEST_METHOD", "GET").upper()
@@ -57,7 +68,32 @@ def create_app(service: SCCService, bearer_token: str) -> Callable:
         try:
             body = _read_json_body(environ) if method in {"POST", "PUT", "PATCH"} else {}
             query = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=False)
-            result, status = _route(service, director, method, path, query, body)
+            if path.startswith("/v1/copilot/"):
+                if copilot_sessions is None:
+                    raise RuntimeUnavailableError("Copilot session service is not configured")
+                if principal_resolver is None:
+                    raise AuthorizationError("trusted principal resolver is not configured")
+                principal = principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified principal is missing")
+                if _COPILOT_USE_PERMISSION not in principal.permissions:
+                    raise AuthorizationError("principal lacks Copilot permission")
+                result, status = _copilot_route(
+                    copilot_sessions, principal.principal_id, method, path, query, body
+                )
+            elif method == "POST" and path == "/v1/operations/dispatch":
+                if principal_resolver is None:
+                    raise AuthorizationError("trusted principal resolver is required for execution")
+                principal = principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified execution principal is missing")
+                if _EXECUTION_DISPATCH_PERMISSION not in principal.permissions:
+                    raise AuthorizationError("principal lacks execution dispatch permission")
+                result, status = _route(
+                    service, director, method, path, query, body, principal=principal
+                )
+            else:
+                result, status = _route(service, director, method, path, query, body)
             return _respond(start_response, status, result)
         except NotFoundError as exc:
             return _respond(start_response, "404 Not Found", {"error": str(exc)})
@@ -108,10 +144,110 @@ def _int_query(query: dict[str, list[str]], name: str, default: int) -> int:
     return default if not values else int(values[0])
 
 
+def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
+                   query: dict[str, list[str]], body: dict[str, Any]):
+    """Principal-scoped Copilot transport; identity comes only from trusted middleware."""
+    if method == "POST" and path == "/v1/copilot/sessions":
+        if set(body) - {"title", "project_id"}:
+            raise ValidationError("unsupported Copilot session fields")
+        title = body.get("title")
+        if not isinstance(title, str):
+            raise ValidationError("title must be a string")
+        project_id = body.get("project_id")
+        if project_id is not None and (
+            not isinstance(project_id, str) or not project_id.strip()
+            or len(project_id) > 128
+        ):
+            raise ValidationError("project_id must be a non-empty string")
+        return copilot_sessions.create_session(
+            principal_id=principal_id, title=title, project_id=project_id
+        ), "201 Created"
+
+    if method == "GET" and path == "/v1/copilot/sessions":
+        project_values = query.get("project_id")
+        project_id = project_values[0] if project_values else None
+        if project_id is not None and (not project_id.strip() or len(project_id) > 128):
+            raise ValidationError("project_id query parameter is invalid")
+        return copilot_sessions.list_sessions(
+            principal_id=principal_id, project_id=project_id,
+            limit=_int_query(query, "limit", 50),
+            offset=_int_query(query, "offset", 0),
+        ), "200 OK"
+
+    parts = path.strip("/").split("/")
+    if len(parts) == 5 and parts[:3] == ["v1", "copilot", "sessions"]:
+        session_id, action = parts[3], parts[4]
+        if not session_id or len(session_id) > 128:
+            raise ValidationError("session_id is invalid")
+        if method == "POST" and action == "turn":
+            if set(body) - {"message"}:
+                raise ValidationError("unsupported Copilot turn fields")
+            message = body.get("message")
+            if not isinstance(message, str) or not message.strip():
+                raise ValidationError("message must be a non-empty string")
+            return copilot_sessions.respond(
+                session_id=session_id, principal_id=principal_id,
+                user_message=message,
+            ), "200 OK"
+        if method == "POST" and action == "archive":
+            if body:
+                raise ValidationError("archive request body must be empty")
+            return copilot_sessions.archive_session(
+                session_id=session_id, principal_id=principal_id,
+            ), "200 OK"
+
+    return {"error": "not_found"}, "404 Not Found"
+
+
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
-           query: dict[str, list[str]], body: dict[str, Any]):
+           query: dict[str, list[str]], body: dict[str, Any],
+           *, principal: AuthenticatedPrincipal | None = None):
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
+
+    if method == "GET" and path.startswith("/v1/projects/"):
+        parts = path.strip("/").split("/")
+        if (
+            len(parts) == 4
+            and parts[0] == "v1"
+            and parts[1] == "projects"
+            and parts[3] == "contradictions"
+        ):
+            from .project_memory_contradiction_review import (
+                ProjectMemoryContradictionReviewQueue,
+            )
+            project_id = parts[2]
+            status_values = query.get("status")
+            status = status_values[0] if status_values else None
+            queue = ProjectMemoryContradictionReviewQueue(service.store.database)
+            total = queue.count_cases(project_id=project_id, status=status)
+            limit = _int_query(query, "limit", 50)
+            offset = _int_query(query, "offset", 0)
+            items = queue.list_cases(
+                project_id=project_id, status=status, limit=limit, offset=offset,
+            )
+            return {
+                "project_id": project_id,
+                "items": items,
+                "pagination": {
+                    "limit": limit, "offset": offset, "total": total,
+                    "has_more": offset + len(items) < total,
+                },
+            }, "200 OK"
+        if (
+            len(parts) == 6
+            and parts[0] == "v1"
+            and parts[1] == "projects"
+            and parts[3] == "contradictions"
+            and parts[5] == "dossier"
+        ):
+            from .project_memory_contradiction_dossier import (
+                ProjectMemoryContradictionDossier,
+            )
+            dossier = ProjectMemoryContradictionDossier(
+                service.store.database
+            ).get_dossier(project_id=parts[2], case_id=parts[4])
+            return dossier, "200 OK"
 
     if method == "POST" and path == "/v1/projects":
         project = service.create_project(
@@ -214,7 +350,9 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         ), "200 OK"
 
     if method == "POST" and path == "/v1/operations/dispatch":
-        required = ("project_id", "task_id", "action", "idempotency_key")
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise AuthorizationError("trusted execution principal is required")
+        required = ("project_id", "plan_id", "task_id", "action", "idempotency_key")
         missing = [key for key in required if not body.get(key)]
         if missing:
             raise ValidationError(f"Missing required fields: {', '.join(missing)}")
@@ -222,8 +360,12 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         if not isinstance(payload, dict):
             raise ValidationError("payload must be a JSON object")
         operation = service.dispatch(
-            project_id=body["project_id"], task_id=body["task_id"],
-            actor_id="scc-api-service", action=body["action"], payload=payload,
+            project_id=body["project_id"],
+            plan_id=body["plan_id"],
+            task_id=body["task_id"],
+            principal_id=principal.principal_id,
+            action=body["action"],
+            payload=payload,
             idempotency_key=body["idempotency_key"],
         )
         return operation, "202 Accepted"

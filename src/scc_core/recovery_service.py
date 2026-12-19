@@ -6,10 +6,10 @@ principal from request-body fields is forbidden.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Iterable
 
 from .errors import AuthorizationError, ValidationError
+from .identity import AuthenticatedPrincipal
 from .recovery_approvals import RecoveryApproval, RecoveryApprovalStore
 from .recovery_orchestrator import (
     ReconciliationBatchRunner,
@@ -17,26 +17,6 @@ from .recovery_orchestrator import (
     RecoveryOrchestrator,
     RecoveryPlan,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class AuthenticatedPrincipal:
-    """Identity assertion emitted by trusted authentication middleware."""
-
-    principal_id: str
-    permissions: frozenset[str]
-    issuer: str
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.principal_id, str) or not self.principal_id.strip():
-            raise ValidationError("principal_id is required")
-        if not isinstance(self.issuer, str) or not self.issuer.strip():
-            raise ValidationError("principal issuer is required")
-        if not isinstance(self.permissions, frozenset) or any(
-            not isinstance(item, str) or not item.strip()
-            for item in self.permissions
-        ):
-            raise ValidationError("permissions must be a frozenset of non-empty strings")
 
 
 class RecoveryGovernanceService:

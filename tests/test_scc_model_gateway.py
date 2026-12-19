@@ -89,6 +89,135 @@ class OpenAICompatibleModelTests(unittest.TestCase):
             with self.assertRaises(ModelGatewayError):
                 self.model.complete(messages=(CopilotMessage("user", "hi"),), tools=())
 
+    def test_tool_call_requires_function_type(self):
+        payload = {"choices": [{"message": {"content": None, "tool_calls": [{
+            "id": "c1",
+            "type": "custom",
+            "function": {"name": "scc.list_projects", "arguments": "{}"},
+        }]}}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "unsupported tool-call type"):
+                self.model.complete(messages=(CopilotMessage("user", "hi"),), tools=())
+
+    def test_tool_calls_must_be_a_list(self):
+        payload = {"choices": [{"message": {
+            "content": None,
+            "tool_calls": {"unexpected": "object"},
+        }}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "invalid tool_calls"):
+                self.model.complete(messages=(CopilotMessage("user", "hi"),), tools=())
+
+    def test_duplicate_tool_call_ids_are_rejected(self):
+        call = {
+            "id": "duplicate-id",
+            "type": "function",
+            "function": {"name": "scc.list_projects", "arguments": "{}"},
+        }
+        payload = {"choices": [{"message": {
+            "content": None,
+            "tool_calls": [call, call],
+        }}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "reused a tool call ID"):
+                self.model.complete(messages=(CopilotMessage("user", "hi"),), tools=())
+
+    def test_tool_call_arguments_must_be_json_object(self):
+        payload = {"choices": [{"message": {"content": None, "tool_calls": [{
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "scc.list_projects", "arguments": "[]"},
+        }]}}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "must be a JSON object"):
+                self.model.complete(messages=(CopilotMessage("user", "hi"),), tools=())
+
+    def test_tool_call_arguments_reject_nonstandard_nan(self):
+        payload = {"choices": [{"message": {"content": None, "tool_calls": [{
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "scc.list_projects", "arguments": '{"limit":NaN}'},
+        }]}}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "invalid tool arguments JSON"):
+                self.model.complete(messages=(CopilotMessage("user", "hi"),), tools=())
+
+    def test_provider_tool_call_count_is_bounded(self):
+        calls = [{
+            "id": f"call-{index}",
+            "type": "function",
+            "function": {"name": "scc.list_projects", "arguments": "{}"},
+        } for index in range(5)]
+        payload = {"choices": [{"message": {
+            "content": None,
+            "tool_calls": calls,
+        }}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "tool-call limit"):
+                self.model.complete(messages=(CopilotMessage("user", "hi"),), tools=())
+
+    def test_provider_content_limit_is_enforced(self):
+        payload = {
+            "choices": [{
+                "message": {
+                    "content": "x" * 12_001,
+                    "tool_calls": [],
+                }
+            }]
+        }
+        model = OpenAICompatibleModel(
+            base_url="http://localhost:11800/v1",
+            model="test-model",
+            timeout_seconds=5,
+        )
+        with patch(
+            "scc_core.model_gateway.urlopen",
+            return_value=FakeHTTPResponse(json.dumps(payload).encode()),
+        ):
+            with self.assertRaisesRegex(ModelGatewayError, "content exceeds"):
+                model.complete(messages=(), tools=())
+
+    def test_provider_tool_arguments_limit_is_enforced(self):
+        payload = {
+            "choices": [{
+                "message": {
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call-large-arguments",
+                        "type": "function",
+                        "function": {
+                            "name": "scc.list_projects",
+                            "arguments": '{"value":"' + ("x" * 16_385) + '"}',
+                        },
+                    }],
+                }
+            }]
+        }
+        model = OpenAICompatibleModel(
+            base_url="http://localhost:11800/v1",
+            model="test-model",
+            timeout_seconds=5,
+        )
+        with patch(
+            "scc_core.model_gateway.urlopen",
+            return_value=FakeHTTPResponse(json.dumps(payload).encode()),
+        ):
+            with self.assertRaisesRegex(ModelGatewayError, "arguments exceed"):
+                model.complete(messages=(), tools=())
+
+    def test_provider_response_requires_valid_choices_structure(self):
+        payload = {"choices": [{"message": []}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "assistant message"):
+                self.model.complete(messages=(CopilotMessage("user", "hi"),), tools=())
+
     def test_endpoint_and_limits_are_validated(self):
         with self.assertRaises(ValidationError):
             OpenAICompatibleModel(base_url="file:///tmp", model="x")
@@ -98,6 +227,30 @@ class OpenAICompatibleModelTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             OpenAICompatibleModel(base_url="http://localhost/v1", model="x",
                                   max_tokens=True)
+
+
+    def test_model_availability_requires_exact_model_id(self):
+        payload = {"data": [{"id": "other-model"}, {"id": "local-model"}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())) as mocked:
+            self.model.check_model_available()
+        request = mocked.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:8080/v1/models")
+        self.assertEqual(request.get_method(), "GET")
+
+    def test_model_availability_rejects_missing_model(self):
+        payload = {"data": [{"id": "different-model"}]}
+        with patch("scc_core.model_gateway.urlopen",
+                   return_value=FakeHTTPResponse(json.dumps(payload).encode())):
+            with self.assertRaisesRegex(ModelGatewayError, "not available"):
+                self.model.check_model_available()
+
+    def test_model_availability_reports_provider_http_errors(self):
+        from urllib.error import HTTPError
+        error = HTTPError("http://localhost/v1/models", 503, "unavailable", {}, None)
+        with patch("scc_core.model_gateway.urlopen", side_effect=error):
+            with self.assertRaisesRegex(ModelGatewayError, "HTTP 503"):
+                self.model.check_model_available()
 
 
 if __name__ == "__main__":
