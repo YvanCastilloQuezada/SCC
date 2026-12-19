@@ -246,7 +246,7 @@ class SCCAPITests(unittest.TestCase):
             project_id=project["project_id"], plan_id=plan["plan_id"],
             task_id=task["task_id"], principal_id="scc-api-service",
             decision="ALLOW", policy_version="test-v1",
-            limits={"max_tokens": 10000},
+            limits={},
             expires_at="2099-01-01T00:00:00+00:00",
             request_digest="c" * 64,
         )
