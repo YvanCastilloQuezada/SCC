@@ -157,6 +157,10 @@ def test_health_checks_native_cayu_opportunity_contract(tmp_path):
             "status": "ok",
             "task_type": "scc.opportunity.evaluate",
             "operations": ["health", "submit_task", "inspect_task", "read_artifact"],
+            "gpu_models": {
+                "gpu3060": "gemma-12b",
+                "gpu_a400": "gemma-e2b",
+            },
         }
 
     thread, errors = _serve_once(socket_path, response, captured)
