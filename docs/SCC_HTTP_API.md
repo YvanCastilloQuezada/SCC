@@ -181,3 +181,16 @@ SCC validates the current claim owner, fencing token and unexpired lease before 
 SCC creates the authorization and dispatch intent and owns the decision ledger. CAYU claims the intent and creates the deterministic native task only after the fenced lifecycle succeeds. CAYU's adapter does not create, renew, revoke or approve authorizations.
 
 The legacy `POST /v1/operations/dispatch` endpoint remains a separate general-purpose SCC operation API and continues to require a trusted `AuthenticatedPrincipal` with `execution:dispatch`. It is not a substitute for the SCC-CAYU opportunity dispatch-intent protocol. No direct `/dispatch` shortcut is exposed on the intent resource.
+
+
+### Principal-authorized dispatch to CAYU
+
+- `POST /v1/execution-dispatch-intents/{intent_id}/dispatch`
+  - Requires the SCC API bearer token and a trusted `AuthenticatedPrincipal` with `execution:dispatch`.
+  - The request body is limited to `project_id`, `plan_id`, `scc_task_id`, `request_id`, `authorization_ref`, `request_digest`, `idea` and `context`.
+  - SCC checks the durable intent and authorization scope, ALLOW decision, expiry, revocation state and canonical request digest before making the CAYU call.
+  - SCC adds the path-bound `dispatch_intent_ref` and sends the request to the configured CAYU machine route using `CAYU_SCC_DISPATCH_URL` and `CAYU_SCC_DISPATCH_TOKEN`.
+  - A previously submitted intent with a persisted runtime ID returns that same identity; it does not create a replacement task.
+  - A CAYU receipt with a mismatched intent, missing task ID or non-SUBMITTED status is treated as runtime-unavailable and must be reconciled, not blindly retried under a new intent.
+
+The human/service principal authorizes the dispatch at SCC. CAYU then claims the same intent with a fencing token, creates the deterministic native task and records the returned runtime identity through the machine lifecycle endpoints above.
