@@ -37,6 +37,53 @@ class NativeCayuIntegrationTests(unittest.TestCase):
         )
         self.assertFalse(socket_path.exists())
 
+    def test_store_resolves_runtime_execution_to_one_scc_operation(self):
+        project = self.store.create_project("Runtime correlation")
+        task = self.store.create_task(project.project_id, "Opportunity review")
+        payload = {
+            "project_id": project.project_id,
+            "plan_id": "plan-001",
+            "scc_task_id": task.task_id,
+            "request_id": "request-001",
+            "authorization_ref": "authorization-001",
+            "idea": "Review a governed opportunity.",
+            "context": {},
+        }
+        identity = {
+            "project_id": project.project_id,
+            "task_id": task.task_id,
+            "actor_id": "principal-001",
+            "action": "opportunity.evaluate",
+            "payload": payload,
+        }
+        request = OperationRequest(
+            operation_id="operation-001",
+            idempotency_key="idempotency-001",
+            project_id=project.project_id,
+            task_id=task.task_id,
+            actor_id="principal-001",
+            action="opportunity.evaluate",
+            payload=payload,
+            payload_digest=SQLiteStore.digest_payload(identity),
+            created_at=utc_now(),
+        )
+        operation, created = self.store.create_operation(request)
+        self.assertTrue(created)
+        self.store.transition_operation(
+            operation.operation_id,
+            OperationStatus.QUEUED,
+            runtime_name="cayu",
+            runtime_execution_id="runtime-execution-001",
+        )
+
+        resolved = self.store.get_operation_by_runtime_execution_id(
+            "runtime-execution-001"
+        )
+        self.assertEqual(resolved.operation_id, operation.operation_id)
+        self.assertEqual(resolved.project_id, project.project_id)
+        self.assertEqual(resolved.task_id, task.task_id)
+        self.assertEqual(resolved.actor_id, "principal-001")
+
     def test_requires_absolute_socket_path(self):
         with self.assertRaises(ValidationError):
             build_native_cayu_scc_integration(
