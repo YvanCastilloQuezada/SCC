@@ -236,7 +236,7 @@ def test_verifier_binds_task_receipt_artifact_and_measured_usage():
 def test_verifier_rejects_artifact_bytes_that_do_not_match_receipt():
     auth, intent, raw, artifact = _fixture()
     artifact = dict(artifact, content_bytes=b"tampered")
-    with pytest.raises(ConflictError, match="content_bytes|content_digest"):
+    with pytest.raises(ConflictError, match="artifact bytes do not match|content_digest"):
         verify_cayu_opportunity_evidence(
             raw, authorization=auth, intent=intent,
             artifact_reader=lambda task_id, artifact_id: artifact,
