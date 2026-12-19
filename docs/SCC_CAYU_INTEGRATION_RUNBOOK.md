@@ -85,9 +85,30 @@ Use `OpportunityEvaluationPolicy` only for the action
   SCC's actual approval source, bound to project, plan, task, principal and
   request digest.
 
-The callback is mandatory. No built-in approval-store adapter is claimed in
-this branch yet. If the authoritative approval source is not connected, keep
-dispatch disabled. Never use a permissive placeholder callback.
+The SCC branch now provides
+`build_execution_authorization_verifier(governance_store, required_max_tokens=...)`.
+It reads the referenced record from `ExecutionGovernanceStore` and fails closed
+unless the record is ALLOW, unexpired, unrevoked, bound to the exact project,
+published plan, task, principal and canonical opportunity request digest, and
+contains both `allowed_actions=["opportunity.evaluate"]` and a sufficient
+`max_tokens` ceiling.
+
+The reference record's digest is computed by
+`opportunity_request_digest` over project, plan, SCC task, request ID, idea
+and context. It deliberately excludes `authorization_ref` to avoid a
+self-referential digest. The human owner must explicitly authorize this record
+before dispatch. The governed dispatcher then writes its own operation-bound
+execution authorization and budget reservation. These are distinct records:
+the first is the human approval reference; the second is the short-lived
+runtime dispatch grant.
+
+The repository includes
+`examples/run_dual_gpu_opportunity.py`, which creates an isolated demo
+database and published one-task plan, displays the exact scope and token
+ceiling, and requires the operator to type `AUTORIZO` before creating the
+approval record and dispatching. It refuses to overwrite an existing demo
+database. This is a controlled demonstration, not an unattended production
+approval service.
 
 The policy reserves tokens only. It does not reserve monetary cost because no
 local GPU pricing model is configured. The reservation is a total workflow
@@ -111,8 +132,11 @@ reconciler = CayuReconciliationAdapter(
 )
 ```
 
-The actual constructor arguments must use the SCC instances created by the
-application; do not create a second governance or budget store.
+Use the exact same file-backed SCC SQLite database for `SQLiteStore`,
+`ExecutionGovernanceStore`, `BudgetLedger`, `ProjectDirectorStore`,
+`GovernedDispatchCoordinator` and `OperationAuthorityResolver`. The
+`build_native_cayu_scc_integration` constructor accepts the shared
+`governance` store. Do not create stores pointing to different databases.
 
 The reconciliation path must:
 
@@ -136,11 +160,14 @@ reservation.
 
 Before enabling dispatch:
 
-- [ ] Connect `authorization_ref_verifier` to the actual SCC approval source.
+- [x] Connect `authorization_ref_verifier` to SCC's durable
+      `ExecutionGovernanceStore` using the request-digest-bound verifier.
+- [ ] Replace the demonstration's interactive owner approval with the
+      authenticated SCC approval/API path used in production.
 - [ ] Confirm the SCC operation digest equals the CAYU-verified digest.
 - [ ] Confirm SCC persists `runtime_execution_id` before inspection.
-- [ ] Run one real opportunity through SCC API, Unix IPC, CAYU worker and
-      both configured local inference endpoints.
+- [ ] Run the committed dual-GPU demonstration through SCC dispatch, Unix IPC,
+      CAYU worker and both configured local inference endpoints.
 - [ ] Verify measured usage from all five steps.
 - [ ] Verify SCC reads the exact artifact bytes and recomputes both digests.
 - [ ] Verify token settlement and durable evidence references.
