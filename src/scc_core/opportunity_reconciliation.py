@@ -337,7 +337,7 @@ class SCCOpportunityReconciliationAdapter:
         verified = verify_cayu_opportunity_evidence(
             raw,
             authorization=authorization,
-            intent=claim,
+            intent=before,
             artifact_reader=self.runtime.read_artifact,
         )
         reservation = self.budget.reconcile_execution(
