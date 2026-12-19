@@ -303,6 +303,12 @@ class ExecutionGovernanceTests(unittest.TestCase):
             status="QUEUED",
         )
         self.assertEqual(submitted.state, "SUBMITTED")
+        with sqlite3.connect(self.database) as conn:
+            expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            conn.execute(
+                "UPDATE dispatch_intents SET claim_expires_at=? WHERE intent_id=?",
+                (expired, intent.intent_id),
+            )
         reconciliation = self.governance.claim_reconciliation(
             intent.intent_id, worker_id="reconciler"
         )
