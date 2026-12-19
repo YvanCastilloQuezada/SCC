@@ -283,6 +283,33 @@ class ExecutionGovernanceTests(unittest.TestCase):
         self.assertEqual(recorded.runtime_name, "cayu")
         self.assertEqual(recorded.runtime_execution_id, "cayu-task-123")
 
+    def test_submitted_runtime_can_be_claimed_for_fenced_reconciliation(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id,
+            idempotency_key="reconcile-submitted-1",
+            request_digest="auth-request-digest",
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        submitted = self.governance.record_runtime_submission(
+            intent.intent_id,
+            worker_id="submitter",
+            fencing_token=claim.fencing_token,
+            runtime_name="cayu",
+            runtime_execution_id="cayu-task-submitted",
+            status="QUEUED",
+        )
+        self.assertEqual(submitted.state, "SUBMITTED")
+        reconciliation = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler"
+        )
+        self.assertEqual(reconciliation.state, "RECONCILING")
+        self.assertEqual(reconciliation.runtime_execution_id, "cayu-task-submitted")
+        self.assertGreater(reconciliation.fencing_token, claim.fencing_token)
+
     def test_unknown_reconciliation_requires_terminal_evidence_and_current_fence(self):
         auth = self._authorize(limits={})
         intent, _ = self.governance.create_intent(
