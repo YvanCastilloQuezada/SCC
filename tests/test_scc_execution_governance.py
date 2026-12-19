@@ -8,7 +8,7 @@ from pathlib import Path
 
 from scc_core.errors import AuthorizationError, ConflictError, ValidationError
 from scc_core.budget_ledger import BudgetLedger
-from scc_core.execution_governance import ExecutionGovernanceStore
+from scc_core.execution_governance import ExecutionGovernanceStore, opportunity_request_digest
 from scc_core.planning import PlannedTask
 from scc_core.project_director import ProjectDirectorStore
 from scc_core.store import SQLiteStore
@@ -276,12 +276,45 @@ class ExecutionGovernanceTests(unittest.TestCase):
             intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
         )
         recorded = self.governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-123", status="UNKNOWN",
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-123", status="UNKNOWN",
         )
         self.assertEqual(recorded.state, "UNKNOWN")
         self.assertEqual(recorded.runtime_name, "cayu")
         self.assertEqual(recorded.runtime_execution_id, "cayu-task-123")
+
+    def test_submitted_runtime_can_be_claimed_for_fenced_reconciliation(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id,
+            idempotency_key="reconcile-submitted-1",
+            request_digest="auth-request-digest",
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        submitted = self.governance.record_runtime_submission(
+            intent.intent_id,
+            worker_id="submitter",
+            fencing_token=claim.fencing_token,
+            runtime_name="cayu",
+            runtime_execution_id="cayu-task-submitted",
+            status="QUEUED",
+        )
+        self.assertEqual(submitted.state, "SUBMITTED")
+        with sqlite3.connect(self.database) as conn:
+            expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            conn.execute(
+                "UPDATE dispatch_intents SET claim_expires_at=? WHERE intent_id=?",
+                (expired, intent.intent_id),
+            )
+        reconciliation = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler"
+        )
+        self.assertEqual(reconciliation.state, "RECONCILING")
+        self.assertEqual(reconciliation.runtime_execution_id, "cayu-task-submitted")
+        self.assertGreater(reconciliation.fencing_token, claim.fencing_token)
 
     def test_unknown_reconciliation_requires_terminal_evidence_and_current_fence(self):
         auth = self._authorize(limits={})
@@ -293,8 +326,8 @@ class ExecutionGovernanceTests(unittest.TestCase):
             intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
         )
         self.governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-456", status="UNKNOWN",
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-456", status="UNKNOWN",
         )
         recon = self.governance.claim_reconciliation(
             intent.intent_id, worker_id="reconciler"
@@ -329,8 +362,8 @@ class ExecutionGovernanceTests(unittest.TestCase):
             fencing_token=submit_claim.fencing_token,
         )
         self.governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-reclaim", status="UNKNOWN",
+            intent.intent_id, worker_id="submitter", fencing_token=submit_claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-reclaim", status="UNKNOWN",
         )
         first = self.governance.claim_reconciliation(
             intent.intent_id, worker_id="reconciler-a", lease_seconds=30
@@ -389,6 +422,35 @@ class ExecutionGovernanceTests(unittest.TestCase):
         self.assertIsNotNone(migrated)
 
 
+
+
+class OpportunityRequestDigestTests(unittest.TestCase):
+    def test_opportunity_request_digest_is_canonical_and_content_sensitive(self):
+        first = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate service",
+            context={"sector": "software", "region": "Peru"},
+        )
+        reordered = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate service",
+            context={"region": "Peru", "sector": "software"},
+        )
+        changed = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate a different service",
+            context={"region": "Peru", "sector": "software"},
+        )
+        self.assertEqual(first, reordered)
+        self.assertNotEqual(first, changed)
+        self.assertEqual(len(first), 64)
+        with self.assertRaises(ValidationError):
+            opportunity_request_digest(
+                project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+                request_id="request-1", idea="Evaluate service",
+                context=["not", "an", "object"],
+            )
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -432,8 +494,8 @@ class MarkSubmittedSucceededTests(unittest.TestCase):
             fencing_token=claim.fencing_token,
         )
         governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-001", status="QUEUED",
+            intent.intent_id, worker_id="dispatcher", fencing_token=claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-001", status="QUEUED",
         )
         return governance, intent.intent_id
 

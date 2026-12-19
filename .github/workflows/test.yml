@@ -2,9 +2,9 @@ name: Tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/copilot-http-integration-hardening]
   push:
-    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening]
+    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening, 'integration/**']
 
 jobs:
   authority-gate:

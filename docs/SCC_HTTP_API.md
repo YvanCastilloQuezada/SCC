@@ -145,3 +145,71 @@ This is a first internal service boundary, not a public internet deployment. The
 ## WSGI integration
 
 The app factory is `scc_core.api.create_app(service, bearer_token)`. A deployment entrypoint/server supervisor is not included yet. Do not run the module directly; compose it into the SCC service process once deployment configuration and identity policy are implemented.
+
+
+## SCC-CAYU machine authorization and dispatch-intent API
+
+All endpoints below require the SCC service bearer token configured on the SCC API. They are machine-to-machine control-plane endpoints; they do not accept an actor ID from a request body as authenticated identity.
+
+### Read-only verification
+
+- `GET /v1/execution-authorizations/{authorization_id}`
+  - Returns the minimal verification projection: authorization ID, project, plan, task, decision, policy version, limits, request digest, decision/expiry timestamps and revocation timestamp.
+  - Does not expose the principal ID or free-text revocation reason.
+- `GET /v1/execution-dispatch-intents/{intent_id}`
+  - Returns the durable intent identity, authorization reference, project/plan/task scope, idempotency key, request digest, state, fencing token, attempt number and runtime identity.
+
+CAYU uses these endpoints to verify the exact task before model execution. Missing, expired, revoked, mismatched or unavailable authorization state must fail closed.
+
+### Fenced dispatch lifecycle
+
+CAYU's adapter uses these operations on the same durable intent:
+
+- `POST /v1/execution-dispatch-intents/{intent_id}/claim`
+  - Body: `worker_id`, `lease_seconds`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/claim-submission-recovery`
+  - Body: `worker_id`, `lease_seconds`. Only valid for an ambiguous submission that has not yet persisted a runtime identity.
+- `POST /v1/execution-dispatch-intents/{intent_id}/submission-started`
+  - Body: `worker_id`, `fencing_token`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/runtime-submission`
+  - Body: `worker_id`, `fencing_token`, `runtime_name`, `runtime_execution_id`, `status`.
+
+SCC validates the current claim owner, fencing token and unexpired lease before recording a runtime identity. A stale worker cannot overwrite the current attempt. Runtime identity is persisted once.
+
+### Authority boundary
+
+SCC creates the authorization and dispatch intent and owns the decision ledger. CAYU claims the intent and creates the deterministic native task only after the fenced lifecycle succeeds. CAYU's adapter does not create, renew, revoke or approve authorizations.
+
+The legacy `POST /v1/operations/dispatch` endpoint remains a separate general-purpose SCC operation API and continues to require a trusted `AuthenticatedPrincipal` with `execution:dispatch`. It is not a substitute for the SCC-CAYU opportunity dispatch-intent protocol. No direct `/dispatch` shortcut is exposed on the intent resource.
+
+
+### Principal-authorized dispatch to CAYU
+
+- `POST /v1/execution-dispatch-intents/{intent_id}/dispatch`
+  - Requires the SCC API bearer token and a trusted `AuthenticatedPrincipal` with `execution:dispatch`.
+  - The request body is limited to `project_id`, `plan_id`, `scc_task_id`, `request_id`, `authorization_ref`, `request_digest`, `idea` and `context`.
+  - SCC checks the durable intent and authorization scope, ALLOW decision, expiry, revocation state and canonical request digest before making the CAYU call.
+  - SCC adds the path-bound `dispatch_intent_ref` and sends the request to the configured CAYU machine route using `CAYU_SCC_DISPATCH_URL` and `CAYU_SCC_DISPATCH_TOKEN`.
+  - A previously submitted intent with a persisted runtime ID returns that same identity; it does not create a replacement task.
+  - A CAYU receipt with a mismatched intent, missing task ID or non-SUBMITTED status is treated as runtime-unavailable and must be reconciled, not blindly retried under a new intent.
+
+The human/service principal authorizes the dispatch at SCC. CAYU then claims the same intent with a fencing token, creates the deterministic native task and records the returned runtime identity through the machine lifecycle endpoints above.
+
+
+### CAYU opportunity task and artifact readback transport
+
+The SCC integration branch now contains `CayuOpportunityHTTPTransport`, a read-only HTTP client for the machine routes exposed by the CAYU application:
+
+- `GET /app/internal/scc/opportunity-evaluations/{cayu_task_id}`
+  - Returns the exact CAYU task identity, task type, terminal/running status, immutable input, SCC correlation metadata, and durable task result.
+- `GET /app/internal/scc/opportunity-evaluations/{cayu_task_id}/artifacts/{artifact_id}`
+  - Returns the exact receipt-bound artifact bytes as base64 plus its metadata and SHA-256 digest.
+  - CAYU verifies the receipt's task ID, artifact ID and ArtifactStore ID before reading.
+  - The transport decodes the bytes and independently checks the content digest.
+
+Configuration for the SCC client:
+- `CAYU_SCC_READBACK_BASE_URL`: CAYU application base URL ending in `/app`.
+- `CAYU_SCC_DISPATCH_TOKEN`: same machine credential used for the authenticated dispatch route.
+- Remote deployments must use HTTPS; plain HTTP is accepted only for loopback or explicit internal-network opt-in.
+
+This transport is a readback primitive, not a completed reconciliation service. SCC must still bind the returned task and artifact to its durable authorization/intent records, verify the dossier and usage evidence, and settle the budget atomically before this route can be considered production-complete.

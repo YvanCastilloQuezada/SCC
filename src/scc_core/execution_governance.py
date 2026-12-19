@@ -30,12 +30,7 @@ def opportunity_request_digest(
     idea: str,
     context: dict[str, Any] | None = None,
 ) -> str:
-    """Canonical digest for human pre-approval, excluding its generated reference.
-
-    authorization_ref is deliberately omitted because the reference is generated
-    only after the approval record is persisted. The full operation digest still
-    binds authorization_ref when GovernedDispatchCoordinator creates the task.
-    """
+    """Canonical SHA-256 contract shared with SCC-CAYU opportunity execution."""
     values = {
         "project_id": project_id,
         "plan_id": plan_id,
@@ -832,10 +827,14 @@ class ExecutionGovernanceStore:
         return self._intent(updated)
 
     def record_runtime_submission(
-        self, intent_id: str, *, runtime_name: str,
-        runtime_execution_id: str, status: str,
+        self, intent_id: str, *, worker_id: str, fencing_token: int,
+        runtime_name: str, runtime_execution_id: str, status: str,
     ) -> DispatchIntent:
         """Persist the external identity returned by a successful runtime submit."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
         if not isinstance(runtime_name, str) or not runtime_name.strip():
             raise ValidationError("runtime_name is required")
         if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
@@ -853,14 +852,16 @@ class ExecutionGovernanceStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            now = _now()
             if row["state"] != "SUBMISSION_STARTED":
-                if (row["runtime_name"] == runtime_name and
-                    row["runtime_execution_id"] == runtime_execution_id and
-                    row["state"] == allowed[normalized]):
-                    conn.commit()
-                    return self._intent(row)
-                raise ConflictError("Runtime submission can only be recorded once")
-            now_text = _now().isoformat(timespec="microseconds")
+                raise ConflictError("Runtime submission can only be recorded from SUBMISSION_STARTED")
+            if row["claim_owner"] != worker_id.strip() or row["fencing_token"] != fencing_token:
+                raise ConflictError("Runtime submission claim is stale or owned by another worker")
+            if not row["claim_expires_at"] or _timestamp(row["claim_expires_at"]) <= now:
+                raise ConflictError("Runtime submission claim lease has expired")
+            if row["runtime_name"] is not None or row["runtime_execution_id"] is not None:
+                raise ConflictError("Runtime identity has already been recorded")
+            now_text = now.isoformat(timespec="microseconds")
             target = allowed[normalized]
             conn.execute(
                 """UPDATE dispatch_intents SET runtime_name=?,runtime_execution_id=?,
@@ -895,13 +896,20 @@ class ExecutionGovernanceStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
-            if row["state"] not in {"UNKNOWN", "RECONCILING"}:
-                raise ConflictError("Only UNKNOWN or expired RECONCILING executions can be claimed")
+            if row["state"] not in {"SUBMITTED", "UNKNOWN", "RECONCILING"}:
+                raise ConflictError(
+                    "Only SUBMITTED, UNKNOWN or expired RECONCILING executions can be claimed"
+                )
             if not row["runtime_name"] or not row["runtime_execution_id"]:
                 raise ConflictError("External runtime identity is required for reconciliation")
-            if (row["state"] == "RECONCILING" and row["claim_expires_at"]
-                    and _timestamp(row["claim_expires_at"]) > now):
-                raise ConflictError("Reconciliation is already claimed")
+            if (
+                row["state"] in {"SUBMITTED", "RECONCILING"}
+                and row["claim_expires_at"]
+                and _timestamp(row["claim_expires_at"]) > now
+            ):
+                raise ConflictError(
+                    "Submission or reconciliation lease is still active"
+                )
             token = row["fencing_token"] + 1
             lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
             now_text = now.isoformat(timespec="microseconds")
