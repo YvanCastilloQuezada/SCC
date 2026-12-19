@@ -145,3 +145,39 @@ This is a first internal service boundary, not a public internet deployment. The
 ## WSGI integration
 
 The app factory is `scc_core.api.create_app(service, bearer_token)`. A deployment entrypoint/server supervisor is not included yet. Do not run the module directly; compose it into the SCC service process once deployment configuration and identity policy are implemented.
+
+
+## SCC-CAYU machine authorization and dispatch-intent API
+
+All endpoints below require the SCC service bearer token configured on the SCC API. They are machine-to-machine control-plane endpoints; they do not accept an actor ID from a request body as authenticated identity.
+
+### Read-only verification
+
+- `GET /v1/execution-authorizations/{authorization_id}`
+  - Returns the minimal verification projection: authorization ID, project, plan, task, decision, policy version, limits, request digest, decision/expiry timestamps and revocation timestamp.
+  - Does not expose the principal ID or free-text revocation reason.
+- `GET /v1/execution-dispatch-intents/{intent_id}`
+  - Returns the durable intent identity, authorization reference, project/plan/task scope, idempotency key, request digest, state, fencing token, attempt number and runtime identity.
+
+CAYU uses these endpoints to verify the exact task before model execution. Missing, expired, revoked, mismatched or unavailable authorization state must fail closed.
+
+### Fenced dispatch lifecycle
+
+CAYU's adapter uses these operations on the same durable intent:
+
+- `POST /v1/execution-dispatch-intents/{intent_id}/claim`
+  - Body: `worker_id`, `lease_seconds`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/claim-submission-recovery`
+  - Body: `worker_id`, `lease_seconds`. Only valid for an ambiguous submission that has not yet persisted a runtime identity.
+- `POST /v1/execution-dispatch-intents/{intent_id}/submission-started`
+  - Body: `worker_id`, `fencing_token`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/runtime-submission`
+  - Body: `worker_id`, `fencing_token`, `runtime_name`, `runtime_execution_id`, `status`.
+
+SCC validates the current claim owner, fencing token and unexpired lease before recording a runtime identity. A stale worker cannot overwrite the current attempt. Runtime identity is persisted once.
+
+### Authority boundary
+
+SCC creates the authorization and dispatch intent and owns the decision ledger. CAYU claims the intent and creates the deterministic native task only after the fenced lifecycle succeeds. CAYU's adapter does not create, renew, revoke or approve authorizations.
+
+The legacy `POST /v1/operations/dispatch` endpoint remains a separate general-purpose SCC operation API and continues to require a trusted `AuthenticatedPrincipal` with `execution:dispatch`. It is not a substitute for the SCC-CAYU opportunity dispatch-intent protocol. No direct `/dispatch` shortcut is exposed on the intent resource.
