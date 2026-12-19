@@ -1026,7 +1026,6 @@ class ExecutionGovernanceStore:
             rows = conn.execute(
                 """SELECT d.intent_id
                    FROM dispatch_intents AS d
-                   LEFT JOIN budget_reservations AS b ON b.intent_id=d.intent_id
                    WHERE d.runtime_name='cayu'
                      AND d.runtime_execution_id IS NOT NULL
                      AND d.state IN ('SUBMITTED','UNKNOWN','RECONCILING')
