@@ -194,3 +194,22 @@ The legacy `POST /v1/operations/dispatch` endpoint remains a separate general-pu
   - A CAYU receipt with a mismatched intent, missing task ID or non-SUBMITTED status is treated as runtime-unavailable and must be reconciled, not blindly retried under a new intent.
 
 The human/service principal authorizes the dispatch at SCC. CAYU then claims the same intent with a fencing token, creates the deterministic native task and records the returned runtime identity through the machine lifecycle endpoints above.
+
+
+### CAYU opportunity task and artifact readback transport
+
+The SCC integration branch now contains `CayuOpportunityHTTPTransport`, a read-only HTTP client for the machine routes exposed by the CAYU application:
+
+- `GET /app/internal/scc/opportunity-evaluations/{cayu_task_id}`
+  - Returns the exact CAYU task identity, task type, terminal/running status, immutable input, SCC correlation metadata, and durable task result.
+- `GET /app/internal/scc/opportunity-evaluations/{cayu_task_id}/artifacts/{artifact_id}`
+  - Returns the exact receipt-bound artifact bytes as base64 plus its metadata and SHA-256 digest.
+  - CAYU verifies the receipt's task ID, artifact ID and ArtifactStore ID before reading.
+  - The transport decodes the bytes and independently checks the content digest.
+
+Configuration for the SCC client:
+- `CAYU_SCC_READBACK_BASE_URL`: CAYU application base URL ending in `/app`.
+- `CAYU_SCC_DISPATCH_TOKEN`: same machine credential used for the authenticated dispatch route.
+- Remote deployments must use HTTPS; plain HTTP is accepted only for loopback or explicit internal-network opt-in.
+
+This transport is a readback primitive, not a completed reconciliation service. SCC must still bind the returned task and artifact to its durable authorization/intent records, verify the dossier and usage evidence, and settle the budget atomically before this route can be considered production-complete.
