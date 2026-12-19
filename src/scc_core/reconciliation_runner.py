@@ -51,7 +51,7 @@ class SCCOpportunityReconciliationRunner:
         self.logger = logger or _LOG
 
     def run_once(self) -> ReconciliationBatch:
-        candidates = self.governance.list_recovery_candidate_ids(limit=self.batch_size)
+        candidates = self.governance.list_reconciliation_candidate_ids(limit=self.batch_size)
         attempted = reconciled = deferred = skipped = failed = 0
         for intent_id in candidates:
             try:
