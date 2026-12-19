@@ -5,6 +5,7 @@ not call Cayu or start workers. All mutations are transactional in SQLite.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -17,6 +18,39 @@ from uuid import uuid4
 from .errors import AuthorizationError, ConflictError, NotFoundError, ValidationError
 from .store import SQLiteStore
 from .models import new_id, utc_now
+
+
+def opportunity_request_digest(
+    *,
+    project_id: str,
+    plan_id: str,
+    scc_task_id: str,
+    request_id: str,
+    idea: str,
+    context: dict[str, Any] | None = None,
+) -> str:
+    """Canonical SHA-256 contract shared with SCC-CAYU opportunity execution."""
+    values = {
+        "project_id": project_id,
+        "plan_id": plan_id,
+        "scc_task_id": scc_task_id,
+        "request_id": request_id,
+        "idea": idea,
+        "context": {} if context is None else context,
+    }
+    for key in ("project_id", "plan_id", "scc_task_id", "request_id", "idea"):
+        if not isinstance(values[key], str) or not values[key].strip():
+            raise ValidationError(f"{key} must be a non-empty string")
+    if not isinstance(values["context"], dict):
+        raise ValidationError("context must be an object")
+    try:
+        encoded = json.dumps(
+            values, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Opportunity request context must be canonical JSON") from exc
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _now() -> datetime:
