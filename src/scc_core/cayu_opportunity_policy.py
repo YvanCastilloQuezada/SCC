@@ -56,6 +56,9 @@ def build_execution_authorization_verifier(
                 authorization.expires_at.replace("Z", "+00:00")
             )
             limits = authorization.limits
+            allowed_actions = (
+                limits.get("allowed_actions") if isinstance(limits, dict) else None
+            )
             return (
                 authorization.authorization_id == authorization_ref
                 and authorization.project_id == project_id
@@ -68,7 +71,9 @@ def build_execution_authorization_verifier(
                 and expires_at > datetime.now(timezone.utc)
                 and authorization.request_digest == request_digest
                 and isinstance(limits, dict)
-                and "opportunity.evaluate" in limits.get("allowed_actions", [])
+                and isinstance(allowed_actions, list)
+                and all(isinstance(item, str) for item in allowed_actions)
+                and "opportunity.evaluate" in allowed_actions
                 and type(limits.get("max_tokens")) is int
                 and limits["max_tokens"] >= required_max_tokens
             )
