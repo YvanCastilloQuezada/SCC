@@ -8,7 +8,7 @@ on:
 
 jobs:
   authority-gate:
-    name: authority-gate + verifier (42 tests)
+    name: authority, native CAYU IPC, dual-GPU policy and evidence
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,7 +19,7 @@ jobs:
       - run: uv venv .venv --python 3.14
       - run: uv pip install --python .venv/bin/python pytest
       - run: uv pip install --python .venv/bin/python -e .
-      - name: Run authority gate + verifier tests
+      - name: Run authority and native CAYU integration tests
         env:
           CAYU_DB_PATH: ${{ github.workspace }}/.ci/cayu.sqlite3
         run: |
