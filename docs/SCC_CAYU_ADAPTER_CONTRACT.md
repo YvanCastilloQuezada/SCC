@@ -54,16 +54,20 @@ reconciliación no debe liquidar la reserva.
 
 `OpportunityEvaluationPolicy` solo permite `opportunity.evaluate`, valida
 la forma del payload y reserva un límite total explícito de tokens. Requiere
-un callback `authorization_ref_verifier` conectado a la fuente de aprobación
-autoritativa de SCC. Sin ese callback, ante una respuesta falsa o ante un
-error del verificador, la decisión es DENY. No sustituirlo por un callback que
-siempre devuelva verdadero.
+un callback `authorization_ref_verifier` conectado a
+`ExecutionGovernanceStore` mediante
+`build_execution_authorization_verifier`. El registro de preaprobación se
+vincula a proyecto, plan publicado, tarea, principal, digest canónico de la
+solicitud, acción permitida, vencimiento y techo de tokens. Sin coincidencia,
+ante revocación o error de lectura, la decisión es DENY. No sustituirlo por
+un callback permisivo.
 
 `build_native_cayu_scc_integration` conserva
 `execution_enabled=False` y `DenyByDefaultExecutionPolicy` como valores
-predeterminados. El despliegue 0.28.0 todavía requiere cualificación E2E en el
-host, incluido el flujo de autorización, presupuesto, GPU, recuperación y
-decisión humana. El PR del cliente SCC sigue sin fusionarse.
+predeterminados. El despliegue 0.28.0 dispone de un ejemplo explícito de ejecución dual-GPU
+en `examples/run_dual_gpu_opportunity.py`. El host todavía debe cualificar
+inferencia real, consumo medido, concurrencia, recuperación y aislamiento de
+servicio. El PR del cliente SCC sigue sin fusionarse.
 
 ---
 
