@@ -896,8 +896,10 @@ class ExecutionGovernanceStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
-            if row["state"] not in {"UNKNOWN", "RECONCILING"}:
-                raise ConflictError("Only UNKNOWN or expired RECONCILING executions can be claimed")
+            if row["state"] not in {"SUBMITTED", "UNKNOWN", "RECONCILING"}:
+                raise ConflictError(
+                    "Only SUBMITTED, UNKNOWN or expired RECONCILING executions can be claimed"
+                )
             if not row["runtime_name"] or not row["runtime_execution_id"]:
                 raise ConflictError("External runtime identity is required for reconciliation")
             if (row["state"] == "RECONCILING" and row["claim_expires_at"]
