@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -141,7 +140,7 @@ def main() -> int:
     ).strip()
     if confirmation != "AUTORIZO":
         print("No se creó autorización y no se envió ninguna tarea a CAYU.")
-        return 2
+        return 0
 
     approval = governance.authorize(
         project_id=project.project_id,
@@ -285,4 +284,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
