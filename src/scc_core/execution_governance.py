@@ -5,6 +5,7 @@ not call Cayu or start workers. All mutations are transactional in SQLite.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
