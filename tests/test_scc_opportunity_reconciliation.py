@@ -28,8 +28,9 @@ def _fixture():
     auth = SimpleNamespace(
         authorization_id="auth-1",
         decision="ALLOW",
-        revoked_at=None,
-        expires_at="2099-01-01T00:00:00+00:00",
+        expires_at="2026-12-19T12:30:00+00:00",
+        revoked_at="2026-12-19T12:20:00+00:00",
+        revoked_at="2026-12-19T12:20:00+00:00",
         policy_version="opc-v1",
         limits={"max_tokens": 1000},
     )
@@ -44,7 +45,7 @@ def _fixture():
         runtime_execution_id="cayu-task-1",
         state="RECONCILING",
         fencing_token=7,
-        updated_at="2026-12-19T12:00:00+00:00",
+        updated_at="2026-12-19T12:25:00+00:00",
     )
     task_input = {
         "project_id": "project-1",
@@ -253,6 +254,11 @@ def test_reconciliation_settles_only_after_verified_evidence():
         def claim_reconciliation(self, _intent_id, *, worker_id, lease_seconds):
             return intent
 
+        def get_runtime_submission_recorded_at(self, _intent_id, *, runtime_name, runtime_execution_id):
+            assert runtime_name == "cayu"
+            assert runtime_execution_id == "cayu-task-1"
+            return "2026-12-19T12:00:00+00:00"
+
         def get_authorization(self, _authorization_id):
             return auth
 
@@ -298,6 +304,11 @@ def test_reconciliation_does_not_settle_when_artifact_is_tampered():
 
         def claim_reconciliation(self, _intent_id, *, worker_id, lease_seconds):
             return intent
+
+        def get_runtime_submission_recorded_at(self, _intent_id, *, runtime_name, runtime_execution_id):
+            assert runtime_name == "cayu"
+            assert runtime_execution_id == "cayu-task-1"
+            return "2026-12-19T12:00:00+00:00"
 
         def get_authorization(self, _authorization_id):
             return auth
