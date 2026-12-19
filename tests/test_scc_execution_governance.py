@@ -8,7 +8,10 @@ from pathlib import Path
 
 from scc_core.errors import AuthorizationError, ConflictError, ValidationError
 from scc_core.budget_ledger import BudgetLedger
-from scc_core.execution_governance import ExecutionGovernanceStore
+from scc_core.execution_governance import (
+    ExecutionGovernanceStore,
+    opportunity_request_digest,
+)
 from scc_core.planning import PlannedTask
 from scc_core.project_director import ProjectDirectorStore
 from scc_core.store import SQLiteStore
@@ -47,6 +50,31 @@ class ExecutionGovernanceTests(unittest.TestCase):
             expires_at=expiry,
             request_digest=request_digest,
         )
+
+    def test_opportunity_request_digest_is_canonical_and_content_sensitive(self):
+        first = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate service",
+            context={"sector": "software", "region": "Peru"},
+        )
+        reordered = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate service",
+            context={"region": "Peru", "sector": "software"},
+        )
+        changed = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate a different service",
+            context={"region": "Peru", "sector": "software"},
+        )
+        self.assertEqual(first, reordered)
+        self.assertNotEqual(first, changed)
+        self.assertEqual(len(first), 64)
+        with self.assertRaises(ValidationError):
+            opportunity_request_digest(
+                project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+                request_id="request-1", idea="Evaluate service", context=["not", "object"],
+            )
 
     def test_recovery_candidate_query_is_bounded_and_includes_uncertain_states(self):
         BudgetLedger(self.database)

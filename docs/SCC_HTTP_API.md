@@ -19,9 +19,37 @@ All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
 | GET | `/v1/tasks?project_id=&status=&limit=&offset=` | Query tasks |
 | GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
 | POST | `/v1/operations/dispatch` | Request authorized dispatch |
+| GET | `/v1/execution-authorizations/{authorization_id}` | Read the canonical SCC execution authorization record for an internal trusted service |
+| GET | `/v1/execution-dispatch-intents/{intent_id}` | Read the minimal dispatch-intent status for an internal trusted service |
 
 | GET | `/v1/projects/{project_id}/contradictions?status=&limit=&offset=` | Paginated contradiction review cases for one project; optional status: PENDING_REVIEW or REVIEWED |
 | GET | `/v1/projects/{project_id}/contradictions/{case_id}/dossier` | Read-only contradiction provenance dossier, strictly scoped to the supplied project and case |
+
+
+## Execution authorization lookup
+
+The read-only route
+`GET /v1/execution-authorizations/{authorization_id}` returns the canonical
+`ExecutionAuthorization` record from SCC's `ExecutionGovernanceStore`. It is
+protected by the same SCC service bearer token as the other internal routes.
+CAYU may use this route through its SCC authorization adapter to verify the
+record's project, plan, task, decision, request digest, expiry and revocation
+state before execution. The route does not create, renew, or revoke permissions.
+A missing authorization returns `404 Not Found`; callers must fail closed on
+any non-success response or inability to reach SCC. This shared bearer-token
+boundary is intended for trusted internal service traffic only and must not be
+exposed directly to untrusted clients.
+
+
+## Dispatch intent status lookup
+
+The read-only route
+`GET /v1/execution-dispatch-intents/{intent_id}` returns the bounded status
+projection of an existing SCC dispatch intent. CAYU uses it to ensure a task
+was actually submitted through SCC's dispatch lifecycle and that the recorded
+runtime identity matches the CAYU task being claimed. A task with no matching
+intent, an intent not in `SUBMITTED`, or a mismatched runtime identity must not
+start model inference. The route is protected by the SCC service bearer token.
 
 ## Project contradiction listing route
 
@@ -145,3 +173,71 @@ This is a first internal service boundary, not a public internet deployment. The
 ## WSGI integration
 
 The app factory is `scc_core.api.create_app(service, bearer_token)`. A deployment entrypoint/server supervisor is not included yet. Do not run the module directly; compose it into the SCC service process once deployment configuration and identity policy are implemented.
+
+
+## Fenced dispatch submission lifecycle
+
+The internal service API exposes the following bearer-authenticated transitions
+for an existing dispatch intent:
+
+- `POST /v1/execution-dispatch-intents/{intent_id}/claim` with
+  `worker_id` and `lease_seconds`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/submission-started` with
+  `worker_id` and `fencing_token`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/runtime-submission` with
+  `worker_id`, `fencing_token`, `runtime_name`,
+  `runtime_execution_id`, and normalized `status`. SCC verifies that
+  the same live claim owner and fencing token that entered
+  `SUBMISSION_STARTED` records the runtime identity; stale workers are rejected.
+- `POST /v1/execution-dispatch-intents/{intent_id}/claim-submission-recovery`
+  with `worker_id` and `lease_seconds`, only for an ambiguous prior submission
+  whose exact runtime identity has not yet been recorded.
+
+The caller must persist the returned fencing token and use it for the
+submission-started transition. Once the intent reaches `SUBMISSION_STARTED`,
+the caller must never create a different runtime identity. Recovery must retry
+the same deterministic CAYU task ID and verify any existing CAYU task's type and
+input before recording it. An intent with a recorded runtime identity must be
+reconciled, not resubmitted.
+
+
+## Opportunity request digest contract
+
+For `scc.opportunity.evaluate`, the authorization and dispatch intent
+`request_digest` is SHA-256 over UTF-8 JSON containing exactly these fields:
+`project_id`, `plan_id`, `scc_task_id`, `request_id`, `idea`, and
+`context`. A missing context is normalized to an empty object. JSON is
+serialized with UTF-8, Unicode preserved, keys sorted, compact separators
+(`,` and `:`), and non-finite numbers rejected. Transport fields such as
+`authorization_ref`, `dispatch_intent_ref`, `request_digest`, and the CAYU
+runtime task ID are excluded. CAYU recomputes this digest before contacting SCC;
+any content change blocks execution.
+
+
+## SCC-to-CAYU opportunity dispatch
+
+A trusted SCC service may submit an authorized opportunity through
+`POST /v1/execution-dispatch-intents/{intent_id}/dispatch`. The request body
+contains exactly `project_id`, `plan_id`, `scc_task_id`, `request_id`,
+`authorization_ref`, `request_digest`, `idea`, and `context`. SCC supplies
+the path's intent ID as `dispatch_intent_ref` to CAYU.
+
+The endpoint forwards to the configured CAYU machine route. CAYU claims the
+intent with a fencing token, marks submission started, reserves the deterministic
+runtime task ID in SCC as `SUBMITTED`, and only then creates the native CAYU
+task. This ordering ensures a worker cannot see the task before SCC records the
+matching runtime identity. If task creation fails after identity reservation,
+the same deterministic task ID and immutable input are used for recovery.
+
+Required SCC service environment:
+
+- `CAYU_SCC_DISPATCH_URL`: complete CAYU route URL ending in
+  `/app/internal/scc/opportunity-evaluations`.
+- `CAYU_SCC_DISPATCH_TOKEN`: shared machine-to-machine bearer secret.
+- `CAYU_SCC_DISPATCH_TIMEOUT_SECONDS`: optional positive timeout (default 10).
+- `CAYU_SCC_DISPATCH_ALLOW_HTTP_INTERNAL=true`: explicit opt-in for non-loopback
+  internal HTTP; HTTPS is preferred.
+
+The CAYU process additionally requires `CAYU_SCC_DISPATCH_TOKEN` and the
+existing `SCC_API_BASE_URL`, `SCC_API_BEARER_TOKEN`,
+`SCC_API_TIMEOUT_SECONDS`, and `SCC_API_ALLOW_INTERNAL_HTTP` settings.
