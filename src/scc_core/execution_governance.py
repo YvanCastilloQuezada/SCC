@@ -665,11 +665,12 @@ class ExecutionGovernanceStore:
     def claim_submission_recovery(
         self, intent_id: str, *, worker_id: str, lease_seconds: int = 60,
     ) -> DispatchIntent:
-        """Claim an ambiguous submission for an exact operation-idempotent retry.
+        """Claim an ambiguous pre-identity submission for deterministic task recovery.
 
-        This path is only valid before a Cayu task identity has been persisted.
-        Cayu's durable operation receipt makes repeating the same operation_id
-        and byte-equivalent request safe; it is not a general task retry.
+        This path is only valid before a CAYU task identity has been persisted.
+        The SCC-CAYU bridge reserves the deterministic CAYU task ID in SCC
+        before creating the native task, then recovers by looking up or creating
+        that exact ID with byte-equivalent input. It is not a general task retry.
         """
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ValidationError("worker_id is required")
