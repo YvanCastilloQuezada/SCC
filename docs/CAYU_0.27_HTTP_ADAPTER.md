@@ -1,3 +1,5 @@
+> **LEGACY:** Este documento describe el binding HTTP de CAYU 0.27.0. No usar para CAYU 0.28.0. La integración vigente usa Unix IPC desde `src/scc_core/cayu_ipc.py`; consultar [SCC-CAYU 0.28.0 runbook](SCC_CAYU_INTEGRATION_RUNBOOK.md).
+
 # Cayu 0.27.0 — SCC HTTP Adapter Binding
 
 **Upstream revision:** `cayu-dev/cayu@5f3fc996a87376cbdae3e32df09d515582d8a3ea`  
