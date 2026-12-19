@@ -40,6 +40,7 @@ La primera base ejecutable vive en `src/scc_core`:
 - [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): referencia histórica; no usar para la integración 0.28.0.
 - [Contrato SCC-CAYU](docs/SCC_CAYU_ADAPTER_CONTRACT.md): autoridad, IPC nativo, artefactos y verificación.
 - [Runbook SCC-CAYU 0.28.0](docs/SCC_CAYU_INTEGRATION_RUNBOOK.md): despliegue y cualificación E2E.
+- [Ejemplo dual-GPU de cinco agentes](examples/run_dual_gpu_opportunity.py): demo gobernada con aprobación humana explícita, inferencia en RTX 3060 y RTX A400, verificación de artefactos y conciliación de tokens.
 - [API HTTP SCC](docs/SCC_HTTP_API.md): rutas, identidad de servicio y límites de seguridad.
 - `DenyByDefaultAuthorizer`: impide dispatch hasta conectar gobernanza real.
 
@@ -80,6 +81,8 @@ dispatch gobernado SCC -> Unix IPC -> tarea CAYU -> worker -> ArtifactStore
 -> inspect_task/read_artifact -> verificación independiente SCC
 -> conciliación de tokens -> decisión humana pendiente.
 
-La ruta nueva permanece **sin cualificación E2E** hasta conectar el verificador
-de autorizaciones con la fuente real de aprobaciones y ejecutar pruebas reales
-con los modelos locales.
+La ruta nueva dispone de verificación de autorización conectada al
+`ExecutionGovernanceStore`, preflight de ambos endpoints GPU y un ejemplo
+reproducible de cinco agentes. Sigue **pendiente de cualificación E2E local**:
+el CI no puede probar las GPU del host, la inferencia real, el uso medido ni la
+recuperación del worker bajo carga.
