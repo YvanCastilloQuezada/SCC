@@ -177,6 +177,8 @@ def main() -> int:
         store,
         socket_path=socket_path,
         governance=governance,
+        budget=budget,
+        director=director,
         policy=policy,
         execution_enabled=True,
         timeout_seconds=30.0,
