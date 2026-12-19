@@ -1,0 +1,345 @@
+"""SCC-owned reconciliation of CAYU opportunity tasks and published evidence."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any, Mapping
+
+from .errors import AuthorizationError, ConflictError, ValidationError
+from .execution_governance import DispatchIntent, ExecutionAuthorization, ExecutionGovernanceStore
+from .budget_ledger import BudgetLedger
+from .reconciliation import ReconciliationResult, VerifiedExecutionEvidence
+
+
+_TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
+_PHASES = {
+    "1_independent_assessments": "COMPLETED",
+    "2_adversarial_review": "COMPLETED",
+    "3_integrator_synthesis": "COMPLETED",
+    "4_contract_verification": "VERIFIED",
+    "5_scc_governance_handoff": "PENDING_SCC_DECISION",
+}
+_ROLES = {"strategic", "technical", "financial", "red_team", "integrator"}
+_USAGE_FIELDS = (
+    "input_tokens", "output_tokens", "reasoning_tokens",
+    "cached_input_tokens", "total_tokens", "model_calls",
+    "unmeasured_model_calls",
+)
+
+
+def _canonical_bytes(value: Any) -> bytes:
+    try:
+        return json.dumps(
+            value, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        raise ValidationError("Evidence contains non-canonical JSON data") from None
+
+
+def _sha256(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _required_text(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"Evidence field {field} is missing")
+    return value
+
+
+def _verify_usage(usage: Any) -> int:
+    if not isinstance(usage, dict):
+        raise ValidationError("CAYU model usage evidence is missing")
+    if usage.get("contract") != "cayu.model-usage.v1" or usage.get("measurement_status") != "MEASURED":
+        raise ValidationError("CAYU model usage is not fully measured")
+    steps = usage.get("steps")
+    if not isinstance(steps, dict) or set(steps) != _ROLES:
+        raise ValidationError("CAYU usage must cover exactly five model sessions")
+    totals = {field: 0 for field in _USAGE_FIELDS}
+    for role, row in steps.items():
+        if not isinstance(row, dict) or row.get("usage_available") is not True:
+            raise ValidationError(f"CAYU usage is unavailable for {role}")
+        for field in _USAGE_FIELDS:
+            value = row.get(field)
+            if type(value) is not int or value < 0:
+                raise ValidationError(f"CAYU usage counter {role}.{field} is invalid")
+            totals[field] += value
+        if row["model_calls"] < 1 or row["unmeasured_model_calls"] != 0:
+            raise ValidationError(f"CAYU usage for {role} contains unmeasured model calls")
+        if row["total_tokens"] != row["input_tokens"] + row["output_tokens"]:
+            raise ValidationError(f"CAYU usage total does not reconcile for {role}")
+    for field, expected in totals.items():
+        if type(usage.get(field)) is not int or usage[field] != expected:
+            raise ValidationError(f"CAYU aggregate usage does not reconcile: {field}")
+    if usage["total_tokens"] != usage["input_tokens"] + usage["output_tokens"]:
+        raise ValidationError("CAYU aggregate total_tokens does not reconcile")
+    return usage["total_tokens"]
+
+
+def verify_cayu_opportunity_evidence(
+    raw: dict[str, Any],
+    *,
+    authorization: ExecutionAuthorization,
+    intent: DispatchIntent,
+    artifact_reader,
+) -> VerifiedExecutionEvidence:
+    """Verify the exact task, receipt, five-phase dossier, artifact bytes and usage."""
+    if not isinstance(raw, dict):
+        raise ValidationError("CAYU task inspection must be an object")
+    runtime_id = _required_text(intent.runtime_execution_id, "runtime_execution_id")
+    if intent.runtime_name != "cayu" or raw.get("id") != runtime_id:
+        raise ConflictError("CAYU task identity does not match SCC dispatch intent")
+    if raw.get("task_type") != "scc.opportunity.evaluate" or raw.get("status") != "completed":
+        raise ValidationError("CAYU opportunity task is not successfully completed")
+
+    task_input = raw.get("input")
+    task_metadata = raw.get("metadata")
+    result = raw.get("result")
+    if not isinstance(task_input, dict) or not isinstance(task_metadata, dict) or not isinstance(result, dict):
+        raise ValidationError("CAYU task input, metadata or result is missing")
+
+    expected = {
+        "project_id": intent.project_id,
+        "plan_id": intent.plan_id,
+        "scc_task_id": intent.task_id,
+        "request_digest": intent.request_digest,
+        "authorization_ref": authorization.authorization_id,
+        "dispatch_intent_ref": intent.intent_id,
+    }
+    for field, value in expected.items():
+        if task_input.get(field) != value:
+            raise ConflictError(f"CAYU task input does not match SCC intent: {field}")
+    if (
+        task_metadata.get("scc_dispatch_intent_id") != intent.intent_id
+        or task_metadata.get("scc_authorization_id") != authorization.authorization_id
+        or task_metadata.get("scc_request_digest") != intent.request_digest
+    ):
+        raise ConflictError("CAYU task metadata does not match SCC intent")
+
+    result_expected = {
+        "status": "READY_FOR_SCC_REVIEW",
+        "authorization_id": authorization.authorization_id,
+        "dispatch_intent_id": intent.intent_id,
+        "runtime_execution_id": runtime_id,
+        "project_id": intent.project_id,
+        "plan_id": intent.plan_id,
+        "scc_task_id": intent.task_id,
+        "request_digest": intent.request_digest,
+        "policy_version": authorization.policy_version,
+        "task_id": runtime_id,
+        "human_decision_required": True,
+    }
+    for field, value in result_expected.items():
+        if result.get(field) != value:
+            raise ConflictError(f"CAYU task result does not match SCC authority: {field}")
+
+    receipt = result.get("receipt")
+    if not isinstance(receipt, dict):
+        raise ValidationError("CAYU task result omitted its publication receipt")
+    receipt_expected = {
+        "receipt_contract": "scc.opportunity.dossier.receipt.v1",
+        "project_id": intent.project_id,
+        "plan_id": intent.plan_id,
+        "scc_task_id": intent.task_id,
+        "request_id": task_input.get("request_id"),
+        "authorization_ref": authorization.authorization_id,
+        "task_id": runtime_id,
+        "artifact_id": result.get("artifact_id"),
+        "artifact_store_id": result.get("artifact_store_id"),
+        "dossier_digest_sha256": result.get("dossier_digest"),
+        "readback_verified": True,
+        "verification_status": "VERIFIED",
+        "delivery_status": "PUBLISHED",
+        "human_decision_required": True,
+        "funding_authorized": False,
+        "external_side_effects_allowed": False,
+    }
+    for field, value in receipt_expected.items():
+        if receipt.get(field) != value:
+            raise ConflictError(f"CAYU publication receipt does not match SCC authority: {field}")
+
+    actual_tokens = _verify_usage(result.get("usage"))
+    usage_digest_hex = _sha256(_canonical_bytes(result["usage"]))
+
+    artifact_id = _required_text(receipt.get("artifact_id"), "artifact_id")
+    artifact = artifact_reader(runtime_id, artifact_id)
+    if not isinstance(artifact, dict):
+        raise ValidationError("CAYU artifact readback must be an object")
+    content = artifact.get("content_bytes")
+    if type(content) is not bytes:
+        raise ValidationError("CAYU artifact readback omitted exact bytes")
+    content_digest = _sha256(content)
+    for field, value in {
+        "runtime_execution_id": runtime_id,
+        "artifact_id": artifact_id,
+        "artifact_store_id": receipt["artifact_store_id"],
+        "filename": "opportunity-dossier.json",
+        "content_type": "application/json",
+        "size_bytes": len(content),
+        "content_digest_sha256": content_digest,
+        "dossier_digest_sha256": receipt["dossier_digest_sha256"],
+        "receipt": receipt,
+    }.items():
+        if artifact.get(field) != value:
+            raise ConflictError(f"CAYU artifact metadata mismatch: {field}")
+
+    try:
+        dossier = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValidationError("CAYU dossier artifact is not valid UTF-8 JSON") from None
+    if not isinstance(dossier, dict):
+        raise ValidationError("CAYU dossier artifact must be a JSON object")
+    dossier_body = dict(dossier)
+    dossier_digest = dossier_body.pop("digest_sha256", None)
+    if not isinstance(dossier_digest, str) or dossier_digest != _sha256(_canonical_bytes(dossier_body)):
+        raise ValidationError("CAYU dossier digest verification failed")
+    dossier_expected = {
+        "contract": "scc.opportunity.evaluation.v1",
+        "project_id": intent.project_id,
+        "plan_id": intent.plan_id,
+        "scc_task_id": intent.task_id,
+        "request_id": task_input.get("request_id"),
+        "authorization_ref": authorization.authorization_id,
+        "idea": task_input.get("idea"),
+        "verification_status": "VERIFIED",
+        "human_decision_required": True,
+        "phase_status": _PHASES,
+    }
+    for field, value in dossier_expected.items():
+        if dossier.get(field) != value:
+            raise ConflictError(f"CAYU dossier identity or phase mismatch: {field}")
+    if dossier_digest != receipt["dossier_digest_sha256"]:
+        raise ConflictError("CAYU dossier digest does not match its publication receipt")
+    if not isinstance(dossier.get("opinions"), dict) or set(dossier["opinions"]) != {
+        "strategic", "technical", "financial"
+    }:
+        raise ValidationError("CAYU dossier does not contain the three independent opinions")
+    if not isinstance(dossier.get("red_team"), dict) or not isinstance(dossier.get("integrator"), dict):
+        raise ValidationError("CAYU dossier is missing Red Team or integrator evidence")
+    if dossier["integrator"].get("recommendation") not in {"GO", "NO_GO", "PIVOT"}:
+        raise ValidationError("CAYU dossier recommendation is invalid")
+
+    evidence_payload = {
+        "contract": "scc.cayu.opportunity.evidence.v1",
+        "authorization_id": authorization.authorization_id,
+        "intent_id": intent.intent_id,
+        "project_id": intent.project_id,
+        "plan_id": intent.plan_id,
+        "scc_task_id": intent.task_id,
+        "runtime_execution_id": runtime_id,
+        "request_digest": intent.request_digest,
+        "artifact_id": artifact_id,
+        "content_digest_sha256": content_digest,
+        "dossier_digest_sha256": dossier_digest,
+        "usage_digest_sha256": usage_digest_hex,
+    }
+    return VerifiedExecutionEvidence(
+        actual_tokens=actual_tokens,
+        actual_cost_microunits=None,
+        usage_digest="sha256:" + usage_digest_hex,
+        evidence_digest="sha256:" + _sha256(_canonical_bytes(evidence_payload)),
+    )
+
+
+class SCCOpportunityReconciliationAdapter:
+    """Reconcile one CAYU opportunity against SCC authority and budget ledgers."""
+
+    _STATUS = {
+        "completed": "SUCCEEDED",
+        "failed": "FAILED",
+        "cancelled": "CANCELLED",
+    }
+
+    def __init__(
+        self,
+        *,
+        runtime,
+        governance: ExecutionGovernanceStore,
+        budget: BudgetLedger,
+        worker_id: str,
+        lease_seconds: int = 60,
+    ) -> None:
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("reconciliation worker_id is required")
+        if not 1 <= lease_seconds <= 3600:
+            raise ValidationError("reconciliation lease_seconds must be between 1 and 3600")
+        self.runtime = runtime
+        self.governance = governance
+        self.budget = budget
+        self.worker_id = worker_id
+        self.lease_seconds = lease_seconds
+
+    def reconcile(self, intent_id: str) -> ReconciliationResult:
+        before = self.governance.get_intent(intent_id)
+        if before.runtime_name != "cayu" or not before.runtime_execution_id:
+            raise ConflictError("SCC intent has no persisted CAYU runtime identity")
+        claim = self.governance.claim_reconciliation(
+            intent_id, worker_id=self.worker_id, lease_seconds=self.lease_seconds
+        )
+        runtime_id = claim.runtime_execution_id
+        raw = self.runtime.inspect_task(runtime_id)
+        if not isinstance(raw, dict) or raw.get("id") != runtime_id:
+            raise ConflictError("CAYU inspection identity does not match SCC intent")
+        observed = self._STATUS.get(raw.get("status"))
+        if observed not in _TERMINAL:
+            return ReconciliationResult(
+                "DEFERRED", intent_id, "cayu", runtime_id,
+                observed or "UNKNOWN",
+            )
+
+        # The reservation becomes UNKNOWN only after CAYU reports a terminal
+        # execution. It remains held until all task, dossier, artifact and usage
+        # evidence has been independently verified.
+        self.budget.mark_unknown(
+            intent_id, reason="CAYU terminal execution awaits SCC evidence verification"
+        )
+        authorization = self.governance.get_authorization(claim.authorization_id)
+        if (
+            authorization.decision != "ALLOW"
+            or authorization.revoked_at is not None
+        ):
+            raise AuthorizationError("Execution authorization is not active at reconciliation")
+        try:
+            expiry = datetime.fromisoformat(
+                authorization.expires_at.replace("Z", "+00:00")
+            )
+        except (AttributeError, TypeError, ValueError):
+            raise AuthorizationError("Execution authorization expiry is invalid") from None
+        if expiry.tzinfo is None or expiry.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+            raise AuthorizationError("Execution authorization expired before reconciliation")
+
+        if observed != "SUCCEEDED":
+            raise ValidationError(
+                "CAYU execution is terminal but lacks a verified success dossier; "
+                "budget remains UNKNOWN for governed exception handling"
+            )
+
+        verified = verify_cayu_opportunity_evidence(
+            raw,
+            authorization=authorization,
+            intent=claim,
+            artifact_reader=self.runtime.read_artifact,
+        )
+        reservation = self.budget.reconcile_execution(
+            intent_id,
+            worker_id=self.worker_id,
+            fencing_token=claim.fencing_token,
+            runtime_name="cayu",
+            runtime_execution_id=runtime_id,
+            terminal_status=observed,
+            actual_tokens=verified.actual_tokens,
+            actual_cost_microunits=verified.actual_cost_microunits,
+            usage_digest=verified.usage_digest,
+            evidence_digest=verified.evidence_digest,
+        )
+        return ReconciliationResult(
+            "RECONCILED", intent_id, "cayu", runtime_id, observed, reservation
+        )
+
+
+__all__ = [
+    "SCCOpportunityReconciliationAdapter",
+    "verify_cayu_opportunity_evidence",
+]
