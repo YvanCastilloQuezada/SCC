@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scc_core.api import create_app
 from scc_core.copilot import CopilotResponse
@@ -176,6 +177,56 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(body["policy_version"], "test-v1")
         self.assertNotIn("principal_id", body)
         self.assertNotIn("revocation_reason", body)
+
+    @patch("scc_core.api._submit_to_cayu")
+    def test_scc_dispatch_route_calls_cayu_adapter_with_bound_intent(self, submit):
+        submit.return_value = {
+            "task_id": "scc-opportunity-intent-1",
+            "task_type": "scc.opportunity.evaluate",
+            "dispatch_intent_ref": "intent-1",
+            "status": "SUBMITTED",
+        }
+        result, body = self.request(
+            "POST", "/v1/execution-dispatch-intents/intent-1/dispatch",
+            {
+                "project_id": "project-1",
+                "plan_id": "plan-1",
+                "scc_task_id": "scc-task-1",
+                "request_id": "request-1",
+                "authorization_ref": "auth-1",
+                "request_digest": "a" * 64,
+                "idea": "Evaluate a service",
+                "context": {},
+            },
+        )
+        self.assertEqual(result["status"], "202 Accepted")
+        self.assertEqual(body["task_id"], "scc-opportunity-intent-1")
+        payload = submit.call_args.args[0]
+        self.assertEqual(payload["dispatch_intent_ref"], "intent-1")
+        self.assertEqual(payload["request_digest"], "a" * 64)
+
+    @patch("scc_core.api._submit_to_cayu")
+    def test_scc_dispatch_route_rejects_malformed_cayu_receipt(self, submit):
+        submit.return_value = {
+            "task_id": "other-task",
+            "dispatch_intent_ref": "different-intent",
+            "status": "SUBMITTED",
+        }
+        result, body = self.request(
+            "POST", "/v1/execution-dispatch-intents/intent-1/dispatch",
+            {
+                "project_id": "project-1",
+                "plan_id": "plan-1",
+                "scc_task_id": "scc-task-1",
+                "request_id": "request-1",
+                "authorization_ref": "auth-1",
+                "request_digest": "a" * 64,
+                "idea": "Evaluate a service",
+                "context": {},
+            },
+        )
+        self.assertEqual(result["status"], "503 Service Unavailable")
+        self.assertEqual(body["error"], "runtime_unavailable")
 
     def test_dispatch_intent_submission_lifecycle_api_is_fenced(self):
         _, project = self.request("POST", "/v1/projects", {"name": "Fenced dispatch"})
