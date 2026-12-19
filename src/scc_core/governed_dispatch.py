@@ -368,6 +368,8 @@ class GovernedDispatchCoordinator:
             raise
         self.governance.record_runtime_submission(
             intent.intent_id,
+            worker_id=self.worker_id,
+            fencing_token=claim.fencing_token,
             runtime_name=submitted.runtime_name,
             runtime_execution_id=submitted.runtime_execution_id,
             status=submitted.status,
@@ -587,6 +589,8 @@ class GovernedDispatchCoordinator:
 
         self.governance.record_runtime_submission(
             intent.intent_id,
+            worker_id=self.worker_id,
+            fencing_token=claim.fencing_token,
             runtime_name=submitted.runtime_name,
             runtime_execution_id=submitted.runtime_execution_id,
             status=submitted.status,
