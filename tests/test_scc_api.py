@@ -717,5 +717,35 @@ class SCCAPITests(unittest.TestCase):
         finally:
             self.app = previous
 
+
+    def test_opportunity_reconciliation_endpoint_requires_dedicated_trusted_permission(self):
+        _, _, _, _, intent = self._create_opportunity_dispatch_intent()
+        path = f"/v1/execution-dispatch-intents/{intent.intent_id}/reconcile"
+        previous = self.app
+        try:
+            self.app = create_app(
+                self.service,
+                "unit-test-token",
+                principal_resolver=lambda _env: AuthenticatedPrincipal(
+                    "dispatcher-only", frozenset({"execution:dispatch"}), "test-issuer"
+                ),
+            )
+            denied, body = self.request("POST", path, {})
+            self.assertEqual(denied["status"], "403 Forbidden")
+            self.assertEqual(body["error"], "forbidden")
+
+            self.app = create_app(
+                self.service,
+                "unit-test-token",
+                principal_resolver=lambda _env: AuthenticatedPrincipal(
+                    "reconciler-1", frozenset({"execution:reconcile"}), "test-issuer"
+                ),
+            )
+            unavailable, body = self.request("POST", path, {})
+            self.assertEqual(unavailable["status"], "503 Service Unavailable")
+            self.assertEqual(body["error"], "runtime_unavailable")
+        finally:
+            self.app = previous
+
 if __name__ == "__main__":
     unittest.main()
