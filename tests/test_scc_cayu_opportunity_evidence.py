@@ -78,7 +78,7 @@ def _fixture():
             "financial": {},
         },
         "red_team": {},
-        "integrator": {},
+        "integrator": {"recommendation": "NO_GO"},
         "phase_status": {
             "1_independent_assessments": "COMPLETED",
             "2_adversarial_review": "COMPLETED",
