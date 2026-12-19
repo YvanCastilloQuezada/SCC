@@ -259,6 +259,11 @@ def verify_cayu_opportunity_evidence(
     request_payload = getattr(request, "payload", None)
     if not isinstance(request_payload, dict):
         raise CayuEvidenceError("persisted SCC opportunity payload is missing")
+    if (
+        request_payload.get("project_id") != identity["project_id"]
+        or request_payload.get("scc_task_id") != identity["task_id"]
+    ):
+        raise CayuEvidenceError("persisted SCC payload project/task identity mismatch")
 
     def request_text(field: str) -> str:
         value = request_payload.get(field)
