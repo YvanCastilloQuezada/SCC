@@ -7,11 +7,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .errors import ValidationError
+from .execution_governance import opportunity_request_digest
 from .governed_dispatch import DispatchPolicyDecision
 
 
 AuthorizationRefVerifier = Callable[
-    [str, str, str, str, str, str], bool
+    [str, str, str, str, str, dict[str, Any]], bool
 ]
 
 
@@ -21,8 +22,8 @@ def build_execution_authorization_verifier(
     """Bind authorization_ref to SCC's durable, revocable execution authorization.
 
     The referenced record must be ALLOW, unexpired, unrevoked, bound to the
-    exact project/plan/task/principal/request digest, explicitly allow this
-    action, and carry a token ceiling at least as large as the policy reserve.
+    exact project/plan/task/principal/opportunity request, explicitly allow
+    this action, and carry a token ceiling at least as large as the policy reserve.
     """
     if (
         isinstance(required_max_tokens, bool)
@@ -39,10 +40,18 @@ def build_execution_authorization_verifier(
         task_id: str,
         principal_id: str,
         authorization_ref: str,
-        request_digest: str,
+        payload: dict[str, Any],
     ) -> bool:
         try:
             authorization = governance_store.get_authorization(authorization_ref)
+            request_digest = opportunity_request_digest(
+                project_id=project_id,
+                plan_id=plan_id,
+                scc_task_id=task_id,
+                request_id=payload["request_id"],
+                idea=payload["idea"],
+                context=payload["context"],
+            )
             expires_at = datetime.fromisoformat(
                 authorization.expires_at.replace("Z", "+00:00")
             )
@@ -157,7 +166,7 @@ class OpportunityEvaluationPolicy:
                 task_id,
                 principal_id,
                 payload["authorization_ref"],
-                request_digest,
+                payload,
             )
         except Exception:
             return self._deny()
