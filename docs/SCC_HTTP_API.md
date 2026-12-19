@@ -173,3 +173,26 @@ This is a first internal service boundary, not a public internet deployment. The
 ## WSGI integration
 
 The app factory is `scc_core.api.create_app(service, bearer_token)`. A deployment entrypoint/server supervisor is not included yet. Do not run the module directly; compose it into the SCC service process once deployment configuration and identity policy are implemented.
+
+
+## Fenced dispatch submission lifecycle
+
+The internal service API exposes the following bearer-authenticated transitions
+for an existing dispatch intent:
+
+- `POST /v1/execution-dispatch-intents/{intent_id}/claim` with
+  `worker_id` and `lease_seconds`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/submission-started` with
+  `worker_id` and `fencing_token`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/runtime-submission` with
+  `runtime_name`, `runtime_execution_id`, and normalized `status`.
+- `POST /v1/execution-dispatch-intents/{intent_id}/claim-submission-recovery`
+  with `worker_id` and `lease_seconds`, only for an ambiguous prior submission
+  whose exact runtime identity has not yet been recorded.
+
+The caller must persist the returned fencing token and use it for the
+submission-started transition. Once the intent reaches `SUBMISSION_STARTED`,
+the caller must never create a different runtime identity. Recovery must retry
+the same deterministic CAYU task ID and verify any existing CAYU task's type and
+input before recording it. An intent with a recorded runtime identity must be
+reconciled, not resubmitted.
