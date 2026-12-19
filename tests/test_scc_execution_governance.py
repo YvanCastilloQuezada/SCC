@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -119,6 +120,40 @@ class ExecutionGovernanceTests(unittest.TestCase):
         )
         with self.assertRaises(ValidationError):
             self.governance.list_reconciliation_candidate_ids(limit=501)
+
+    def test_runtime_submission_timestamp_is_immutable_and_identity_bound(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id,
+            idempotency_key="submission-event-time",
+            request_digest="auth-request-digest",
+        )
+        payload = json.dumps({
+            "runtime_name": "cayu",
+            "runtime_execution_id": "cayu-task-immutable",
+            "normalized_status": "RUNNING",
+        }, sort_keys=True, separators=(",", ":"))
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                """INSERT INTO governance_events
+                   (event_id, aggregate_type, aggregate_id, event_type, occurred_at, payload_json)
+                   VALUES (?, 'dispatch_intent', ?, 'execution.runtime_submission_recorded', ?, ?)""",
+                ("event-submission-1", intent.intent_id, "2026-12-19T12:00:00+00:00", payload),
+            )
+        self.assertEqual(
+            self.governance.get_runtime_submission_recorded_at(
+                intent.intent_id,
+                runtime_name="cayu",
+                runtime_execution_id="cayu-task-immutable",
+            ),
+            "2026-12-19T12:00:00+00:00",
+        )
+        with self.assertRaises(ConflictError):
+            self.governance.get_runtime_submission_recorded_at(
+                intent.intent_id,
+                runtime_name="cayu",
+                runtime_execution_id="different-task",
+            )
 
     def test_draft_plan_cannot_be_authorized(self):
         director = ProjectDirectorStore(self.database)
