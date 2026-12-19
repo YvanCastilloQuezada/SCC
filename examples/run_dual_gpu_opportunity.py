@@ -126,6 +126,26 @@ def main() -> int:
         context=context,
     )
 
+    policy = OpportunityEvaluationPolicy(
+        max_tokens=args.max_tokens,
+        authorization_ref_verifier=build_execution_authorization_verifier(
+            governance,
+            required_max_tokens=args.max_tokens,
+        ),
+    )
+    integration = build_native_cayu_scc_integration(
+        store,
+        socket_path=socket_path,
+        governance=governance,
+        budget=budget,
+        director=director,
+        policy=policy,
+        execution_enabled=True,
+        timeout_seconds=30.0,
+    )
+    health = integration.transport.health()
+    print("CAYU IPC:", json.dumps(health, ensure_ascii=False))
+
     print(json.dumps({
         "project_id": project.project_id,
         "plan_id": plan.plan_id,
@@ -165,26 +185,6 @@ def main() -> int:
         "idea": args.idea,
         "context": context,
     }
-
-    policy = OpportunityEvaluationPolicy(
-        max_tokens=args.max_tokens,
-        authorization_ref_verifier=build_execution_authorization_verifier(
-            governance,
-            required_max_tokens=args.max_tokens,
-        ),
-    )
-    integration = build_native_cayu_scc_integration(
-        store,
-        socket_path=socket_path,
-        governance=governance,
-        budget=budget,
-        director=director,
-        policy=policy,
-        execution_enabled=True,
-        timeout_seconds=30.0,
-    )
-    health = integration.transport.health()
-    print("CAYU IPC:", json.dumps(health, ensure_ascii=False))
 
     operation = integration.dispatch.dispatch(
         principal_id=args.principal_id,
