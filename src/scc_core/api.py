@@ -9,6 +9,10 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from typing import Any, Callable
@@ -187,6 +191,65 @@ def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
     return {"error": "not_found"}, "404 Not Found"
 
 
+def _submit_to_cayu(payload: dict[str, Any]) -> dict[str, Any]:
+    """Call the trusted CAYU dispatch adapter; SCC remains the only authority."""
+    endpoint = os.environ.get("CAYU_SCC_DISPATCH_URL", "").strip()
+    token = os.environ.get("CAYU_SCC_DISPATCH_TOKEN", "").strip()
+    if not endpoint or not token:
+        raise RuntimeUnavailableError("CAYU dispatch adapter is not configured")
+    parsed = urlsplit(endpoint)
+    loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    allow_http = (
+        os.environ.get("CAYU_SCC_DISPATCH_ALLOW_HTTP_INTERNAL", "").strip().lower()
+        == "true"
+    )
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValidationError("CAYU dispatch URL must be an absolute HTTP(S) URL")
+    if parsed.scheme == "http" and not (loopback or allow_http):
+        raise ValidationError("Remote CAYU dispatch requires HTTPS or explicit internal HTTP opt-in")
+    try:
+        timeout = float(os.environ.get("CAYU_SCC_DISPATCH_TIMEOUT_SECONDS", "10"))
+    except ValueError:
+        raise ValidationError("CAYU dispatch timeout must be numeric") from None
+    if timeout <= 0:
+        raise ValidationError("CAYU dispatch timeout must be positive")
+    request = Request(
+        endpoint,
+        data=json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8"),
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            raw = response.read()
+    except HTTPError as exc:
+        if exc.code == 409:
+            raise ConflictError("CAYU rejected the dispatch due to an intent conflict") from None
+        raise RuntimeUnavailableError(
+            f"CAYU dispatch adapter returned HTTP {exc.code}"
+        ) from None
+    except (URLError, TimeoutError, OSError):
+        raise RuntimeUnavailableError(
+            "CAYU dispatch adapter is unavailable; intent must be reconciled"
+        ) from None
+    if status < 200 or status >= 300:
+        raise RuntimeUnavailableError(f"CAYU dispatch adapter returned HTTP {status}")
+    try:
+        result = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RuntimeUnavailableError("CAYU dispatch adapter returned invalid JSON") from None
+    if not isinstance(result, dict):
+        raise RuntimeUnavailableError("CAYU dispatch adapter response must be an object")
+    return result
+
+
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
            query: dict[str, list[str]], body: dict[str, Any]):
     if method == "GET" and path.startswith("/v1/execution-authorizations/"):
@@ -235,6 +298,29 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                 "runtime_execution_id": intent.runtime_execution_id,
                 "updated_at": intent.updated_at,
             }, "200 OK"
+
+    if method == "POST" and path.startswith("/v1/execution-dispatch-intents/") and path.endswith("/dispatch"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[0:2] == ["v1", "execution-dispatch-intents"]:
+            intent_id = parts[2]
+            if not intent_id:
+                raise ValidationError("intent_id is required")
+            allowed = {
+                "project_id", "plan_id", "scc_task_id", "request_id",
+                "authorization_ref", "request_digest", "idea", "context",
+            }
+            if set(body) != allowed:
+                raise ValidationError("dispatch payload has missing or unsupported fields")
+            payload = dict(body)
+            payload["dispatch_intent_ref"] = intent_id
+            result = _submit_to_cayu(payload)
+            if result.get("dispatch_intent_ref") != intent_id:
+                raise RuntimeUnavailableError("CAYU returned a mismatched dispatch intent")
+            if not isinstance(result.get("task_id"), str) or not result["task_id"].strip():
+                raise RuntimeUnavailableError("CAYU returned no runtime task identity")
+            if result.get("status") != "SUBMITTED":
+                raise RuntimeUnavailableError("CAYU did not confirm task submission")
+            return result, "202 Accepted"
 
     if path.startswith("/v1/execution-dispatch-intents/"):
         parts = path.strip("/").split("/")
