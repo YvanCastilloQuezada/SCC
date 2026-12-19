@@ -296,19 +296,37 @@ class SCCOpportunityReconciliationAdapter:
             intent_id, reason="CAYU terminal execution awaits SCC evidence verification"
         )
         authorization = self.governance.get_authorization(claim.authorization_id)
-        if (
-            authorization.decision != "ALLOW"
-            or authorization.revoked_at is not None
-        ):
-            raise AuthorizationError("Execution authorization is not active at reconciliation")
+        if authorization.decision != "ALLOW":
+            raise AuthorizationError("CAYU execution was not authorized by an ALLOW decision")
         try:
+            submitted_at = datetime.fromisoformat(
+                claim.updated_at.replace("Z", "+00:00")
+            )
             expiry = datetime.fromisoformat(
                 authorization.expires_at.replace("Z", "+00:00")
             )
+            revoked_at = (
+                None if authorization.revoked_at is None
+                else datetime.fromisoformat(
+                    authorization.revoked_at.replace("Z", "+00:00")
+                )
+            )
         except (AttributeError, TypeError, ValueError):
-            raise AuthorizationError("Execution authorization expiry is invalid") from None
-        if expiry.tzinfo is None or expiry.astimezone(timezone.utc) <= datetime.now(timezone.utc):
-            raise AuthorizationError("Execution authorization expired before reconciliation")
+            raise AuthorizationError("Execution authorization timestamps are invalid") from None
+        if (
+            submitted_at.tzinfo is None
+            or expiry.tzinfo is None
+            or expiry.astimezone(timezone.utc) <= submitted_at.astimezone(timezone.utc)
+        ):
+            raise AuthorizationError("Execution authorization was expired at submission")
+        if (
+            revoked_at is not None
+            and (
+                revoked_at.tzinfo is None
+                or revoked_at.astimezone(timezone.utc) <= submitted_at.astimezone(timezone.utc)
+            )
+        ):
+            raise AuthorizationError("Execution authorization was revoked before submission")
 
         if observed != "SUCCEEDED":
             raise ValidationError(
