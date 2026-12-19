@@ -1,3 +1,9 @@
+"""LEGACY CAYU 0.27.0-era gateway retained for historical compatibility.
+
+Do not launch this server for the CAYU 0.28.0 deployment. The canonical
+native gateway is maintained in the separate SCC-CAYU repository.
+"""
+
 from __future__ import annotations
 
 import asyncio
