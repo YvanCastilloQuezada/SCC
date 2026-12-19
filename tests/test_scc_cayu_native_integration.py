@@ -7,7 +7,10 @@ from pathlib import Path
 from scc_core.cayu_native_integration import (
     build_native_cayu_scc_integration,
 )
+from scc_core.budget_ledger import BudgetLedger
 from scc_core.errors import ValidationError
+from scc_core.execution_governance import ExecutionGovernanceStore
+from scc_core.project_director import ProjectDirectorStore
 from scc_core.governed_dispatch import DenyByDefaultExecutionPolicy
 from scc_core.models import OperationRequest, OperationStatus, utc_now
 from scc_core.store import SQLiteStore
@@ -38,6 +41,22 @@ class NativeCayuIntegrationTests(unittest.TestCase):
         )
         self.assertFalse(socket_path.exists())
         self.assertTrue(callable(integration.evidence_verifier))
+
+    def test_native_integration_reuses_the_canonical_scc_stores(self):
+        governance = ExecutionGovernanceStore(self.store.database)
+        budget = BudgetLedger(self.store.database)
+        director = ProjectDirectorStore(self.store.database)
+        integration = build_native_cayu_scc_integration(
+            self.store,
+            socket_path=str(self.root / "cayu.sock"),
+            governance=governance,
+            budget=budget,
+            director=director,
+        )
+
+        self.assertIs(integration.dispatch.governance, governance)
+        self.assertIs(integration.dispatch.budget, budget)
+        self.assertIs(integration.dispatch.director, director)
 
     def test_store_resolves_runtime_execution_to_one_scc_operation(self):
         project = self.store.create_project("Runtime correlation")
