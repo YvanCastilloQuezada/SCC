@@ -13,6 +13,7 @@ from scc_core.identity import AuthenticatedPrincipal
 from scc_core.errors import ValidationError
 from scc_core.service import SCCService
 from scc_core.store import SQLiteStore
+from scc_core.execution_governance import ExecutionGovernanceStore
 from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_staging import ProjectMemoryContradictionStager
 from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
@@ -129,6 +130,56 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "403 Forbidden")
         self.assertEqual(body["error"], "forbidden")
 
+
+    def test_execution_authorization_read_api_returns_canonical_scc_record(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "Authorization API"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Authorized opportunity evaluation"
+        })
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Evaluate opportunity"
+        })
+        _, plan = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [{"task_id": task["task_id"]}]},
+        )
+        published, _ = self.request(
+            "POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {}
+        )
+        self.assertEqual(published["status"], "200 OK")
+
+        authorization = ExecutionGovernanceStore(
+            self.service.store.database
+        ).authorize(
+            project_id=project["project_id"],
+            plan_id=plan["plan_id"],
+            task_id=task["task_id"],
+            principal_id="scc-api-service",
+            decision="ALLOW",
+            policy_version="test-v1",
+            limits={"max_concurrency": 1, "max_tokens": 10000},
+            expires_at="2099-01-01T00:00:00+00:00",
+            request_digest="a" * 64,
+        )
+
+        result, body = self.request(
+            "GET", f"/v1/execution-authorizations/{authorization.authorization_id}"
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(body["authorization_id"], authorization.authorization_id)
+        self.assertEqual(body["project_id"], project["project_id"])
+        self.assertEqual(body["plan_id"], plan["plan_id"])
+        self.assertEqual(body["task_id"], task["task_id"])
+        self.assertEqual(body["decision"], "ALLOW")
+        self.assertEqual(body["request_digest"], "a" * 64)
+        self.assertIsNone(body["revoked_at"])
+
+    def test_execution_authorization_read_api_is_not_found_for_unknown_id(self):
+        result, body = self.request(
+            "GET", "/v1/execution-authorizations/auth-does-not-exist"
+        )
+        self.assertEqual(result["status"], "404 Not Found")
+        self.assertIn("Authorization not found", body["error"])
 
     def test_project_director_objective_and_plan_api_lifecycle(self):
         _, project = self.request("POST", "/v1/projects", {"name": "Director API"})
