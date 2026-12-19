@@ -20,6 +20,7 @@ All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
 | GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
 | POST | `/v1/operations/dispatch` | Request authorized dispatch |
 | GET | `/v1/execution-authorizations/{authorization_id}` | Read the canonical SCC execution authorization record for an internal trusted service |
+| GET | `/v1/execution-dispatch-intents/{intent_id}` | Read the minimal dispatch-intent status for an internal trusted service |
 
 | GET | `/v1/projects/{project_id}/contradictions?status=&limit=&offset=` | Paginated contradiction review cases for one project; optional status: PENDING_REVIEW or REVIEWED |
 | GET | `/v1/projects/{project_id}/contradictions/{case_id}/dossier` | Read-only contradiction provenance dossier, strictly scoped to the supplied project and case |
@@ -38,6 +39,17 @@ A missing authorization returns `404 Not Found`; callers must fail closed on
 any non-success response or inability to reach SCC. This shared bearer-token
 boundary is intended for trusted internal service traffic only and must not be
 exposed directly to untrusted clients.
+
+
+## Dispatch intent status lookup
+
+The read-only route
+`GET /v1/execution-dispatch-intents/{intent_id}` returns the bounded status
+projection of an existing SCC dispatch intent. CAYU uses it to ensure a task
+was actually submitted through SCC's dispatch lifecycle and that the recorded
+runtime identity matches the CAYU task being claimed. A task with no matching
+intent, an intent not in `SUBMITTED`, or a mismatched runtime identity must not
+start model inference. The route is protected by the SCC service bearer token.
 
 ## Project contradiction listing route
 
