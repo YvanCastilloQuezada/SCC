@@ -5,10 +5,13 @@ The Cayu-side gateway owns all native API calls and verification.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import socket
 import stat
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +33,7 @@ class CayuIPCTransport:
         timeout_seconds: float = 15.0,
         max_request_bytes: int = 1_048_576,
         max_response_bytes: int = 1_048_576,
+        identity_resolver: Callable[[str], Mapping[str, str]] | None = None,
     ) -> None:
         path = Path(socket_path).expanduser()
         if not path.is_absolute():
@@ -45,6 +49,7 @@ class CayuIPCTransport:
         self._timeout = float(timeout_seconds)
         self._max_request = max_request_bytes
         self._max_response = max_response_bytes
+        self._identity_resolver = identity_resolver
 
     @property
     def socket_path(self) -> str:
@@ -72,7 +77,7 @@ class CayuIPCTransport:
             )
 
     def _call(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if operation not in {"submit_task", "inspect_task"}:
+        if operation not in {"submit_task", "inspect_task", "read_artifact"}:
             raise ValidationError("Unsupported Cayu IPC operation")
         if not isinstance(payload, dict):
             raise ValidationError("Cayu IPC payload must be an object")
@@ -163,14 +168,86 @@ class CayuIPCTransport:
             raise RuntimeUnavailableError("Cayu native response omitted task status")
         return result
 
+    def _resolve_identity(self, runtime_execution_id: str) -> dict[str, str]:
+        if self._identity_resolver is None:
+            raise RuntimeUnavailableError(
+                "Cayu IPC inspection requires an SCC persisted identity resolver"
+            )
+        try:
+            identity = self._identity_resolver(runtime_execution_id)
+        except Exception:
+            raise RuntimeUnavailableError(
+                "SCC could not resolve the persisted operation identity for Cayu"
+            ) from None
+        if not isinstance(identity, Mapping):
+            raise RuntimeUnavailableError("SCC operation identity resolver returned invalid data")
+        fields = ("project_id", "operation_id", "task_id", "actor_id")
+        resolved: dict[str, str] = {}
+        for field in fields:
+            value = identity.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise RuntimeUnavailableError(
+                    f"SCC persisted operation identity is missing {field}"
+                )
+            resolved[field] = value
+        return resolved
+
     def inspect_task(self, runtime_execution_id: str) -> dict[str, Any]:
         if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
             raise ValidationError("runtime_execution_id cannot be empty")
+        runtime_execution_id = runtime_execution_id.strip()
+        identity = self._resolve_identity(runtime_execution_id)
         result = self._call(
             "inspect_task",
-            {"runtime_execution_id": runtime_execution_id},
+            {"runtime_execution_id": runtime_execution_id, **identity},
         )
         returned_id = result.get("id") or result.get("runtime_execution_id")
-        if returned_id != runtime_execution_id:
+        scc = result.get("scc")
+        if returned_id != runtime_execution_id or not isinstance(scc, dict):
             raise RuntimeUnavailableError("Cayu native response identity mismatch")
+        for field, value in identity.items():
+            if result.get(field) != value or scc.get(field) != value:
+                raise RuntimeUnavailableError(
+                    "Cayu native response does not match SCC persisted operation identity"
+                )
         return result
+
+    def read_artifact(
+        self, runtime_execution_id: str, artifact_id: str
+    ) -> dict[str, Any]:
+        if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
+            raise ValidationError("runtime_execution_id cannot be empty")
+        if not isinstance(artifact_id, str) or not artifact_id.strip():
+            raise ValidationError("artifact_id cannot be empty")
+        runtime_execution_id = runtime_execution_id.strip()
+        artifact_id = artifact_id.strip()
+        identity = self._resolve_identity(runtime_execution_id)
+        result = self._call(
+            "read_artifact",
+            {
+                "runtime_execution_id": runtime_execution_id,
+                **identity,
+                "artifact_id": artifact_id,
+            },
+        )
+        returned_id = result.get("runtime_execution_id")
+        if (
+            returned_id != runtime_execution_id
+            or result.get("artifact_id") != artifact_id
+            or any(result.get(field) != value for field, value in identity.items())
+        ):
+            raise RuntimeUnavailableError("Cayu artifact response identity mismatch")
+        encoded = result.get("content_base64")
+        if not isinstance(encoded, str):
+            raise RuntimeUnavailableError("Cayu artifact response omitted content")
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError):
+            raise RuntimeUnavailableError("Cayu artifact content is invalid base64") from None
+        size_bytes = result.get("size_bytes")
+        digest = result.get("content_digest_sha256")
+        if type(size_bytes) is not int or size_bytes != len(content):
+            raise RuntimeUnavailableError("Cayu artifact size does not match its content")
+        if not isinstance(digest, str) or hashlib.sha256(content).hexdigest() != digest:
+            raise RuntimeUnavailableError("Cayu artifact content digest mismatch")
+        return {**result, "content_bytes": content}
