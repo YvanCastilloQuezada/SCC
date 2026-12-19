@@ -220,7 +220,7 @@ def test_builder_loads_operation_from_scc_store():
     seen = []
 
     class FakeStore:
-        def get_operation(self, operation_id):
+        def get_operation_request(self, operation_id):
             seen.append(operation_id)
             return request
 
