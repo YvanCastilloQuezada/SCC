@@ -42,6 +42,7 @@ La primera base ejecutable vive en `src/scc_core`:
 - [Runbook SCC-CAYU 0.28.0](docs/SCC_CAYU_INTEGRATION_RUNBOOK.md): despliegue y cualificación E2E.
 - [Ejemplo dual-GPU de cinco agentes](examples/run_dual_gpu_opportunity.py): demo gobernada con aprobación humana explícita, inferencia en RTX 3060 y RTX A400, verificación de artefactos y conciliación de tokens.
 - [API HTTP SCC](docs/SCC_HTTP_API.md): rutas, identidad de servicio y límites de seguridad.
+- [Worker de reconciliación SCC](docs/SCC_OPPORTUNITY_RECONCILIATION_WORKER.md): sondeo durable de tareas CAYU, verificación de evidencia y liquidación gobernada.
 - `DenyByDefaultAuthorizer`: impide dispatch hasta conectar gobernanza real.
 
 ## Estado
