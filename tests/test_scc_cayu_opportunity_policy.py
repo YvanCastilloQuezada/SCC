@@ -57,7 +57,7 @@ def test_policy_allows_only_verified_authorization_and_reserves_tokens():
         "task-001",
         "principal-001",
         "approval-001",
-        "d" * 64,
+        dict(PAYLOAD),
     )]
     assert datetime.fromisoformat(decision.expires_at).tzinfo is not None
 
@@ -180,7 +180,7 @@ def test_authorization_verifier_denies_expired_revoked_or_underfunded_records():
     )
     args = (
         "project-001", "plan-001", "task-001", "principal-001",
-        "approval-001", "d" * 64,
+        "approval-001", dict(PAYLOAD),
     )
     assert verifier(*args) is False
     authorization.limits["max_tokens"] = 50000
