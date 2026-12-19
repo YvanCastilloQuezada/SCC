@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from scc_core.cayu_opportunity_policy import OpportunityEvaluationPolicy
+from scc_core.errors import ValidationError
+
+
+PAYLOAD = {
+    "project_id": "project-001",
+    "plan_id": "plan-001",
+    "scc_task_id": "task-001",
+    "request_id": "request-001",
+    "authorization_ref": "approval-001",
+    "idea": "Evaluate a governed opportunity.",
+    "context": {"domain": "software"},
+}
+
+
+def _evaluate(policy, **overrides):
+    values = {
+        "principal_id": "principal-001",
+        "project_id": "project-001",
+        "plan_id": "plan-001",
+        "task_id": "task-001",
+        "action": "opportunity.evaluate",
+        "payload": dict(PAYLOAD),
+        "request_digest": "d" * 64,
+    }
+    values.update(overrides)
+    return policy.evaluate(**values)
+
+
+def test_policy_allows_only_verified_authorization_and_reserves_tokens():
+    calls = []
+    policy = OpportunityEvaluationPolicy(
+        max_tokens=50000,
+        authorization_ref_verifier=lambda *args: calls.append(args) or True,
+    )
+
+    decision = _evaluate(policy)
+
+    assert decision.decision == "ALLOW"
+    assert decision.limits == {"max_tokens": 50000}
+    assert decision.reserved_tokens == 50000
+    assert decision.reserved_cost_microunits is None
+    assert calls == [(
+        "project-001",
+        "plan-001",
+        "task-001",
+        "principal-001",
+        "approval-001",
+        "d" * 64,
+    )]
+    assert datetime.fromisoformat(decision.expires_at).tzinfo is not None
+
+
+def test_policy_denies_missing_or_rejected_approval():
+    policy = OpportunityEvaluationPolicy(
+        max_tokens=50000,
+        authorization_ref_verifier=lambda *args: False,
+    )
+
+    decision = _evaluate(policy)
+
+    assert decision.decision == "DENY"
+    assert decision.reserved_tokens is None
+    assert decision.limits == {}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"action": "software.execute"},
+        {"project_id": "other-project"},
+        {"task_id": "other-task"},
+        {"payload": {**PAYLOAD, "unexpected": True}},
+        {"payload": {key: value for key, value in PAYLOAD.items() if key != "context"}},
+        {"request_digest": "not-a-digest"},
+    ],
+)
+def test_policy_denies_wrong_action_identity_or_payload(overrides):
+    policy = OpportunityEvaluationPolicy(
+        max_tokens=50000,
+        authorization_ref_verifier=lambda *args: True,
+    )
+
+    assert _evaluate(policy, **overrides).decision == "DENY"
+
+
+def test_policy_denies_if_approval_resolver_fails():
+    def fail_closed(*args):
+        raise RuntimeError("approval source unavailable")
+
+    policy = OpportunityEvaluationPolicy(
+        max_tokens=50000,
+        authorization_ref_verifier=fail_closed,
+    )
+
+    assert _evaluate(policy).decision == "DENY"
+
+
+def test_policy_requires_explicit_positive_token_budget_and_verifier():
+    with pytest.raises(ValidationError):
+        OpportunityEvaluationPolicy(
+            max_tokens=0,
+            authorization_ref_verifier=lambda *args: True,
+        )
+    with pytest.raises(ValidationError):
+        OpportunityEvaluationPolicy(max_tokens=50000, authorization_ref_verifier=None)
