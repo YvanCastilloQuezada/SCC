@@ -110,7 +110,7 @@ def _fixture():
         "authorization_ref": REQUEST_PAYLOAD["authorization_ref"],
         "task_id": RUNTIME_ID,
         "artifact_store_id": "local-test-store",
-        "artifact_id": "artifact-001",
+        "artifact_id": "art_" + "1" * 32,
         "dossier_digest_sha256": dossier_digest,
         "content_digest_sha256": content_digest,
         "readback_verified": True,
@@ -159,7 +159,7 @@ def _fixture():
     artifact = {
         "runtime_execution_id": RUNTIME_ID,
         **IDENTITY,
-        "artifact_id": "artifact-001",
+        "artifact_id": "art_" + "1" * 32,
         "artifact_store_id": "local-test-store",
         "filename": "opportunity-dossier.json",
         "content_type": "application/json",
