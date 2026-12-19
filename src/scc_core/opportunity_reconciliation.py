@@ -1,7 +1,6 @@
 """SCC-owned reconciliation of CAYU opportunity tasks and published evidence."""
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -275,6 +274,8 @@ def verify_cayu_opportunity_evidence(
     if type(content) is not bytes:
         raise ValidationError("CAYU artifact readback omitted exact bytes")
     content_digest = _sha256(content)
+    if receipt.get("content_digest_sha256") != content_digest:
+        raise ConflictError("CAYU artifact bytes do not match the publication receipt")
     for field, value in {
         "runtime_execution_id": runtime_id,
         "artifact_id": artifact_id,
