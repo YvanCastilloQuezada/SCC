@@ -20,7 +20,7 @@ jobs:
       - run: uv pip install --python .venv/bin/python pytest
       - run: uv pip install --python .venv/bin/python -e .
       - name: Compile SCC integration and dual-GPU demo
-        run: .venv/bin/python -m compileall -q src/scc_core examples/run_dual_gpu_opportunity.py
+        run: .venv/bin/python -m compileall -q src/scc_core examples/run_dual_gpu_opportunity.py src/scc_core/reconciliation_runner.py
       - name: Run authority and native CAYU integration tests
         env:
           CAYU_DB_PATH: ${{ github.workspace }}/.ci/cayu.sqlite3
@@ -38,4 +38,5 @@ jobs:
             tests/test_scc_api.py \
             tests/test_scc_execution_governance.py \
             tests/test_scc_opportunity_reconciliation.py \
+            tests/test_scc_reconciliation_runner.py \
             tests/test_cayu_opportunity_http_transport.py
