@@ -20,6 +20,47 @@ from .store import SQLiteStore
 from .models import new_id, utc_now
 
 
+def opportunity_request_digest(
+    *,
+    project_id: str,
+    plan_id: str,
+    scc_task_id: str,
+    request_id: str,
+    idea: str,
+    context: dict[str, Any] | None = None,
+) -> str:
+    """Canonical digest for human pre-approval, excluding its generated reference.
+
+    authorization_ref is deliberately omitted because the reference is generated
+    only after the approval record is persisted. The full operation digest still
+    binds authorization_ref when GovernedDispatchCoordinator creates the task.
+    """
+    values = {
+        "project_id": project_id,
+        "plan_id": plan_id,
+        "scc_task_id": scc_task_id,
+        "request_id": request_id,
+        "idea": idea,
+        "context": {} if context is None else context,
+    }
+    for key in ("project_id", "plan_id", "scc_task_id", "request_id", "idea"):
+        if not isinstance(values[key], str) or not values[key].strip():
+            raise ValidationError(f"{key} must be a non-empty string")
+    if not isinstance(values["context"], dict):
+        raise ValidationError("context must be an object")
+    try:
+        encoded = json.dumps(
+            values,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Opportunity request context must be canonical JSON") from exc
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
