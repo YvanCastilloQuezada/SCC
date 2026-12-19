@@ -459,7 +459,7 @@ def build_cayu_opportunity_evidence_verifier(
         if not isinstance(operation_id, str) or not operation_id.strip():
             raise CayuEvidenceError("trusted operation_id is missing")
         try:
-            request = store.get_operation(operation_id)
+            request = store.get_operation_request(operation_id)
         except Exception as exc:
             raise CayuEvidenceError(
                 f"SCC persisted OperationRequest is unavailable: {type(exc).__name__}"
