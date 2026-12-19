@@ -249,7 +249,7 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                     raise ValidationError("claim requires worker_id and lease_seconds only")
                 intent = governance.claim_intent(
                     intent_id,
-                    worker_id=str(body["worker_id"]),
+                    worker_id=body["worker_id"],
                     lease_seconds=body["lease_seconds"],
                 )
             elif method == "POST" and action == "submission-started":
@@ -259,7 +259,7 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                     )
                 intent = governance.mark_submission_started(
                     intent_id,
-                    worker_id=str(body["worker_id"]),
+                    worker_id=body["worker_id"],
                     fencing_token=body["fencing_token"],
                 )
             elif method == "POST" and action == "runtime-submission":
@@ -269,9 +269,9 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                     )
                 intent = governance.record_runtime_submission(
                     intent_id,
-                    runtime_name=str(body["runtime_name"]),
-                    runtime_execution_id=str(body["runtime_execution_id"]),
-                    status=str(body["status"]),
+                    runtime_name=body["runtime_name"],
+                    runtime_execution_id=body["runtime_execution_id"],
+                    status=body["status"],
                 )
             else:
                 intent = None
