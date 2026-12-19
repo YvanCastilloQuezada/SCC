@@ -78,6 +78,110 @@ def _verify_usage(usage: Any) -> int:
     return usage["total_tokens"]
 
 
+def _verify_dossier_structure(dossier: dict[str, Any]) -> None:
+    """Independently recompute all five-phase dossier component digests and gates."""
+    agents = {
+        "strategic": "opc.strategy",
+        "technical": "sdlc.technical_feasibility",
+        "financial": "sdlc.financial_feasibility",
+    }
+
+    def text_field(value: Any, field: str) -> str:
+        return _required_text(value, field).strip()
+
+    def string_list(value: Any, field: str) -> list[str]:
+        if not isinstance(value, list) or any(
+            not isinstance(item, str) or not item.strip() for item in value
+        ):
+            raise ValidationError(f"Dossier {field} must be a list of non-empty strings")
+        return [item.strip() for item in value]
+
+    def evidence_list(value: Any, field: str) -> None:
+        if not isinstance(value, list):
+            raise ValidationError(f"Dossier {field} must be an evidence list")
+        for index, item in enumerate(value):
+            if not isinstance(item, dict):
+                raise ValidationError(f"Dossier {field}[{index}] must be an object")
+            text_field(item.get("claim"), f"{field}[{index}].claim")
+            text_field(item.get("source_ref"), f"{field}[{index}].source_ref")
+
+    opinions = dossier.get("opinions")
+    if not isinstance(opinions, dict) or set(opinions) != set(agents):
+        raise ValidationError("Dossier must contain exactly three independent opinions")
+    for role, expected_agent in agents.items():
+        opinion = opinions[role]
+        if not isinstance(opinion, dict) or opinion.get("agent_id") != expected_agent:
+            raise ValidationError(f"Dossier {role} agent attribution mismatch")
+        record = dict(opinion)
+        digest = record.pop("digest_sha256", None)
+        if not isinstance(digest, str) or digest != _sha256(_canonical_bytes(record)):
+            raise ValidationError(f"Dossier {role} opinion digest mismatch")
+        if record.get("position") not in {"SUPPORT", "CONDITIONAL", "OPPOSE", "INSUFFICIENT_EVIDENCE"}:
+            raise ValidationError(f"Dossier {role} position is invalid")
+        text_field(record.get("summary"), f"{role}.summary")
+        evidence_list(record.get("evidence"), f"{role}.evidence")
+        string_list(record.get("assumptions"), f"{role}.assumptions")
+        string_list(record.get("risks"), f"{role}.risks")
+        string_list(record.get("questions"), f"{role}.questions")
+        text_field(record.get("session_ref"), f"{role}.session_ref")
+        confidence = record.get("confidence")
+        if confidence is not None and (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0 <= confidence <= 1
+        ):
+            raise ValidationError(f"Dossier {role} confidence is invalid")
+
+    red = dossier.get("red_team")
+    if not isinstance(red, dict) or red.get("agent_id") != "sdlc.red_team":
+        raise ValidationError("Dossier Red Team attribution is invalid")
+    red_record = dict(red)
+    red_digest = red_record.pop("digest_sha256", None)
+    if not isinstance(red_digest, str) or red_digest != _sha256(_canonical_bytes(red_record)):
+        raise ValidationError("Dossier Red Team digest mismatch")
+    text_field(red_record.get("session_ref"), "red_team.session_ref")
+    text_field(red_record.get("summary"), "red_team.summary")
+    red_objections = string_list(red_record.get("objections"), "red_team.objections")
+    red_questions = string_list(red_record.get("unresolved_questions"), "red_team.unresolved_questions")
+    red_risks = string_list(red_record.get("risks"), "red_team.risks")
+    affected = string_list(red_record.get("affected_opinions"), "red_team.affected_opinions")
+    if any(role not in agents for role in affected):
+        raise ValidationError("Dossier Red Team references an unknown opinion")
+
+    integrator = dossier.get("integrator")
+    if not isinstance(integrator, dict) or integrator.get("agent_id") != "sdlc.committee_moderator":
+        raise ValidationError("Dossier integrator attribution is invalid")
+    integrator_record = dict(integrator)
+    integrator_digest = integrator_record.pop("digest_sha256", None)
+    if not isinstance(integrator_digest, str) or integrator_digest != _sha256(_canonical_bytes(integrator_record)):
+        raise ValidationError("Dossier integrator digest mismatch")
+    text_field(integrator_record.get("session_ref"), "integrator.session_ref")
+    text_field(integrator_record.get("executive_summary"), "integrator.executive_summary")
+    recommendation = integrator_record.get("recommendation")
+    if recommendation not in {"GO", "NO_GO", "PIVOT"}:
+        raise ValidationError("Dossier integrator recommendation is invalid")
+    evidence_list(integrator_record.get("evidence"), "integrator.evidence")
+    string_list(integrator_record.get("assumptions"), "integrator.assumptions")
+    risks = string_list(integrator_record.get("risks"), "integrator.risks")
+    questions = string_list(integrator_record.get("unresolved_questions"), "integrator.unresolved_questions")
+    expected_opinion_digests = {
+        role: opinions[role]["digest_sha256"] for role in agents
+    }
+    if integrator_record.get("opinion_digests") != expected_opinion_digests:
+        raise ValidationError("Dossier integrator opinion references mismatch")
+    if integrator_record.get("red_team_digest") != red_digest:
+        raise ValidationError("Dossier integrator Red Team reference mismatch")
+    if not set(red_questions).issubset(set(questions)) or not set(red_risks).issubset(set(risks)):
+        raise ValidationError("Dossier integrator omitted Red Team findings")
+    if recommendation == "GO" and (
+        not integrator_record["evidence"]
+        or questions
+        or any(opinions[role]["position"] != "SUPPORT" for role in agents)
+    ):
+        raise ValidationError("Dossier GO recommendation violates deterministic acceptance gate")
+    if not red_objections:
+        raise ValidationError("Dossier Red Team objections are empty")
+
 def verify_cayu_opportunity_evidence(
     raw: dict[str, Any],
     *,
@@ -212,14 +316,7 @@ def verify_cayu_opportunity_evidence(
             raise ConflictError(f"CAYU dossier identity or phase mismatch: {field}")
     if dossier_digest != receipt["dossier_digest_sha256"]:
         raise ConflictError("CAYU dossier digest does not match its publication receipt")
-    if not isinstance(dossier.get("opinions"), dict) or set(dossier["opinions"]) != {
-        "strategic", "technical", "financial"
-    }:
-        raise ValidationError("CAYU dossier does not contain the three independent opinions")
-    if not isinstance(dossier.get("red_team"), dict) or not isinstance(dossier.get("integrator"), dict):
-        raise ValidationError("CAYU dossier is missing Red Team or integrator evidence")
-    if dossier["integrator"].get("recommendation") not in {"GO", "NO_GO", "PIVOT"}:
-        raise ValidationError("CAYU dossier recommendation is invalid")
+    _verify_dossier_structure(dossier)
 
     evidence_payload = {
         "contract": "scc.cayu.opportunity.evidence.v1",
