@@ -20,6 +20,7 @@ import os
 import signal
 import socket
 import threading
+from pathlib import Path
 
 from scc_core.budget_ledger import BudgetLedger
 from scc_core.execution_governance import ExecutionGovernanceStore
@@ -33,9 +34,9 @@ def _positive_int(name: str, default: int, maximum: int) -> int:
     try:
         value = int(raw)
     except ValueError:
-        raise SystemExit(f"{name} must be an integer") from None
+        raise ValueError(f"{name} must be an integer") from None
     if not 1 <= value <= maximum:
-        raise SystemExit(f"{name} must be between 1 and {maximum}")
+        raise ValueError(f"{name} must be between 1 and {maximum}")
     return value
 
 
@@ -48,7 +49,7 @@ def main() -> None:
     base_url = os.environ.get("CAYU_SCC_READBACK_BASE_URL", "").strip()
     token = os.environ.get("CAYU_SCC_DISPATCH_TOKEN", "").strip()
     if not database or not base_url or not token:
-        raise SystemExit(
+        raise ValueError(
             "SCC_DATABASE_PATH, CAYU_SCC_READBACK_BASE_URL and "
             "CAYU_SCC_DISPATCH_TOKEN are required"
         )
@@ -56,13 +57,19 @@ def main() -> None:
         timeout = float(os.environ.get("CAYU_SCC_READBACK_TIMEOUT_SECONDS", "15"))
         interval = float(os.environ.get("SCC_RECONCILIATION_INTERVAL_SECONDS", "15"))
     except ValueError:
-        raise SystemExit("Readback timeout and reconciliation interval must be numeric") from None
+        raise ValueError("Readback timeout and reconciliation interval must be numeric") from None
     if timeout <= 0 or interval <= 0:
-        raise SystemExit("Readback timeout and reconciliation interval must be positive")
+        raise ValueError("Readback timeout and reconciliation interval must be positive")
 
+    database_path = Path(database).expanduser().resolve()
+    if not database_path.is_file():
+        raise FileNotFoundError(
+            f"SCC_DATABASE_PATH does not exist as a file: {database_path}; "
+            "refusing to initialize a separate governance database"
+        )
     worker_id = f"scc-reconciler:{socket.gethostname()}:{os.getpid()}"
-    governance = ExecutionGovernanceStore(database)
-    budget = BudgetLedger(database)
+    governance = ExecutionGovernanceStore(database_path)
+    budget = BudgetLedger(database_path)
     runtime = CayuOpportunityHTTPTransport(
         base_url=base_url,
         bearer_token=token,
