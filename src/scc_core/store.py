@@ -139,6 +139,8 @@ class SQLiteStore:
                     UNIQUE(project_id, idempotency_key)
                 );
                 CREATE INDEX IF NOT EXISTS idx_operations_status ON operations(status);
+                CREATE INDEX IF NOT EXISTS idx_operations_runtime_execution_id
+                    ON operations(runtime_execution_id);
                 CREATE TABLE IF NOT EXISTS audit_events (
                     event_id TEXT PRIMARY KEY,
                     aggregate_type TEXT NOT NULL,
@@ -408,6 +410,28 @@ class SQLiteStore:
         if row is None:
             raise NotFoundError(f"Operation not found: {operation_id}")
         return self._operation(row)
+
+    def get_operation_by_runtime_execution_id(
+        self, runtime_execution_id: str
+    ) -> Operation:
+        """Resolve one SCC operation from its persisted runtime correlation ID."""
+        if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
+            raise ValidationError("runtime_execution_id cannot be empty")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM operations WHERE runtime_execution_id=? "
+                "ORDER BY created_at, operation_id LIMIT 2",
+                (runtime_execution_id.strip(),),
+            ).fetchall()
+        if not rows:
+            raise NotFoundError(
+                f"Operation not found for runtime execution: {runtime_execution_id}"
+            )
+        if len(rows) != 1:
+            raise ConflictError(
+                "Runtime execution ID is correlated to multiple SCC operations"
+            )
+        return self._operation(rows[0])
 
     def get_operation_request(self, operation_id: str) -> OperationRequest:
         """Recover the exact durable request for an idempotent runtime resubmission."""
