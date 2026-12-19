@@ -77,7 +77,7 @@ class CayuIPCTransport:
             )
 
     def _call(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if operation not in {"submit_task", "inspect_task", "read_artifact"}:
+        if operation not in {"health", "submit_task", "inspect_task", "read_artifact"}:
             raise ValidationError("Unsupported Cayu IPC operation")
         if not isinstance(payload, dict):
             raise ValidationError("Cayu IPC payload must be an object")
@@ -153,6 +153,20 @@ class CayuIPCTransport:
         result = response.get("result")
         if not isinstance(result, dict):
             raise RuntimeUnavailableError("Cayu IPC result must be an object")
+        return result
+
+    def health(self) -> dict[str, Any]:
+        """Verify that the CAYU 0.28.0 gateway is serving the opportunity contract."""
+        result = self._call("health", {})
+        if (
+            result.get("status") != "ok"
+            or result.get("task_type") != "scc.opportunity.evaluate"
+            or not isinstance(result.get("operations"), list)
+            or not {"submit_task", "inspect_task", "read_artifact"}.issubset(
+                set(result["operations"])
+            )
+        ):
+            raise RuntimeUnavailableError("Cayu native gateway health contract mismatch")
         return result
 
     def submit_task(self, payload: dict[str, Any]) -> dict[str, Any]:
