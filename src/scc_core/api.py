@@ -223,6 +223,45 @@ def _copilot_route(copilot_sessions, principal_id: str, method: str, path: str,
                 session_id=session_id, principal_id=principal_id,
             ), "200 OK"
 
+
+    # --- ENDPOINTS FORMALES PARA ARKI COCKPIT ---
+    if method == "POST" and path == "/v1/execution-authorizations":
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise AuthorizationError("trusted execution principal is required")
+        required = ("project_id", "plan_id", "task_id", "decision", "policy_version", "limits", "expires_at", "request_digest")
+        missing = [k for k in required if k not in body]
+        if missing: raise ValidationError(f"Missing fields: {missing}")
+        auth = governance.authorize(
+            project_id=body["project_id"], plan_id=body["plan_id"], task_id=body["task_id"],
+            principal_id=principal.principal_id, decision=body["decision"],
+            policy_version=body["policy_version"], limits=body["limits"],
+            expires_at=body["expires_at"], request_digest=body["request_digest"]
+        )
+        return asdict(auth), "201 Created"
+
+    if method == "POST" and path == "/v1/execution-dispatch-intents":
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise AuthorizationError("trusted execution principal is required")
+        required = ("authorization_id", "idempotency_key", "request_digest")
+        missing = [k for k in required if k not in body]
+        if missing: raise ValidationError(f"Missing fields: {missing}")
+        intent, created = governance.create_intent(
+            body["authorization_id"], idempotency_key=body["idempotency_key"],
+            request_digest=body["request_digest"]
+        )
+        return asdict(intent), "201 Created"
+
+    if method == "POST" and path == "/v1/budget-reservations":
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise AuthorizationError("trusted execution principal is required")
+        required = ("intent_id", "reserved_tokens")
+        missing = [k for k in required if k not in body]
+        if missing: raise ValidationError(f"Missing fields: {missing}")
+        from scc_core.budget_ledger import BudgetLedger
+        budget = BudgetLedger(service.store.database)
+        reservation, created = budget.reserve(body["intent_id"], reserved_tokens=body["reserved_tokens"])
+        return asdict(reservation), "201 Created"
+
     return {"error": "not_found"}, "404 Not Found"
 
 
@@ -591,6 +630,45 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
             idempotency_key=body["idempotency_key"],
         )
         return operation, "202 Accepted"
+
+
+    # --- ENDPOINTS FORMALES PARA ARKI COCKPIT ---
+    if method == "POST" and path == "/v1/execution-authorizations":
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise AuthorizationError("trusted execution principal is required")
+        required = ("project_id", "plan_id", "task_id", "decision", "policy_version", "limits", "expires_at", "request_digest")
+        missing = [k for k in required if k not in body]
+        if missing: raise ValidationError(f"Missing fields: {missing}")
+        auth = governance.authorize(
+            project_id=body["project_id"], plan_id=body["plan_id"], task_id=body["task_id"],
+            principal_id=principal.principal_id, decision=body["decision"],
+            policy_version=body["policy_version"], limits=body["limits"],
+            expires_at=body["expires_at"], request_digest=body["request_digest"]
+        )
+        return asdict(auth), "201 Created"
+
+    if method == "POST" and path == "/v1/execution-dispatch-intents":
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise AuthorizationError("trusted execution principal is required")
+        required = ("authorization_id", "idempotency_key", "request_digest")
+        missing = [k for k in required if k not in body]
+        if missing: raise ValidationError(f"Missing fields: {missing}")
+        intent, created = governance.create_intent(
+            body["authorization_id"], idempotency_key=body["idempotency_key"],
+            request_digest=body["request_digest"]
+        )
+        return asdict(intent), "201 Created"
+
+    if method == "POST" and path == "/v1/budget-reservations":
+        if not isinstance(principal, AuthenticatedPrincipal):
+            raise AuthorizationError("trusted execution principal is required")
+        required = ("intent_id", "reserved_tokens")
+        missing = [k for k in required if k not in body]
+        if missing: raise ValidationError(f"Missing fields: {missing}")
+        from scc_core.budget_ledger import BudgetLedger
+        budget = BudgetLedger(service.store.database)
+        reservation, created = budget.reserve(body["intent_id"], reserved_tokens=body["reserved_tokens"])
+        return asdict(reservation), "201 Created"
 
     return {"error": "not_found"}, "404 Not Found"
 
