@@ -402,8 +402,13 @@ class SCCOpportunityReconciliationAdapter:
         if authorization.decision != "ALLOW":
             raise AuthorizationError("CAYU execution was not authorized by an ALLOW decision")
         try:
+            submitted_at_text = self.governance.get_runtime_submission_recorded_at(
+                intent_id,
+                runtime_name="cayu",
+                runtime_execution_id=runtime_id,
+            )
             submitted_at = datetime.fromisoformat(
-                before.updated_at.replace("Z", "+00:00")
+                submitted_at_text.replace("Z", "+00:00")
             )
             expiry = datetime.fromisoformat(
                 authorization.expires_at.replace("Z", "+00:00")
