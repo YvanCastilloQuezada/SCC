@@ -332,6 +332,20 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         if computed_digest != intent.request_digest:
             raise AuthorizationError("Opportunity request digest does not match authorization")
 
+        from .budget_ledger import BudgetLedger
+        budget = BudgetLedger(service.store.database)
+        reserved_tokens = authorization.limits.get("max_tokens")
+        reserved_cost = authorization.limits.get("max_cost_microunits")
+        if reserved_tokens is None and reserved_cost is None:
+            raise AuthorizationError(
+                "SCC authorization must include a token or cost ceiling before dispatch"
+            )
+        budget.reserve(
+            intent_id,
+            reserved_tokens=reserved_tokens,
+            reserved_cost_microunits=reserved_cost,
+        )
+
         if intent.state == "SUBMITTED" and intent.runtime_execution_id:
             return {
                 "task_id": intent.runtime_execution_id,
