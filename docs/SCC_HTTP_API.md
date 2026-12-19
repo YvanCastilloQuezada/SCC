@@ -209,3 +209,32 @@ serialized with UTF-8, Unicode preserved, keys sorted, compact separators
 `authorization_ref`, `dispatch_intent_ref`, `request_digest`, and the CAYU
 runtime task ID are excluded. CAYU recomputes this digest before contacting SCC;
 any content change blocks execution.
+
+
+## SCC-to-CAYU opportunity dispatch
+
+A trusted SCC service may submit an authorized opportunity through
+`POST /v1/execution-dispatch-intents/{intent_id}/dispatch`. The request body
+contains exactly `project_id`, `plan_id`, `scc_task_id`, `request_id`,
+`authorization_ref`, `request_digest`, `idea`, and `context`. SCC supplies
+the path's intent ID as `dispatch_intent_ref` to CAYU.
+
+The endpoint forwards to the configured CAYU machine route. CAYU claims the
+intent with a fencing token, marks submission started, reserves the deterministic
+runtime task ID in SCC as `SUBMITTED`, and only then creates the native CAYU
+task. This ordering ensures a worker cannot see the task before SCC records the
+matching runtime identity. If task creation fails after identity reservation,
+the same deterministic task ID and immutable input are used for recovery.
+
+Required SCC service environment:
+
+- `CAYU_SCC_DISPATCH_URL`: complete CAYU route URL ending in
+  `/app/internal/scc/opportunity-evaluations`.
+- `CAYU_SCC_DISPATCH_TOKEN`: shared machine-to-machine bearer secret.
+- `CAYU_SCC_DISPATCH_TIMEOUT_SECONDS`: optional positive timeout (default 10).
+- `CAYU_SCC_DISPATCH_ALLOW_HTTP_INTERNAL=true`: explicit opt-in for non-loopback
+  internal HTTP; HTTPS is preferred.
+
+The CAYU process additionally requires `CAYU_SCC_DISPATCH_TOKEN` and the
+existing `SCC_API_BASE_URL`, `SCC_API_BEARER_TOKEN`,
+`SCC_API_TIMEOUT_SECONDS`, and `SCC_API_ALLOW_INTERNAL_HTTP` settings.
