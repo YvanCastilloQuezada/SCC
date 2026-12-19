@@ -902,9 +902,14 @@ class ExecutionGovernanceStore:
                 )
             if not row["runtime_name"] or not row["runtime_execution_id"]:
                 raise ConflictError("External runtime identity is required for reconciliation")
-            if (row["state"] == "RECONCILING" and row["claim_expires_at"]
-                    and _timestamp(row["claim_expires_at"]) > now):
-                raise ConflictError("Reconciliation is already claimed")
+            if (
+                row["state"] in {"SUBMITTED", "RECONCILING"}
+                and row["claim_expires_at"]
+                and _timestamp(row["claim_expires_at"]) > now
+            ):
+                raise ConflictError(
+                    "Submission or reconciliation lease is still active"
+                )
             token = row["fencing_token"] + 1
             lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
             now_text = now.isoformat(timespec="microseconds")
