@@ -151,6 +151,11 @@ def test_authorization_verifier_reads_and_binds_durable_scc_authorization():
         "project-001", "plan-001", "task-001", "other-principal",
         "approval-001", dict(PAYLOAD),
     ) is False
+    authorization.limits["allowed_actions"] = "opportunity.evaluate"
+    assert verifier(
+        "project-001", "plan-001", "task-001", "principal-001",
+        "approval-001", dict(PAYLOAD),
+    ) is False
 
 
 def test_authorization_verifier_denies_expired_revoked_or_underfunded_records():
