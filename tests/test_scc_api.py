@@ -13,6 +13,7 @@ from scc_core.identity import AuthenticatedPrincipal
 from scc_core.errors import ValidationError
 from scc_core.service import SCCService
 from scc_core.execution_governance import ExecutionGovernanceStore, opportunity_request_digest
+from scc_core.budget_ledger import BudgetLedger
 from scc_core.store import SQLiteStore
 from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_staging import ProjectMemoryContradictionStager
@@ -635,7 +636,7 @@ class SCCAPITests(unittest.TestCase):
             principal_id="trusted-owner-1",
             decision="ALLOW",
             policy_version="test-v1",
-            limits={},
+            limits={"max_tokens": 10000},
             expires_at="2099-01-01T00:00:00+00:00",
             request_digest=digest,
         )
@@ -703,6 +704,9 @@ class SCCAPITests(unittest.TestCase):
                 self.assertEqual(
                     submit.call_args.args[0]["dispatch_intent_ref"], intent.intent_id
                 )
+                reservation = BudgetLedger(self.service.store.database).get(intent.intent_id)
+                self.assertEqual(reservation.state, "RESERVED")
+                self.assertEqual(reservation.reserved_tokens, 10000)
 
             altered = dict(body, idea="Different content with old digest")
             with patch("scc_core.api._submit_to_cayu") as submit:
