@@ -163,6 +163,20 @@ CAYU uses these endpoints to verify the exact task before model execution. Missi
 
 ### Fenced dispatch lifecycle
 
+All four lifecycle mutation routes require both the SCC service bearer token
+and a trusted AuthenticatedPrincipal from the configured principal_resolver.
+The principal must carry the dedicated execution:worker permission. The
+resolver must authenticate the workload credential before injecting the
+principal; a request-body worker label or the shared service bearer alone is
+not an identity credential.
+
+The effective worker_id is derived from the verified principal.principal_id.
+For wire compatibility, the body still contains worker_id, but SCC treats it
+only as an assertion and rejects the request unless it exactly matches the
+authenticated principal. SCC never forwards the body value as the effective
+worker identity. Dispatch permission (execution:dispatch) does not imply
+worker permission (execution:worker).
+
 CAYU's adapter uses these operations on the same durable intent:
 
 - `POST /v1/execution-dispatch-intents/{intent_id}/claim`

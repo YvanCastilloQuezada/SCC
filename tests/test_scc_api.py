@@ -552,6 +552,21 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(denied["status"], "403 Forbidden")
         self.assertEqual(response["error"], "forbidden")
 
+        # All lifecycle mutation endpoints reject bearer-only callers.
+        lifecycle_requests = [
+            ("/claim-submission-recovery", {"worker_id": "cayu-bridge-1", "lease_seconds": 60}),
+            ("/submission-started", {"worker_id": "cayu-bridge-1", "fencing_token": 1}),
+            ("/runtime-submission", {
+                "worker_id": "cayu-bridge-1", "fencing_token": 1,
+                "runtime_name": "cayu", "runtime_execution_id": "unauthorized-task",
+                "status": "QUEUED",
+            }),
+        ]
+        for suffix, payload in lifecycle_requests:
+            denied, response = self.request("POST", path + suffix, payload)
+            self.assertEqual(denied["status"], "403 Forbidden")
+            self.assertEqual(response["error"], "forbidden")
+
         from unittest.mock import patch
         worker_app = create_app(
             self.service,
