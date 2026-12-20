@@ -91,6 +91,19 @@ def create_app(
                 result, status = _copilot_route(
                     copilot_sessions, principal.principal_id, method, path, query, body
                 )
+            elif method == "POST" and path.startswith("/v1/motor-dispatch-permits/") and path.endswith("/consume"):
+                if principal_resolver is None:
+                    raise AuthorizationError("trusted worker principal resolver is required to consume a dispatch permit")
+                principal = principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified worker principal is missing")
+                if _EXECUTION_WORKER_PERMISSION not in principal.permissions:
+                    raise AuthorizationError("principal lacks execution worker permission")
+                motor_registry.assert_principal_binding(principal)
+                result, status = _route(
+                    service, director, method, path, query, body,
+                    principal=principal, motor_registry=motor_registry
+                )
             elif method == "POST" and (
                 path == "/v1/motors"
                 or path == "/v1/motor-bindings"
@@ -330,6 +343,28 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
            query: dict[str, list[str]], body: dict[str, Any],
            *, principal: AuthenticatedPrincipal | None = None,
            motor_registry: MotorRegistry | None = None):
+    if method == "POST" and path.startswith("/v1/motor-dispatch-permits/") and path.endswith("/consume"):
+        if not isinstance(principal, AuthenticatedPrincipal) or motor_registry is None:
+            raise AuthorizationError("verified worker and SCC motor registry are required")
+        parts = path.strip("/").split("/")
+        if len(parts) != 4 or set(body) != {"intent_id", "motor_id", "request_digest"}:
+            raise ValidationError("permit consumption requires intent_id, motor_id and request_digest")
+        binding = motor_registry.assert_principal_binding(principal)
+        if body["motor_id"] != binding.motor_id:
+            raise AuthorizationError("worker cannot consume a permit for another motor")
+        permit = motor_registry.consume_dispatch_permit(
+            parts[2], body["intent_id"], body["motor_id"], body["request_digest"]
+        )
+        return {
+            "permit_id": permit["permit_id"],
+            "intent_id": permit["intent_id"],
+            "motor_id": permit["motor_id"],
+            "request_digest": permit["request_digest"],
+            "lifecycle_generation": permit["lifecycle_generation"],
+            "status": permit["status"],
+            "consumed_at": permit["consumed_at"],
+        }, "200 OK"
+
     if method == "POST" and path == "/v1/motors":
         if not isinstance(principal, AuthenticatedPrincipal) or _MOTOR_ADMIN_PERMISSION not in principal.permissions:
             raise AuthorizationError("SCC motor administrator is required")
@@ -461,9 +496,24 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         if motor_registry is None:
             raise AuthorizationError("SCC motor registry is unavailable")
         motor_registry.require_active_motor(intent.motor_id)
+        # The permit is consumed by the authenticated CAYU workload immediately
+        # before native task acceptance; SCC does not hold a DB lock over HTTP.
+        from datetime import timedelta
+        permit_id = f"permit_{intent_id}"
+        permit = motor_registry.issue_dispatch_permit(
+            permit_id, intent_id, intent.motor_id, intent.request_digest,
+            expires_at=authorization.expires_at,
+            created_by=f"{principal.issuer}:{principal.principal_id}",
+        )
+        if permit["status"] not in {"ISSUED", "CONSUMED"}:
+            raise AuthorizationError("dispatch permit is not active")
         payload = dict(body)
         payload["dispatch_intent_ref"] = intent_id
         payload["motor_id"] = intent.motor_id
+        payload["dispatch_permit_id"] = permit_id
+        payload["dispatch_permit_consume_url"] = (
+            f"/v1/motor-dispatch-permits/{permit_id}/consume"
+        )
         result = _submit_to_cayu(payload)
         if result.get("dispatch_intent_ref") != intent_id:
             raise RuntimeUnavailableError("CAYU returned a mismatched dispatch intent")
