@@ -1038,5 +1038,68 @@ class SCCAPITests(unittest.TestCase):
         finally:
             self.app = previous
 
+    def test_builtin_workload_verifier_authenticates_and_binds_lifecycle_request(self):
+        import os
+        from unittest.mock import patch
+        from scc_core.workload_auth import issue_workload_token
+
+        _, _, _, _, intent = self._create_governed_intent("builtin-workload-auth")
+        registry = MotorRegistry(self.service.store.database)
+        registry.register_motor(
+            "motor-cayu-1", "cayu-opencode-ecc", created_by="test-bootstrap"
+        )
+        registry.bind_principal(
+            "test-workload-issuer", "cayu-worker-1", "motor-cayu-1",
+            created_by="test-bootstrap",
+        )
+        secret = "unit-test-workload-secret-with-at-least-32-bytes"
+        key_config = {
+            "cayu-test-key": {
+                "secret": secret,
+                "issuer": "test-workload-issuer",
+                "principal_id": "cayu-worker-1",
+                "motor_id": "motor-cayu-1",
+                "permissions": ["execution:worker"],
+            }
+        }
+        token = issue_workload_token(
+            key_id="cayu-test-key", secret=secret,
+            issuer="test-workload-issuer", principal_id="cayu-worker-1",
+            motor_id="motor-cayu-1",
+        )
+        path = f"/v1/execution-dispatch-intents/{intent.intent_id}/claim"
+        payload = {"worker_id": "cayu-worker-1", "lease_seconds": 60}
+        with patch.dict(os.environ, {
+            "SCC_WORKLOAD_TOKEN_KEYS": json.dumps(key_config),
+            "SCC_WORKLOAD_TOKEN_AUDIENCE": "scc-workload-api",
+        }, clear=False):
+            self.app = create_app(self.service, "unit-test-token")
+            raw = json.dumps(payload).encode("utf-8")
+            environ = {
+                "REQUEST_METHOD": "POST", "PATH_INFO": path, "QUERY_STRING": "",
+                "CONTENT_LENGTH": str(len(raw)), "wsgi.input": io.BytesIO(raw),
+                "HTTP_AUTHORIZATION": "Bearer unit-test-token",
+                "HTTP_X_SCC_WORKLOAD_TOKEN": token,
+            }
+            captured = {}
+            def start_response(status, headers):
+                captured["status"] = status
+            response = b"".join(self.app(environ, start_response))
+            self.assertEqual(captured["status"], "200 OK")
+            self.assertEqual(json.loads(response)["claim_owner"], "cayu-worker-1")
+
+            # The same signed credential cannot be replayed, even with the same body.
+            raw = json.dumps(payload).encode("utf-8")
+            replay_env = dict(environ)
+            replay_env["wsgi.input"] = io.BytesIO(raw)
+            replay_env["CONTENT_LENGTH"] = str(len(raw))
+            replay = {}
+            def replay_start(status, headers):
+                replay["status"] = status
+            replay_body = b"".join(self.app(replay_env, replay_start))
+            self.assertEqual(replay["status"], "403 Forbidden")
+            self.assertEqual(json.loads(replay_body)["error"], "forbidden")
+
+
 if __name__ == "__main__":
     unittest.main()
