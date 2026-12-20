@@ -119,6 +119,34 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "403 Forbidden")
         self.assertEqual(body["error"], "forbidden")
 
+    def test_general_dispatch_requires_verified_motor_binding(self):
+        previous = self.app
+        self.app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "trusted-owner-without-motor",
+                frozenset({"execution:dispatch"}),
+                "test-issuer",
+            ),
+        )
+        try:
+            result, body = self.request(
+                "POST", "/v1/operations/dispatch",
+                {
+                    "project_id": "project-1",
+                    "plan_id": "plan-1",
+                    "task_id": "task-1",
+                    "action": "run_tests",
+                    "payload": {},
+                    "idempotency_key": "missing-motor-1",
+                },
+            )
+            self.assertEqual(result["status"], "403 Forbidden")
+            self.assertEqual(body["error"], "forbidden")
+        finally:
+            self.app = previous
+
     def test_dispatch_denied_when_authorizer_denies(self):
         self.service.authorizer = DenyAuthorizer()
         _, project = self.request("POST", "/v1/projects", {"name": "Denied"})
