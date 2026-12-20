@@ -552,6 +552,70 @@ class SCCAPITests(unittest.TestCase):
         self.assertTrue(created)
         return governance, project, task, authorization, intent
 
+    def test_motor_registry_admin_api_requires_dedicated_permission(self):
+        admin_app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "scc-admin-1", frozenset({"execution:motors:admin"}), "test-admin-issuer"
+            ),
+        )
+        previous = self.app
+        self.app = admin_app
+        try:
+            created, motor = self.request(
+                "POST", "/v1/motors",
+                {"motor_id": "motor-cayu-1", "motor_type": "cayu-opencode-ecc"},
+                principal="scc-admin-1",
+            )
+            self.assertEqual(created["status"], "201 Created")
+            self.assertEqual(motor["status"], "ACTIVE")
+
+            bound, binding = self.request(
+                "POST", "/v1/motor-bindings",
+                {
+                    "issuer": "test-worker-issuer",
+                    "principal_id": "cayu-worker-1",
+                    "motor_id": "motor-cayu-1",
+                },
+                principal="scc-admin-1",
+            )
+            self.assertEqual(bound["status"], "201 Created")
+            self.assertEqual(binding["motor_id"], "motor-cayu-1")
+
+            revoked, record = self.request(
+                "POST", "/v1/motor-bindings/revoke",
+                {
+                    "issuer": "test-worker-issuer",
+                    "principal_id": "cayu-worker-1",
+                    "reason": "test credential rotation",
+                },
+                principal="scc-admin-1",
+            )
+            self.assertEqual(revoked["status"], "200 OK")
+            self.assertEqual(record["status"], "REVOKED")
+            with self.assertRaises(Exception):
+                MotorRegistry(self.service.store.database).resolve(
+                    "test-worker-issuer", "cayu-worker-1"
+                )
+        finally:
+            self.app = previous
+
+        self.app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "ordinary-dispatcher", frozenset({"execution:dispatch"}), "test-issuer"
+            ),
+        )
+        denied, body = self.request(
+            "POST", "/v1/motors",
+            {"motor_id": "motor-forbidden", "motor_type": "opencode-ecc"},
+            principal="ordinary-dispatcher",
+        )
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
     def test_execution_authorization_read_api_returns_minimal_record(self):
         _, project, task, authorization, _ = self._create_governed_intent("authorization")
         result, body = self.request(
