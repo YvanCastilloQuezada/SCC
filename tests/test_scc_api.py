@@ -571,10 +571,12 @@ class SCCAPITests(unittest.TestCase):
         worker_app = create_app(
             self.service,
             "unit-test-token",
-            principal_resolver=lambda environ: AuthenticatedPrincipal(
-                environ.get("scc.authenticated_principal", ""),
-                frozenset({"execution:worker"}),
-                "test-worker-issuer",
+            principal_resolver=lambda environ: (
+                AuthenticatedPrincipal(
+                    environ["scc.authenticated_principal"],
+                    frozenset({"execution:worker"}),
+                    "test-worker-issuer",
+                ) if environ.get("scc.authenticated_principal") else None
             ),
         )
         previous = self.app
