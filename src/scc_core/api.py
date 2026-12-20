@@ -91,6 +91,23 @@ def create_app(
                 result, status = _copilot_route(
                     copilot_sessions, principal.principal_id, method, path, query, body
                 )
+            elif method == "POST" and (
+                path == "/v1/motors"
+                or path == "/v1/motor-bindings"
+                or path == "/v1/motor-bindings/revoke"
+                or (path.startswith("/v1/motors/") and path.endswith("/status"))
+            ):
+                if principal_resolver is None:
+                    raise AuthorizationError("trusted SCC motor administrator resolver is required")
+                principal = principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified SCC motor administrator is missing")
+                if _MOTOR_ADMIN_PERMISSION not in principal.permissions:
+                    raise AuthorizationError("principal lacks SCC motor administration permission")
+                result, status = _route(
+                    service, director, method, path, query, body,
+                    principal=principal, motor_registry=motor_registry
+                )
             elif (
                 method == "POST"
                 and path.startswith("/v1/execution-dispatch-intents/")
@@ -313,6 +330,51 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
            query: dict[str, list[str]], body: dict[str, Any],
            *, principal: AuthenticatedPrincipal | None = None,
            motor_registry: MotorRegistry | None = None):
+    if method == "POST" and path == "/v1/motors":
+        if not isinstance(principal, AuthenticatedPrincipal) or _MOTOR_ADMIN_PERMISSION not in principal.permissions:
+            raise AuthorizationError("SCC motor administrator is required")
+        if motor_registry is None or set(body) != {"motor_id", "motor_type"}:
+            raise ValidationError("motor registration requires motor_id and motor_type")
+        actor = f"{principal.issuer}:{principal.principal_id}"
+        motor = motor_registry.register_motor(
+            body["motor_id"], body["motor_type"], created_by=actor
+        )
+        return motor, "201 Created"
+
+    if method == "POST" and path == "/v1/motor-bindings":
+        if not isinstance(principal, AuthenticatedPrincipal) or _MOTOR_ADMIN_PERMISSION not in principal.permissions:
+            raise AuthorizationError("SCC motor administrator is required")
+        if motor_registry is None or set(body) != {"issuer", "principal_id", "motor_id"}:
+            raise ValidationError("motor binding requires issuer, principal_id and motor_id")
+        actor = f"{principal.issuer}:{principal.principal_id}"
+        binding = motor_registry.bind_principal(
+            body["issuer"], body["principal_id"], body["motor_id"], created_by=actor
+        )
+        return binding, "201 Created"
+
+    if method == "POST" and path == "/v1/motor-bindings/revoke":
+        if not isinstance(principal, AuthenticatedPrincipal) or _MOTOR_ADMIN_PERMISSION not in principal.permissions:
+            raise AuthorizationError("SCC motor administrator is required")
+        if motor_registry is None or set(body) != {"issuer", "principal_id", "reason"}:
+            raise ValidationError("binding revocation requires issuer, principal_id and reason")
+        actor = f"{principal.issuer}:{principal.principal_id}"
+        binding = motor_registry.revoke_binding(
+            body["issuer"], body["principal_id"], revoked_by=actor, reason=body["reason"]
+        )
+        return binding, "200 OK"
+
+    if method == "POST" and path.startswith("/v1/motors/") and path.endswith("/status"):
+        if not isinstance(principal, AuthenticatedPrincipal) or _MOTOR_ADMIN_PERMISSION not in principal.permissions:
+            raise AuthorizationError("SCC motor administrator is required")
+        parts = path.strip("/").split("/")
+        if motor_registry is None or len(parts) != 4 or set(body) != {"status", "reason"}:
+            raise ValidationError("motor status change requires motor_id, status and reason")
+        actor = f"{principal.issuer}:{principal.principal_id}"
+        motor = motor_registry.set_motor_status(
+            parts[2], body["status"], changed_by=actor, reason=body["reason"]
+        )
+        return motor, "200 OK"
+
     if method == "POST" and path.startswith("/v1/execution-dispatch-intents/") and path.endswith("/dispatch"):
         if not isinstance(principal, AuthenticatedPrincipal):
             raise AuthorizationError("trusted execution principal is required")
