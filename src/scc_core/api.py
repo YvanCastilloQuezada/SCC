@@ -66,6 +66,12 @@ def create_app(
     motor_registry = MotorRegistry(service.store.database)
     if principal_resolver is not None and not callable(principal_resolver):
         raise ValidationError("principal_resolver must be callable")
+    effective_principal_resolver = principal_resolver
+    if effective_principal_resolver is None:
+        from .workload_auth import WorkloadTokenVerifier
+        workload_verifier = WorkloadTokenVerifier.from_environment(service.store.database)
+        if workload_verifier is not None:
+            effective_principal_resolver = workload_verifier.resolve
 
     def app(environ: dict[str, Any], start_response: Callable):
         method = environ.get("REQUEST_METHOD", "GET").upper()
@@ -81,9 +87,9 @@ def create_app(
             if path.startswith("/v1/copilot/"):
                 if copilot_sessions is None:
                     raise RuntimeUnavailableError("Copilot session service is not configured")
-                if principal_resolver is None:
+                if effective_principal_resolver is None:
                     raise AuthorizationError("trusted principal resolver is not configured")
-                principal = principal_resolver(environ)
+                principal = effective_principal_resolver(environ)
                 if not isinstance(principal, AuthenticatedPrincipal):
                     raise AuthorizationError("verified principal is missing")
                 if _COPILOT_USE_PERMISSION not in principal.permissions:
@@ -92,9 +98,9 @@ def create_app(
                     copilot_sessions, principal.principal_id, method, path, query, body
                 )
             elif method == "POST" and path.startswith("/v1/motor-dispatch-permits/") and path.endswith("/consume"):
-                if principal_resolver is None:
+                if effective_principal_resolver is None:
                     raise AuthorizationError("trusted worker principal resolver is required to consume a dispatch permit")
-                principal = principal_resolver(environ)
+                principal = effective_principal_resolver(environ)
                 if not isinstance(principal, AuthenticatedPrincipal):
                     raise AuthorizationError("verified worker principal is missing")
                 if _EXECUTION_WORKER_PERMISSION not in principal.permissions:
@@ -110,9 +116,9 @@ def create_app(
                 or path == "/v1/motor-bindings/revoke"
                 or (path.startswith("/v1/motors/") and path.endswith("/status"))
             ):
-                if principal_resolver is None:
+                if effective_principal_resolver is None:
                     raise AuthorizationError("trusted SCC motor administrator resolver is required")
-                principal = principal_resolver(environ)
+                principal = effective_principal_resolver(environ)
                 if not isinstance(principal, AuthenticatedPrincipal):
                     raise AuthorizationError("verified SCC motor administrator is missing")
                 if _MOTOR_ADMIN_PERMISSION not in principal.permissions:
@@ -129,11 +135,11 @@ def create_app(
                     "/submission-started", "/runtime-submission",
                 ))
             ):
-                if principal_resolver is None:
+                if effective_principal_resolver is None:
                     raise AuthorizationError(
                         "trusted worker principal resolver is required for lifecycle mutation"
                     )
-                principal = principal_resolver(environ)
+                principal = effective_principal_resolver(environ)
                 if not isinstance(principal, AuthenticatedPrincipal):
                     raise AuthorizationError("verified worker principal is missing")
                 if _EXECUTION_WORKER_PERMISSION not in principal.permissions:
@@ -153,9 +159,9 @@ def create_app(
                     )
                 )
             ):
-                if principal_resolver is None:
+                if effective_principal_resolver is None:
                     raise AuthorizationError("trusted principal resolver is required for execution")
-                principal = principal_resolver(environ)
+                principal = effective_principal_resolver(environ)
                 if not isinstance(principal, AuthenticatedPrincipal):
                     raise AuthorizationError("verified execution principal is missing")
                 required_permission = (
