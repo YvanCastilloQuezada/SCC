@@ -63,3 +63,13 @@ require `execution:worker` plus a persisted workload binding. The trusted
 principal resolver remains a deployment-provided authentication boundary;
 this API module does not verify credentials or provision production
 administrators by itself.
+
+### Immutable authorization-to-motor binding
+
+New execution authorizations persist the exact `motor_id` evaluated by the SCC execution policy. The motor is part of the authorization record, not merely a dispatch-intent attribute. When an intent is created, SCC requires the requested motor to match the authorization's persisted motor; a missing motor binding on a legacy authorization fails closed. The intent retains the same motor binding, and the opportunity dispatch path verifies that the authorization and intent still identify the same motor before forwarding to CAYU.
+
+The authorization read projection exposes `motor_id` so downstream verifiers can compare the authorization and intent without trusting a caller-supplied destination. The request digest also includes the motor identifier for governed dispatch idempotency.
+
+Schema version 5 adds nullable `execution_authorizations.motor_id` to preserve existing records during migration. Existing authorizations are not silently assigned to a motor and cannot create a new motor-bound intent until a new authorization is issued. New governed dispatches must persist a non-empty motor identifier.
+
+This is an authorization binding, not a complete atomic motor-lifecycle fence. Suspension/revocation races between registry validation and runtime submission remain a separate hardening item.
