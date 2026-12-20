@@ -24,6 +24,7 @@ from .errors import (
     RuntimeUnavailableError, ValidationError,
 )
 from .identity import AuthenticatedPrincipal
+from .motor_registry import MotorRegistry
 from .models import OperationStatus, TaskStatus
 from .planning import PlannedTask
 from .project_director import ProjectDirectorStore
@@ -34,6 +35,7 @@ _COPILOT_USE_PERMISSION = "copilot:use"
 _EXECUTION_DISPATCH_PERMISSION = "execution:dispatch"
 _EXECUTION_RECONCILE_PERMISSION = "execution:reconcile"
 _EXECUTION_WORKER_PERMISSION = "execution:worker"
+_MOTOR_ADMIN_PERMISSION = "execution:motors:admin"
 
 
 def _json_default(value: Any) -> Any:
@@ -61,6 +63,7 @@ def create_app(
         raise ValidationError("SCC API bearer token cannot be empty")
 
     director = ProjectDirectorStore(service.store.database)
+    motor_registry = MotorRegistry(service.store.database)
     if principal_resolver is not None and not callable(principal_resolver):
         raise ValidationError("principal_resolver must be callable")
 
@@ -105,8 +108,10 @@ def create_app(
                     raise AuthorizationError("verified worker principal is missing")
                 if _EXECUTION_WORKER_PERMISSION not in principal.permissions:
                     raise AuthorizationError("principal lacks execution worker permission")
+                motor_registry.assert_principal_binding(principal)
                 result, status = _route(
-                    service, director, method, path, query, body, principal=principal
+                    service, director, method, path, query, body,
+                    principal=principal, motor_registry=motor_registry
                 )
             elif (
                 method == "POST"
@@ -130,10 +135,14 @@ def create_app(
                 if required_permission not in principal.permissions:
                     raise AuthorizationError("principal lacks required execution permission")
                 result, status = _route(
-                    service, director, method, path, query, body, principal=principal
+                    service, director, method, path, query, body,
+                    principal=principal, motor_registry=motor_registry
                 )
             else:
-                result, status = _route(service, director, method, path, query, body)
+                result, status = _route(
+                    service, director, method, path, query, body,
+                    motor_registry=motor_registry
+                )
             return _respond(start_response, status, result)
         except NotFoundError as exc:
             return _respond(start_response, "404 Not Found", {"error": str(exc)})
@@ -302,7 +311,8 @@ def _submit_to_cayu(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
            query: dict[str, list[str]], body: dict[str, Any],
-           *, principal: AuthenticatedPrincipal | None = None):
+           *, principal: AuthenticatedPrincipal | None = None,
+           motor_registry: MotorRegistry | None = None):
     if method == "POST" and path.startswith("/v1/execution-dispatch-intents/") and path.endswith("/dispatch"):
         if not isinstance(principal, AuthenticatedPrincipal):
             raise AuthorizationError("trusted execution principal is required")
@@ -384,6 +394,9 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
 
         if not intent.motor_id:
             raise AuthorizationError("Dispatch intent has no SCC motor binding")
+        if motor_registry is None:
+            raise AuthorizationError("SCC motor registry is unavailable")
+        motor_registry.require_active_motor(intent.motor_id)
         payload = dict(body)
         payload["dispatch_intent_ref"] = intent_id
         payload["motor_id"] = intent.motor_id
@@ -717,21 +730,26 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
     if method == "POST" and path == "/v1/operations/dispatch":
         if not isinstance(principal, AuthenticatedPrincipal):
             raise AuthorizationError("trusted execution principal is required")
-        required = ("project_id", "plan_id", "task_id", "action", "idempotency_key")
+        required = (
+            "project_id", "plan_id", "task_id", "action",
+            "idempotency_key", "target_motor_id",
+        )
         missing = [key for key in required if not body.get(key)]
         if missing:
             raise ValidationError(f"Missing required fields: {', '.join(missing)}")
         payload = body.get("payload", {})
         if not isinstance(payload, dict):
             raise ValidationError("payload must be a JSON object")
-        if not principal.motor_id:
-            raise AuthorizationError("verified execution principal has no SCC motor binding")
+        if motor_registry is None:
+            raise AuthorizationError("SCC motor registry is unavailable")
+        target_motor_id = body["target_motor_id"]
+        motor_registry.require_active_motor(target_motor_id)
         operation = service.dispatch(
             project_id=body["project_id"],
             plan_id=body["plan_id"],
             task_id=body["task_id"],
             principal_id=principal.principal_id,
-            motor_id=principal.motor_id,
+            motor_id=target_motor_id,
             action=body["action"],
             payload=payload,
             idempotency_key=body["idempotency_key"],
