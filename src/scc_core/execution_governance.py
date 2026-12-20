@@ -444,6 +444,8 @@ class ExecutionGovernanceStore:
             if existing is not None:
                 if existing["request_digest"] != request_digest:
                     raise ConflictError("Idempotency key reused with a different request")
+                if existing["motor_id"] != motor_id:
+                    raise ConflictError("Idempotency key reused with a different motor binding")
                 conn.commit()
                 return self._intent(existing), False
             if auth["request_digest"] != request_digest:

@@ -517,6 +517,7 @@ class SCCAPITests(unittest.TestCase):
             authorization.authorization_id,
             idempotency_key=f"governed-{suffix}",
             request_digest="a" * 64,
+            motor_id="motor-cayu-1",
         )
         self.assertTrue(created)
         return governance, project, task, authorization, intent
