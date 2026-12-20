@@ -149,6 +149,51 @@ class SCCAPITests(unittest.TestCase):
         finally:
             self.app = previous
 
+    def test_dispatcher_selects_only_registered_active_target_without_worker_binding(self):
+        from unittest.mock import patch
+
+        registry = MotorRegistry(self.service.store.database)
+        registry.register_motor(
+            "motor-cayu-1", "cayu-opencode-ecc", created_by="test-bootstrap"
+        )
+        self.app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "human-dispatcher-1", frozenset({"execution:dispatch"}), "test-dispatch-issuer"
+            ),
+        )
+        payload = {
+            "project_id": "project-1",
+            "plan_id": "plan-1",
+            "task_id": "task-1",
+            "action": "evaluate",
+            "payload": {"scope": "test"},
+            "idempotency_key": "dispatch-target-1",
+            "target_motor_id": "motor-cayu-1",
+        }
+        with patch.object(self.service, "dispatch", return_value={"accepted": True}) as dispatch:
+            result, body = self.request(
+                "POST", "/v1/operations/dispatch", payload,
+                principal="human-dispatcher-1",
+            )
+        self.assertEqual(result["status"], "202 Accepted")
+        self.assertTrue(body["accepted"])
+        self.assertEqual(dispatch.call_args.kwargs["motor_id"], "motor-cayu-1")
+        self.assertEqual(
+            dispatch.call_args.kwargs["principal_id"], "human-dispatcher-1"
+        )
+
+        payload["target_motor_id"] = "unregistered-motor"
+        with patch.object(self.service, "dispatch") as dispatch:
+            denied, response = self.request(
+                "POST", "/v1/operations/dispatch", payload,
+                principal="human-dispatcher-1",
+            )
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(response["error"], "forbidden")
+        dispatch.assert_not_called()
+
     def test_dispatch_denied_when_authorizer_denies(self):
         self.service.authorizer = DenyAuthorizer()
         _, project = self.request("POST", "/v1/projects", {"name": "Denied"})
