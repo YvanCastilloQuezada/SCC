@@ -600,7 +600,7 @@ class SCCAPITests(unittest.TestCase):
             self.assertEqual(claim_response["claim_owner"], "cayu-bridge-1")
             self.assertEqual(claim_response["fencing_token"], 1)
 
-            # Fencing still rejects a stale/different worker at the state layer.
+            # Trusted principal binding rejects a different authenticated worker.
             stale_start, _ = self.request(
                 "POST", path + "/submission-started",
                 {"worker_id": "cayu-bridge-1", "fencing_token": 1},
