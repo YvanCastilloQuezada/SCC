@@ -724,11 +724,14 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         payload = body.get("payload", {})
         if not isinstance(payload, dict):
             raise ValidationError("payload must be a JSON object")
+        if not principal.motor_id:
+            raise AuthorizationError("verified execution principal has no SCC motor binding")
         operation = service.dispatch(
             project_id=body["project_id"],
             plan_id=body["plan_id"],
             task_id=body["task_id"],
             principal_id=principal.principal_id,
+            motor_id=principal.motor_id,
             action=body["action"],
             payload=payload,
             idempotency_key=body["idempotency_key"],

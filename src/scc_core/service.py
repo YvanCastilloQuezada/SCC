@@ -50,7 +50,7 @@ class SCCService:
 
     def dispatch(
         self, *, project_id: str, plan_id: str, task_id: str,
-        principal_id: str, action: str, payload: dict[str, Any],
+        principal_id: str, motor_id: str, action: str, payload: dict[str, Any],
         idempotency_key: str,
     ):
         if self.governed_dispatch is None:
@@ -59,6 +59,7 @@ class SCCService:
             )
         return self.governed_dispatch.dispatch(
             principal_id=principal_id,
+            motor_id=motor_id,
             project_id=project_id,
             plan_id=plan_id,
             task_id=task_id,

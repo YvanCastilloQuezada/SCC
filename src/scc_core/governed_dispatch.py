@@ -40,6 +40,7 @@ class ExecutionPolicy(Protocol):
         self,
         *,
         principal_id: str,
+        motor_id: str,
         project_id: str,
         plan_id: str,
         task_id: str,
@@ -413,6 +414,9 @@ class GovernedDispatchCoordinator:
         if not isinstance(principal_id, str) or not principal_id.strip():
             raise AuthorizationError("A trusted principal is required")
 
+        if not isinstance(motor_id, str) or not motor_id.strip() or len(motor_id) > 128:
+            raise AuthorizationError("A verified SCC motor binding is required")
+
         if not isinstance(payload, dict):
             raise ValidationError("payload must be an object")
 
@@ -427,6 +431,7 @@ class GovernedDispatchCoordinator:
 
         request_data = {
             "principal_id": principal_id,
+            "motor_id": motor_id.strip(),
             "project_id": project_id,
             "plan_id": plan_id,
             "task_id": task_id,
@@ -442,6 +447,7 @@ class GovernedDispatchCoordinator:
             project_id=project_id,
             idempotency_key=idempotency_key,
             request_digest=digest,
+            motor_id=motor_id.strip(),
         )
         if existing_link is not None:
             existing_operation = self.store.get_operation(existing_link["operation_id"])
@@ -450,6 +456,7 @@ class GovernedDispatchCoordinator:
                 intent.project_id != project_id
                 or intent.idempotency_key != idempotency_key
                 or intent.request_digest != digest
+                or intent.motor_id != motor_id.strip()
                 or existing_operation.operation_id != existing_link["operation_id"]
             ):
                 raise ConflictError("Operation and dispatch intent correlation mismatch")

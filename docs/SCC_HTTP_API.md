@@ -202,7 +202,7 @@ SCC validates the current claim owner, fencing token and unexpired lease before 
 
 SCC creates the authorization and dispatch intent and owns the decision ledger. CAYU claims the intent and creates the deterministic native task only after the fenced lifecycle succeeds. CAYU's adapter does not create, renew, revoke or approve authorizations.
 
-The legacy `POST /v1/operations/dispatch` endpoint remains a separate general-purpose SCC operation API and continues to require a trusted `AuthenticatedPrincipal` with `execution:dispatch`. It is not a substitute for the SCC-CAYU opportunity dispatch-intent protocol. No direct `/dispatch` shortcut is exposed on the intent resource.
+The legacy `POST /v1/operations/dispatch` endpoint remains a separate general-purpose SCC operation API and requires a trusted `AuthenticatedPrincipal` with `execution:dispatch` and an SCC-verified `motor_id`. The motor binding is included in the canonical governed-dispatch digest, persisted on the dispatch intent, and checked on idempotent retries; it is never accepted from the request body. It is not a substitute for the SCC-CAYU opportunity dispatch-intent protocol. No direct `/dispatch` shortcut is exposed on the intent resource.
 
 
 ### Principal-authorized dispatch to CAYU
