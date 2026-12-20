@@ -582,6 +582,7 @@ class SCCAPITests(unittest.TestCase):
             plan_id=plan["plan_id"],
             task_id=task["task_id"],
             principal_id="trusted-owner-1",
+            motor_id="motor-cayu-1",
             decision="ALLOW",
             policy_version="test-v1",
             limits={},
