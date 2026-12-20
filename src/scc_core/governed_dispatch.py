@@ -496,6 +496,7 @@ class GovernedDispatchCoordinator:
             plan_id=plan_id,
             task_id=task_id,
             principal_id=principal_id,
+            motor_id=motor_id.strip(),
             decision=policy_decision.decision,
             policy_version=policy_decision.policy_version,
             limits=policy_decision.limits,
