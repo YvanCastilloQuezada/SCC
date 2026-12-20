@@ -498,7 +498,6 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         motor_registry.require_active_motor(intent.motor_id)
         # The permit is consumed by the authenticated CAYU workload immediately
         # before native task acceptance; SCC does not hold a DB lock over HTTP.
-        from datetime import timedelta
         permit_id = f"permit_{intent_id}"
         permit = motor_registry.issue_dispatch_permit(
             permit_id, intent_id, intent.motor_id, intent.request_digest,
