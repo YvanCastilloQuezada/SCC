@@ -18,6 +18,21 @@ class MotorRegistryTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_dispatch_target_must_be_registered_and_active(self):
+        motor = self.registry.require_active_motor("motor-cayu-1")
+        self.assertEqual(motor.status, "ACTIVE")
+        with self.assertRaises(AuthorizationError):
+            self.registry.require_active_motor("client-invented-motor")
+        self.registry.set_motor_status(
+            "motor-cayu-1", "SUSPENDED", changed_by="scc-admin", reason="maintenance"
+        )
+        with self.assertRaises(AuthorizationError):
+            self.registry.require_active_motor("motor-cayu-1")
+
+    def test_registry_rejects_ephemeral_memory_database(self):
+        with self.assertRaises(Exception):
+            MotorRegistry(":memory:")
+
     def test_verified_identity_resolves_only_to_persisted_motor(self):
         self.registry.bind_principal(
             "workload-issuer", "cayu-worker-1", "motor-cayu-1", created_by="scc-admin"
