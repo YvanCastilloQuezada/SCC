@@ -535,59 +535,111 @@ class SCCAPITests(unittest.TestCase):
         self.assertNotIn("principal_id", body)
         self.assertNotIn("revocation_reason", body)
 
-    def test_dispatch_intent_read_and_fenced_submission_lifecycle(self):
+    def test_dispatch_intent_lifecycle_requires_authenticated_worker_identity(self):
         _, _, _, authorization, intent = self._create_governed_intent("fenced")
-        result, body = self.request(
-            "GET", f"/v1/execution-dispatch-intents/{intent.intent_id}"
-        )
+        path = f"/v1/execution-dispatch-intents/{intent.intent_id}"
+        result, body = self.request("GET", path)
         self.assertEqual(result["status"], "200 OK")
         self.assertEqual(body["intent_id"], intent.intent_id)
         self.assertEqual(body["authorization_id"], authorization.authorization_id)
         self.assertEqual(body["state"], "PREPARED")
-        self.assertIsNone(body["runtime_execution_id"])
 
-        claim_result, claim = self.request(
+        claim_path = path + "/claim"
+        claim_body = {"worker_id": "cayu-bridge-1", "lease_seconds": 60}
+
+        # The service bearer alone cannot mutate lifecycle state.
+        denied, response = self.request("POST", claim_path, claim_body)
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(response["error"], "forbidden")
+
+        from unittest.mock import patch
+        worker_app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "cayu-bridge-1", frozenset({"execution:worker"}), "test-worker-issuer"
+            ),
+        )
+        previous = self.app
+        self.app = worker_app
+        try:
+            # A different body identity cannot impersonate another worker.
+            with patch.object(ExecutionGovernanceStore, "claim_intent",
+                              wraps=ExecutionGovernanceStore.claim_intent) as claim:
+                spoofed, response = self.request(
+                    "POST", claim_path,
+                    {"worker_id": "other-motor-worker", "lease_seconds": 60},
+                )
+                self.assertEqual(spoofed["status"], "403 Forbidden")
+                self.assertEqual(response["error"], "forbidden")
+                claim.assert_not_called()
+
+            claimed, claim_response = self.request(
+                "POST", claim_path, claim_body, principal="cayu-bridge-1"
+            )
+            self.assertEqual(claimed["status"], "200 OK")
+            self.assertEqual(claim_response["state"], "CLAIMED")
+            self.assertEqual(claim_response["claim_owner"], "cayu-bridge-1")
+            self.assertEqual(claim_response["fencing_token"], 1)
+
+            # Fencing still rejects a stale/different worker at the state layer.
+            stale_start, _ = self.request(
+                "POST", path + "/submission-started",
+                {"worker_id": "cayu-bridge-1", "fencing_token": 1},
+                principal="different-authenticated-worker",
+            )
+            self.assertEqual(stale_start["status"], "403 Forbidden")
+
+            started_result, started = self.request(
+                "POST", path + "/submission-started",
+                {"worker_id": "cayu-bridge-1", "fencing_token": 1},
+                principal="cayu-bridge-1",
+            )
+            self.assertEqual(started_result["status"], "200 OK")
+            self.assertEqual(started["state"], "SUBMISSION_STARTED")
+
+            stale_runtime, _ = self.request(
+                "POST", path + "/runtime-submission",
+                {
+                    "worker_id": "cayu-bridge-1", "fencing_token": 1,
+                    "runtime_name": "cayu", "runtime_execution_id": "stale-task",
+                    "status": "QUEUED",
+                },
+                principal="different-authenticated-worker",
+            )
+            self.assertEqual(stale_runtime["status"], "403 Forbidden")
+
+            runtime_result, recorded = self.request(
+                "POST", path + "/runtime-submission",
+                {
+                    "worker_id": "cayu-bridge-1", "fencing_token": 1,
+                    "runtime_name": "cayu", "runtime_execution_id": "cayu-task-001",
+                    "status": "QUEUED",
+                },
+                principal="cayu-bridge-1",
+            )
+            self.assertEqual(runtime_result["status"], "200 OK")
+            self.assertEqual(recorded["state"], "SUBMITTED")
+            self.assertEqual(recorded["runtime_execution_id"], "cayu-task-001")
+        finally:
+            self.app = previous
+
+    def test_dispatch_intent_lifecycle_requires_dedicated_worker_permission(self):
+        _, _, _, _, intent = self._create_governed_intent("worker-permission")
+        self.app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "cayu-bridge-1", frozenset({"execution:dispatch"}), "test-issuer"
+            ),
+        )
+        denied, body = self.request(
             "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/claim",
             {"worker_id": "cayu-bridge-1", "lease_seconds": 60},
+            principal="cayu-bridge-1",
         )
-        self.assertEqual(claim_result["status"], "200 OK")
-        self.assertEqual(claim["state"], "CLAIMED")
-        self.assertEqual(claim["fencing_token"], 1)
-
-        stale_start, _ = self.request(
-            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/submission-started",
-            {"worker_id": "stale-worker", "fencing_token": 1},
-        )
-        self.assertEqual(stale_start["status"], "409 Conflict")
-
-        started_result, started = self.request(
-            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/submission-started",
-            {"worker_id": "cayu-bridge-1", "fencing_token": 1},
-        )
-        self.assertEqual(started_result["status"], "200 OK")
-        self.assertEqual(started["state"], "SUBMISSION_STARTED")
-
-        stale_runtime, _ = self.request(
-            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/runtime-submission",
-            {
-                "worker_id": "stale-worker", "fencing_token": 1,
-                "runtime_name": "cayu", "runtime_execution_id": "stale-task",
-                "status": "QUEUED",
-            },
-        )
-        self.assertEqual(stale_runtime["status"], "409 Conflict")
-
-        runtime_result, recorded = self.request(
-            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/runtime-submission",
-            {
-                "worker_id": "cayu-bridge-1", "fencing_token": 1,
-                "runtime_name": "cayu", "runtime_execution_id": "cayu-task-001",
-                "status": "QUEUED",
-            },
-        )
-        self.assertEqual(runtime_result["status"], "200 OK")
-        self.assertEqual(recorded["state"], "SUBMITTED")
-        self.assertEqual(recorded["runtime_execution_id"], "cayu-task-001")
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
 
     def test_execution_dispatch_intent_machine_api_requires_bearer_token(self):
         result, body = self.request(

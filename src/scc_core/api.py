@@ -33,6 +33,7 @@ _MAX_BODY_BYTES = 1_048_576
 _COPILOT_USE_PERMISSION = "copilot:use"
 _EXECUTION_DISPATCH_PERMISSION = "execution:dispatch"
 _EXECUTION_RECONCILE_PERMISSION = "execution:reconcile"
+_EXECUTION_WORKER_PERMISSION = "execution:worker"
 
 
 def _json_default(value: Any) -> Any:
@@ -86,6 +87,26 @@ def create_app(
                     raise AuthorizationError("principal lacks Copilot permission")
                 result, status = _copilot_route(
                     copilot_sessions, principal.principal_id, method, path, query, body
+                )
+            elif (
+                method == "POST"
+                and path.startswith("/v1/execution-dispatch-intents/")
+                and path.endswith((
+                    "/claim", "/claim-submission-recovery",
+                    "/submission-started", "/runtime-submission",
+                ))
+            ):
+                if principal_resolver is None:
+                    raise AuthorizationError(
+                        "trusted worker principal resolver is required for lifecycle mutation"
+                    )
+                principal = principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified worker principal is missing")
+                if _EXECUTION_WORKER_PERMISSION not in principal.permissions:
+                    raise AuthorizationError("principal lacks execution worker permission")
+                result, status = _route(
+                    service, director, method, path, query, body, principal=principal
                 )
             elif (
                 method == "POST"
@@ -456,48 +477,65 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                     worker_id=f"scc-reconciler:{principal.principal_id}",
                 )
                 return adapter.reconcile(intent_id), "200 OK"
-            if method == "POST" and action in {"claim", "claim-submission-recovery"}:
-                if set(body) != {"worker_id", "lease_seconds"}:
-                    raise ValidationError(
-                        f"{action} requires worker_id and lease_seconds only"
+            if method == "POST" and action in {
+                "claim", "claim-submission-recovery",
+                "submission-started", "runtime-submission",
+            }:
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("trusted worker principal is required")
+                if _EXECUTION_WORKER_PERMISSION not in principal.permissions:
+                    raise AuthorizationError("principal lacks execution worker permission")
+
+                # worker_id is retained as a wire-compatibility assertion only.
+                # The effective worker identity always comes from trusted middleware.
+                worker_id = principal.principal_id
+                if body.get("worker_id") != worker_id:
+                    raise AuthorizationError(
+                        "worker_id must match the authenticated worker principal"
                     )
-                if action == "claim":
-                    intent = governance.claim_intent(
-                        intent_id, worker_id=body["worker_id"],
-                        lease_seconds=body["lease_seconds"],
+
+                if action in {"claim", "claim-submission-recovery"}:
+                    if set(body) != {"worker_id", "lease_seconds"}:
+                        raise ValidationError(
+                            f"{action} requires worker_id and lease_seconds only"
+                        )
+                    if action == "claim":
+                        intent = governance.claim_intent(
+                            intent_id, worker_id=worker_id,
+                            lease_seconds=body["lease_seconds"],
+                        )
+                    else:
+                        intent = governance.claim_submission_recovery(
+                            intent_id, worker_id=worker_id,
+                            lease_seconds=body["lease_seconds"],
+                        )
+                elif action == "submission-started":
+                    if set(body) != {"worker_id", "fencing_token"}:
+                        raise ValidationError(
+                            "submission-started requires worker_id and fencing_token only"
+                        )
+                    intent = governance.mark_submission_started(
+                        intent_id, worker_id=worker_id,
+                        fencing_token=body["fencing_token"],
                     )
                 else:
-                    intent = governance.claim_submission_recovery(
-                        intent_id, worker_id=body["worker_id"],
-                        lease_seconds=body["lease_seconds"],
+                    required = {
+                        "worker_id", "fencing_token", "runtime_name",
+                        "runtime_execution_id", "status",
+                    }
+                    if set(body) != required:
+                        raise ValidationError(
+                            "runtime-submission requires worker_id, fencing_token, "
+                            "runtime_name, runtime_execution_id and status only"
+                        )
+                    intent = governance.record_runtime_submission(
+                        intent_id,
+                        worker_id=worker_id,
+                        fencing_token=body["fencing_token"],
+                        runtime_name=body["runtime_name"],
+                        runtime_execution_id=body["runtime_execution_id"],
+                        status=body["status"],
                     )
-            elif method == "POST" and action == "submission-started":
-                if set(body) != {"worker_id", "fencing_token"}:
-                    raise ValidationError(
-                        "submission-started requires worker_id and fencing_token only"
-                    )
-                intent = governance.mark_submission_started(
-                    intent_id, worker_id=body["worker_id"],
-                    fencing_token=body["fencing_token"],
-                )
-            elif method == "POST" and action == "runtime-submission":
-                required = {
-                    "worker_id", "fencing_token", "runtime_name",
-                    "runtime_execution_id", "status",
-                }
-                if set(body) != required:
-                    raise ValidationError(
-                        "runtime-submission requires worker_id, fencing_token, "
-                        "runtime_name, runtime_execution_id and status only"
-                    )
-                intent = governance.record_runtime_submission(
-                    intent_id,
-                    worker_id=body["worker_id"],
-                    fencing_token=body["fencing_token"],
-                    runtime_name=body["runtime_name"],
-                    runtime_execution_id=body["runtime_execution_id"],
-                    status=body["status"],
-                )
             else:
                 intent = None
             if intent is not None:
