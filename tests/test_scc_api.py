@@ -556,16 +556,17 @@ class SCCAPITests(unittest.TestCase):
         worker_app = create_app(
             self.service,
             "unit-test-token",
-            principal_resolver=lambda _env: AuthenticatedPrincipal(
-                "cayu-bridge-1", frozenset({"execution:worker"}), "test-worker-issuer"
+            principal_resolver=lambda environ: AuthenticatedPrincipal(
+                environ.get("scc.authenticated_principal", ""),
+                frozenset({"execution:worker"}),
+                "test-worker-issuer",
             ),
         )
         previous = self.app
         self.app = worker_app
         try:
             # A different body identity cannot impersonate another worker.
-            with patch.object(ExecutionGovernanceStore, "claim_intent",
-                              wraps=ExecutionGovernanceStore.claim_intent) as claim:
+            with patch.object(ExecutionGovernanceStore, "claim_intent") as claim:
                 spoofed, response = self.request(
                     "POST", claim_path,
                     {"worker_id": "other-motor-worker", "lease_seconds": 60},
