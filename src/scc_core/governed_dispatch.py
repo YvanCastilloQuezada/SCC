@@ -323,11 +323,12 @@ class GovernedDispatchCoordinator:
         }.get(status, OperationStatus.UNKNOWN)
 
     def _evaluate_policy(
-        self, *, principal_id: str, project_id: str, plan_id: str,
+        self, *, principal_id: str, motor_id: str, project_id: str, plan_id: str,
         task_id: str, action: str, payload: dict[str, Any], digest: str,
     ) -> DispatchPolicyDecision:
         decision = self.policy.evaluate(
             principal_id=principal_id,
+            motor_id=motor_id,
             project_id=project_id,
             plan_id=plan_id,
             task_id=task_id,
@@ -399,6 +400,7 @@ class GovernedDispatchCoordinator:
         self,
         *,
         principal_id: str,
+        motor_id: str,
         project_id: str,
         plan_id: str,
         task_id: str,
@@ -447,7 +449,6 @@ class GovernedDispatchCoordinator:
             project_id=project_id,
             idempotency_key=idempotency_key,
             request_digest=digest,
-            motor_id=motor_id.strip(),
         )
         if existing_link is not None:
             existing_operation = self.store.get_operation(existing_link["operation_id"])
@@ -465,6 +466,7 @@ class GovernedDispatchCoordinator:
             }:
                 self._evaluate_policy(
                     principal_id=principal_id,
+                    motor_id=motor_id.strip(),
                     project_id=project_id,
                     plan_id=plan_id,
                     task_id=task_id,
@@ -480,6 +482,7 @@ class GovernedDispatchCoordinator:
 
         policy_decision = self._evaluate_policy(
             principal_id=principal_id,
+            motor_id=motor_id.strip(),
             project_id=project_id,
             plan_id=plan_id,
             task_id=task_id,
@@ -504,6 +507,7 @@ class GovernedDispatchCoordinator:
             authorization.authorization_id,
             idempotency_key=idempotency_key,
             request_digest=digest,
+            motor_id=motor_id.strip(),
         )
 
         existing_link = self._existing_link(
