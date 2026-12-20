@@ -106,12 +106,13 @@ class DispatchIntent:
     updated_at: str
     runtime_name: str | None
     runtime_execution_id: str | None
+    motor_id: str | None = None
 
 
 class ExecutionGovernanceStore:
     """SQLite persistence for authorization decisions and safe worker claims."""
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
     ALLOWED_LIMITS = {
         "max_concurrency", "max_task_count", "deadline_at",
         "max_wall_seconds", "max_tokens", "max_cost_microunits",
@@ -166,6 +167,7 @@ class ExecutionGovernanceStore:
                     project_id TEXT NOT NULL,
                     plan_id TEXT NOT NULL,
                     task_id TEXT NOT NULL,
+                    motor_id TEXT,
                     idempotency_key TEXT NOT NULL,
                     request_digest TEXT NOT NULL,
                     state TEXT NOT NULL CHECK(state IN (
@@ -220,9 +222,21 @@ class ExecutionGovernanceStore:
             version = int(conn.execute(
                 "SELECT value FROM governance_meta WHERE key='schema_version'"
             ).fetchone()["value"])
-            if version not in {1, 2, self.SCHEMA_VERSION}:
+            if version not in {1, 2, 3, self.SCHEMA_VERSION}:
                 raise RuntimeError(
                     f"Unsupported governance schema {version}; expected 1 or {self.SCHEMA_VERSION}"
+                )
+            if version < 4:
+                columns = {
+                    row["name"] for row in conn.execute(
+                        "PRAGMA table_info(dispatch_intents)"
+                    ).fetchall()
+                }
+                if "motor_id" not in columns:
+                    conn.execute("ALTER TABLE dispatch_intents ADD COLUMN motor_id TEXT")
+                conn.execute(
+                    "UPDATE governance_meta SET value=? WHERE key='schema_version'",
+                    (str(self.SCHEMA_VERSION),),
                 )
             if version < 3:
                 columns = {
@@ -271,7 +285,7 @@ class ExecutionGovernanceStore:
             row["request_digest"], row["state"], row["claim_owner"],
             row["claim_expires_at"], row["fencing_token"],
             row["attempt_number"], row["created_at"], row["updated_at"],
-            row["runtime_name"], row["runtime_execution_id"],
+            row["runtime_name"], row["runtime_execution_id"], row["motor_id"],
         )
 
     @classmethod
@@ -400,9 +414,15 @@ class ExecutionGovernanceStore:
 
     def create_intent(
         self, authorization_id: str, *, idempotency_key: str, request_digest: str,
+        motor_id: str | None = None,
     ) -> tuple[DispatchIntent, bool]:
         if not idempotency_key.strip() or not request_digest.strip():
             raise ValidationError("idempotency_key and request_digest are required")
+        if motor_id is not None and (
+            not isinstance(motor_id, str) or not motor_id.strip() or len(motor_id) > 128
+        ):
+            raise ValidationError("motor_id must contain 1..128 characters")
+        motor_id = motor_id.strip() if motor_id is not None else None
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             auth = conn.execute(
@@ -433,12 +453,12 @@ class ExecutionGovernanceStore:
             intent_id, now = new_id("int"), utc_now()
             conn.execute(
                 """INSERT INTO dispatch_intents(
-                    intent_id,authorization_id,project_id,plan_id,task_id,
+                    intent_id,authorization_id,project_id,plan_id,task_id,motor_id,
                     idempotency_key,request_digest,state,claim_owner,claim_expires_at,
                     fencing_token,attempt_number,created_at,updated_at
-                ) VALUES(?,?,?,?,?,?,?,'PREPARED',NULL,NULL,0,0,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,'PREPARED',NULL,NULL,0,0,?,?)""",
                 (intent_id, authorization_id, auth["project_id"], auth["plan_id"],
-                 auth["task_id"], idempotency_key, request_digest, now, now),
+                 auth["task_id"], motor_id, idempotency_key, request_digest, now, now),
             )
             self._event(conn, "dispatch_intent", intent_id,
                         "execution.dispatch_intent_prepared", {

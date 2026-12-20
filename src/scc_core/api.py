@@ -485,10 +485,16 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                     raise AuthorizationError("trusted worker principal is required")
                 if _EXECUTION_WORKER_PERMISSION not in principal.permissions:
                     raise AuthorizationError("principal lacks execution worker permission")
+                if not principal.motor_id:
+                    raise AuthorizationError("verified worker principal has no SCC motor binding")
 
                 # worker_id is retained as a wire-compatibility assertion only.
                 # The effective worker identity always comes from trusted middleware.
                 worker_id = principal.principal_id
+                governance = ExecutionGovernanceStore(service.store.database)
+                bound_intent = governance.get_intent(intent_id)
+                if not bound_intent.motor_id or bound_intent.motor_id != principal.motor_id:
+                    raise AuthorizationError("worker principal is not bound to this dispatch motor")
                 if body.get("worker_id") != worker_id:
                     raise AuthorizationError(
                         "worker_id must match the authenticated worker principal"

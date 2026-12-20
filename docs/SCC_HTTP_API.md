@@ -165,10 +165,18 @@ CAYU uses these endpoints to verify the exact task before model execution. Missi
 
 All four lifecycle mutation routes require both the SCC service bearer token
 and a trusted AuthenticatedPrincipal from the configured principal_resolver.
-The principal must carry the dedicated execution:worker permission. The
-resolver must authenticate the workload credential before injecting the
-principal; a request-body worker label or the shared service bearer alone is
-not an identity credential.
+The principal must carry the dedicated execution:worker permission and a
+verified motor_id assigned by SCC. Every dispatch intent stores its
+authoritative motor binding at creation. SCC compares the authenticated
+principal's motor_id with the persisted intent motor_id before any lifecycle
+mutation. Missing or mismatched bindings fail closed. The resolver must
+authenticate the workload credential before injecting the principal; a
+request-body worker label or the shared service bearer alone is not an identity
+credential.
+
+Legacy intents migrated without a motor_id remain unclaimable through these
+routes until SCC explicitly reauthorizes/rebinds them. No default motor is
+inferred from a worker name, endpoint, GPU, or request body.
 
 The effective worker_id is derived from the verified principal.principal_id.
 For wire compatibility, the body still contains worker_id, but SCC treats it

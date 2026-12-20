@@ -576,6 +576,7 @@ class SCCAPITests(unittest.TestCase):
                     environ["scc.authenticated_principal"],
                     frozenset({"execution:worker"}),
                     "test-worker-issuer",
+                    "motor-cayu-1",
                 ) if environ.get("scc.authenticated_principal") else None
             ),
         )
@@ -600,6 +601,22 @@ class SCCAPITests(unittest.TestCase):
             self.assertEqual(claim_response["claim_owner"], "cayu-bridge-1")
             self.assertEqual(claim_response["fencing_token"], 1)
 
+            # A correctly authenticated worker from another motor is denied.
+            cross_motor_app = create_app(
+                self.service,
+                "unit-test-token",
+                principal_resolver=lambda _env: AuthenticatedPrincipal(
+                    "cayu-bridge-1", frozenset({"execution:worker"}),
+                    "test-worker-issuer", "motor-opencode-2",
+                ),
+            )
+            self.app = cross_motor_app
+            cross_motor, _ = self.request(
+                "POST", claim_path, claim_body, principal="cayu-bridge-1"
+            )
+            self.assertEqual(cross_motor["status"], "403 Forbidden")
+
+            self.app = worker_app
             # Trusted principal binding rejects a different authenticated worker.
             stale_start, _ = self.request(
                 "POST", path + "/submission-started",
@@ -714,6 +731,7 @@ class SCCAPITests(unittest.TestCase):
             authorization.authorization_id,
             idempotency_key="opportunity-dispatch-1",
             request_digest=digest,
+            motor_id="motor-cayu-1",
         )
         body = {
             **payload,
