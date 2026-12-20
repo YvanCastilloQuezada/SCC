@@ -78,8 +78,23 @@ class MotorRegistry:
                     status TEXT NOT NULL CHECK(status IN ('ACTIVE','SUSPENDED','REVOKED')),
                     created_by TEXT NOT NULL,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    lifecycle_generation INTEGER NOT NULL DEFAULT 1 CHECK(lifecycle_generation >= 1)
                 );
+                CREATE TABLE IF NOT EXISTS motor_dispatch_permits (
+                    permit_id TEXT PRIMARY KEY,
+                    intent_id TEXT NOT NULL,
+                    motor_id TEXT NOT NULL REFERENCES execution_motors(motor_id),
+                    request_digest TEXT NOT NULL,
+                    lifecycle_generation INTEGER NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('ISSUED','CONSUMED','INVALIDATED','EXPIRED')),
+                    expires_at TEXT NOT NULL,
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    consumed_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_motor_dispatch_permits_motor_status
+                    ON motor_dispatch_permits(motor_id,status);
                 CREATE TABLE IF NOT EXISTS motor_workload_bindings (
                     binding_id TEXT PRIMARY KEY,
                     issuer TEXT NOT NULL,
@@ -113,6 +128,9 @@ class MotorRegistry:
                     BEFORE DELETE ON motor_registry_events
                     BEGIN SELECT RAISE(ABORT, 'motor registry events are append-only'); END;
             """)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(execution_motors)")}
+            if "lifecycle_generation" not in columns:
+                conn.execute("ALTER TABLE execution_motors ADD COLUMN lifecycle_generation INTEGER NOT NULL DEFAULT 1")
 
     @staticmethod
     def _event(conn: sqlite3.Connection, aggregate_type: str, aggregate_id: str,
@@ -153,6 +171,131 @@ class MotorRegistry:
         if motor.status != "ACTIVE":
             raise AuthorizationError("dispatch target motor is not active")
         return motor
+
+    def issue_dispatch_permit(self, permit_id: str, intent_id: str, motor_id: str,
+                             request_digest: str, *, expires_at: str,
+                             created_by: str) -> dict:
+        """Issue a generation-bound, single-use permit for the CAYU admission boundary.
+
+        The caller must provide a stable permit_id for retry idempotency. CAYU must
+        consume this permit immediately before accepting/creating the native task.
+        """
+        permit_id = _required(permit_id, "permit_id", 128)
+        intent_id = _required(intent_id, "intent_id", 128)
+        motor_id = _required(motor_id, "motor_id", 128)
+        request_digest = _required(request_digest, "request_digest", 128)
+        created_by = _required(created_by, "created_by", 513)
+        expires_at = _required(expires_at, "expires_at", 64)
+        try:
+            expiry = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValidationError("expires_at must be an ISO-8601 timestamp") from None
+        if expiry.tzinfo is None or expiry.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+            raise ValidationError("dispatch permit expiry must be in the future and timezone-aware")
+        now = _now()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute(
+                    "SELECT * FROM motor_dispatch_permits WHERE permit_id=?", (permit_id,)
+                ).fetchone()
+                if existing is not None:
+                    expected = (intent_id, motor_id, request_digest, expires_at, created_by)
+                    actual = (existing["intent_id"], existing["motor_id"],
+                              existing["request_digest"], existing["expires_at"],
+                              existing["created_by"])
+                    if actual != expected:
+                        raise ConflictError("dispatch permit id was reused with different content")
+                    conn.commit()
+                    return dict(existing)
+                motor = conn.execute(
+                    "SELECT status,lifecycle_generation FROM execution_motors WHERE motor_id=?",
+                    (motor_id,),
+                ).fetchone()
+                if motor is None or motor["status"] != "ACTIVE":
+                    raise AuthorizationError("dispatch target motor is not active")
+                conn.execute(
+                    """INSERT INTO motor_dispatch_permits
+                       (permit_id,intent_id,motor_id,request_digest,lifecycle_generation,
+                        status,expires_at,created_by,created_at)
+                       VALUES(?,?,?,?,?,'ISSUED',?,?,?)""",
+                    (permit_id, intent_id, motor_id, request_digest,
+                     motor["lifecycle_generation"], expires_at, created_by, now),
+                )
+                self._event(conn, "motor_dispatch_permit", permit_id, "DISPATCH_PERMIT_ISSUED",
+                            now, {"intent_id": intent_id, "motor_id": motor_id,
+                                  "lifecycle_generation": motor["lifecycle_generation"],
+                                  "expires_at": expires_at, "created_by": created_by})
+                row = conn.execute(
+                    "SELECT * FROM motor_dispatch_permits WHERE permit_id=?", (permit_id,)
+                ).fetchone()
+                conn.commit()
+                return dict(row)
+            except Exception:
+                conn.rollback()
+                raise
+
+    def consume_dispatch_permit(self, permit_id: str, intent_id: str, motor_id: str,
+                               request_digest: str) -> dict:
+        """Atomically consume a permit only while its motor generation remains ACTIVE."""
+        permit_id = _required(permit_id, "permit_id", 128)
+        intent_id = _required(intent_id, "intent_id", 128)
+        motor_id = _required(motor_id, "motor_id", 128)
+        request_digest = _required(request_digest, "request_digest", 128)
+        now = _now()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                permit = conn.execute(
+                    "SELECT * FROM motor_dispatch_permits WHERE permit_id=?", (permit_id,)
+                ).fetchone()
+                if permit is None:
+                    raise NotFoundError("dispatch permit not found")
+                if (permit["intent_id"], permit["motor_id"], permit["request_digest"]) != (
+                    intent_id, motor_id, request_digest
+                ):
+                    raise AuthorizationError("dispatch permit scope or digest mismatch")
+                if permit["status"] == "CONSUMED":
+                    conn.commit()
+                    return dict(permit)
+                if permit["status"] != "ISSUED":
+                    raise AuthorizationError("dispatch permit is not consumable")
+                expiry = datetime.fromisoformat(permit["expires_at"].replace("Z", "+00:00"))
+                motor = conn.execute(
+                    "SELECT status,lifecycle_generation FROM execution_motors WHERE motor_id=?",
+                    (motor_id,),
+                ).fetchone()
+                if expiry.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+                    conn.execute("UPDATE motor_dispatch_permits SET status='EXPIRED' WHERE permit_id=?",
+                                 (permit_id,))
+                    self._event(conn, "motor_dispatch_permit", permit_id, "DISPATCH_PERMIT_EXPIRED",
+                                now, {"motor_id": motor_id, "intent_id": intent_id})
+                    conn.commit()
+                    raise AuthorizationError("dispatch permit has expired")
+                if (motor is None or motor["status"] != "ACTIVE"
+                        or motor["lifecycle_generation"] != permit["lifecycle_generation"]):
+                    conn.execute("UPDATE motor_dispatch_permits SET status='INVALIDATED' WHERE permit_id=?",
+                                 (permit_id,))
+                    self._event(conn, "motor_dispatch_permit", permit_id,
+                                "DISPATCH_PERMIT_INVALIDATED", now,
+                                {"motor_id": motor_id, "intent_id": intent_id})
+                    conn.commit()
+                    raise AuthorizationError("dispatch permit was invalidated by motor lifecycle change")
+                conn.execute(
+                    "UPDATE motor_dispatch_permits SET status='CONSUMED',consumed_at=? WHERE permit_id=?",
+                    (now, permit_id),
+                )
+                self._event(conn, "motor_dispatch_permit", permit_id, "DISPATCH_PERMIT_CONSUMED",
+                            now, {"motor_id": motor_id, "intent_id": intent_id})
+                result = conn.execute(
+                    "SELECT * FROM motor_dispatch_permits WHERE permit_id=?", (permit_id,)
+                ).fetchone()
+                conn.commit()
+                return dict(result)
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
 
     def register_motor(self, motor_id: str, motor_type: str, *, created_by: str) -> MotorRecord:
         motor_id = _required(motor_id, "motor_id", 128)
@@ -303,13 +446,25 @@ class MotorRegistry:
                     raise NotFoundError("execution motor is not registered")
                 if row["status"] == "REVOKED" and status != "REVOKED":
                     raise ConflictError("revoked motor cannot be reactivated")
+                generation = row["lifecycle_generation"]
+                if row["status"] != status:
+                    generation += 1
                 conn.execute(
-                    "UPDATE execution_motors SET status=?,updated_at=? WHERE motor_id=?",
-                    (status, now, motor_id),
+                    "UPDATE execution_motors SET status=?,updated_at=?,lifecycle_generation=? WHERE motor_id=?",
+                    (status, now, generation, motor_id),
                 )
+                if row["status"] == "ACTIVE" and status != "ACTIVE":
+                    invalidated = conn.execute(
+                        "UPDATE motor_dispatch_permits SET status='INVALIDATED' "
+                        "WHERE motor_id=? AND status='ISSUED'", (motor_id,)
+                    ).rowcount
+                else:
+                    invalidated = 0
                 self._event(conn, "motor", motor_id, "MOTOR_STATUS_CHANGED", now,
                             {"from": row["status"], "to": status,
-                             "changed_by": changed_by, "reason": reason})
+                             "changed_by": changed_by, "reason": reason,
+                             "lifecycle_generation": generation,
+                             "invalidated_dispatch_permits": invalidated})
                 updated = conn.execute(
                     "SELECT * FROM execution_motors WHERE motor_id=?", (motor_id,)
                 ).fetchone()
