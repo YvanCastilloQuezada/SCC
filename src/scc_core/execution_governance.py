@@ -78,6 +78,7 @@ class ExecutionAuthorization:
     plan_id: str
     task_id: str
     principal_id: str
+    motor_id: str | None
     decision: str
     policy_version: str
     limits: dict[str, Any]
@@ -112,7 +113,7 @@ class DispatchIntent:
 class ExecutionGovernanceStore:
     """SQLite persistence for authorization decisions and safe worker claims."""
 
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
     ALLOWED_LIMITS = {
         "max_concurrency", "max_task_count", "deadline_at",
         "max_wall_seconds", "max_tokens", "max_cost_microunits",
@@ -149,6 +150,7 @@ class ExecutionGovernanceStore:
                     plan_id TEXT NOT NULL REFERENCES plan_revisions(plan_id),
                     task_id TEXT NOT NULL REFERENCES tasks(task_id),
                     principal_id TEXT NOT NULL,
+                    motor_id TEXT,
                     decision TEXT NOT NULL CHECK(decision IN ('ALLOW','DENY','REQUIRES_APPROVAL')),
                     policy_version TEXT NOT NULL,
                     limits_json TEXT NOT NULL,
@@ -222,7 +224,7 @@ class ExecutionGovernanceStore:
             version = int(conn.execute(
                 "SELECT value FROM governance_meta WHERE key='schema_version'"
             ).fetchone()["value"])
-            if version not in {1, 2, 3, self.SCHEMA_VERSION}:
+            if version not in {1, 2, 3, 4, self.SCHEMA_VERSION}:
                 raise RuntimeError(
                     f"Unsupported governance schema {version}; expected 1 or {self.SCHEMA_VERSION}"
                 )
@@ -234,6 +236,18 @@ class ExecutionGovernanceStore:
                 }
                 if "motor_id" not in columns:
                     conn.execute("ALTER TABLE dispatch_intents ADD COLUMN motor_id TEXT")
+                conn.execute(
+                    "UPDATE governance_meta SET value=? WHERE key='schema_version'",
+                    (str(self.SCHEMA_VERSION),),
+                )
+            if version < 5:
+                columns = {
+                    row["name"] for row in conn.execute(
+                        "PRAGMA table_info(execution_authorizations)"
+                    ).fetchall()
+                }
+                if "motor_id" not in columns:
+                    conn.execute("ALTER TABLE execution_authorizations ADD COLUMN motor_id TEXT")
                 conn.execute(
                     "UPDATE governance_meta SET value=? WHERE key='schema_version'",
                     (str(self.SCHEMA_VERSION),),
@@ -271,7 +285,7 @@ class ExecutionGovernanceStore:
     def _authorization(row: sqlite3.Row) -> ExecutionAuthorization:
         return ExecutionAuthorization(
             row["authorization_id"], row["project_id"], row["plan_id"],
-            row["task_id"], row["principal_id"], row["decision"],
+            row["task_id"], row["principal_id"], row["motor_id"], row["decision"],
             row["policy_version"], json.loads(row["limits_json"]),
             row["request_digest"], row["decided_at"], row["expires_at"],
             row["revoked_at"], row["revocation_reason"],
@@ -316,9 +330,15 @@ class ExecutionGovernanceStore:
 
     def authorize(
         self, *, project_id: str, plan_id: str, task_id: str,
-        principal_id: str, decision: str, policy_version: str,
+        principal_id: str, motor_id: str | None = None,
+        decision: str, policy_version: str,
         limits: dict[str, Any], expires_at: str, request_digest: str,
     ) -> ExecutionAuthorization:
+        if motor_id is not None and (
+            not isinstance(motor_id, str) or not motor_id.strip() or len(motor_id) > 128
+        ):
+            raise ValidationError("motor_id must contain 1..128 characters")
+        motor_id = motor_id.strip() if motor_id is not None else None
         if decision not in {"ALLOW", "DENY", "REQUIRES_APPROVAL"}:
             raise ValidationError("Invalid authorization decision")
         if not principal_id.strip() or not policy_version.strip() or not request_digest.strip():
@@ -329,7 +349,7 @@ class ExecutionGovernanceStore:
         if expiry <= now:
             raise ValidationError("Authorization expiry must be in the future")
         authorization = ExecutionAuthorization(
-            new_id("auth"), project_id, plan_id, task_id, principal_id, decision,
+            new_id("auth"), project_id, plan_id, task_id, principal_id, motor_id, decision,
             policy_version, normalized_limits, request_digest, utc_now(),
             expiry.isoformat(timespec="microseconds"), None, None,
         )
@@ -355,12 +375,12 @@ class ExecutionGovernanceStore:
                 raise AuthorizationError("Task does not belong to the project")
             conn.execute(
                 """INSERT INTO execution_authorizations(
-                    authorization_id,project_id,plan_id,task_id,principal_id,
+                    authorization_id,project_id,plan_id,task_id,principal_id,motor_id,
                     decision,policy_version,limits_json,request_digest,decided_at,
                     expires_at,revoked_at,revocation_reason
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (authorization.authorization_id, project_id, plan_id, task_id,
-                 principal_id, decision, policy_version,
+                 principal_id, motor_id, decision, policy_version,
                  json.dumps(normalized_limits, sort_keys=True, separators=(",", ":")),
                  request_digest, authorization.decided_at, authorization.expires_at,
                  None, None),
@@ -369,6 +389,7 @@ class ExecutionGovernanceStore:
                         "execution.authorization_decided", {
                             "project_id": project_id, "plan_id": plan_id,
                             "task_id": task_id, "principal_id": principal_id,
+                            "motor_id": motor_id,
                             "decision": decision, "policy_version": policy_version,
                             "request_digest": request_digest,
                         })
@@ -448,6 +469,8 @@ class ExecutionGovernanceStore:
                     raise ConflictError("Idempotency key reused with a different motor binding")
                 conn.commit()
                 return self._intent(existing), False
+            if auth["motor_id"] is None or auth["motor_id"] != motor_id:
+                raise AuthorizationError("Authorization is not bound to the requested motor")
             if auth["request_digest"] != request_digest:
                 raise AuthorizationError(
                     "Request digest does not match the authorization"
