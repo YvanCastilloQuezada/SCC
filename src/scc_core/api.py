@@ -402,6 +402,8 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
             or body.get("plan_id") != intent.plan_id
             or body.get("scc_task_id") != intent.task_id
             or body.get("request_digest") != intent.request_digest
+            or authorization.motor_id is None
+            or authorization.motor_id != intent.motor_id
         ):
             raise AuthorizationError("Dispatch payload does not match the authorized intent")
 
@@ -483,6 +485,7 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                 "project_id": authorization.project_id,
                 "plan_id": authorization.plan_id,
                 "task_id": authorization.task_id,
+                "motor_id": authorization.motor_id,
                 "decision": authorization.decision,
                 "policy_version": authorization.policy_version,
                 "limits": authorization.limits,
