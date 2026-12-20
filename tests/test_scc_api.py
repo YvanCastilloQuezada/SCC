@@ -662,6 +662,56 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(denied["status"], "403 Forbidden")
         self.assertEqual(body["error"], "forbidden")
 
+    def test_motor_dispatch_permit_consume_requires_bound_worker_and_exact_scope(self):
+        from datetime import datetime, timedelta, timezone
+        registry = MotorRegistry(self.service.store.database)
+        registry.register_motor("permit-motor-1", "cayu-opencode-ecc", created_by="test")
+        registry.register_motor("permit-motor-2", "opencode-ecc", created_by="test")
+        registry.bind_principal(
+            "permit-issuer", "cayu-worker", "permit-motor-1", created_by="test"
+        )
+        expiry = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+        registry.issue_dispatch_permit(
+            "permit-api-001", "intent-api-001", "permit-motor-1", "d" * 64,
+            expires_at=expiry, created_by="scc-dispatcher",
+        )
+        worker_app = create_app(
+            self.service, "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "cayu-worker", frozenset({"execution:worker"}),
+                "permit-issuer", "permit-motor-1",
+            ),
+        )
+        previous = self.app
+        self.app = worker_app
+        try:
+            path = "/v1/motor-dispatch-permits/permit-api-001/consume"
+            body = {
+                "intent_id": "intent-api-001", "motor_id": "permit-motor-1",
+                "request_digest": "d" * 64,
+            }
+            consumed, result = self.request("POST", path, body, principal="cayu-worker")
+            self.assertEqual(consumed["status"], "200 OK")
+            self.assertEqual(result["status"], "CONSUMED")
+            repeated, retry = self.request("POST", path, body, principal="cayu-worker")
+            self.assertEqual(repeated["status"], "200 OK")
+            self.assertEqual(retry["status"], "CONSUMED")
+            cross_motor, _ = self.request(
+                "POST", path, dict(body, motor_id="permit-motor-2"),
+                principal="cayu-worker",
+            )
+            self.assertEqual(cross_motor["status"], "403 Forbidden")
+        finally:
+            self.app = previous
+
+        bearer_only = create_app(self.service, "unit-test-token")
+        self.app = bearer_only
+        try:
+            denied, _ = self.request("POST", path, body)
+            self.assertEqual(denied["status"], "403 Forbidden")
+        finally:
+            self.app = previous
+
     def test_execution_authorization_read_api_returns_minimal_record(self):
         _, project, task, authorization, _ = self._create_governed_intent("authorization")
         result, body = self.request(
