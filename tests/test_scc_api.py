@@ -13,6 +13,7 @@ from scc_core.identity import AuthenticatedPrincipal
 from scc_core.errors import ValidationError
 from scc_core.service import SCCService
 from scc_core.execution_governance import ExecutionGovernanceStore, opportunity_request_digest
+from scc_core.motor_registry import MotorRegistry
 from scc_core.budget_ledger import BudgetLedger
 from scc_core.store import SQLiteStore
 from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
@@ -140,6 +141,7 @@ class SCCAPITests(unittest.TestCase):
                     "action": "run_tests",
                     "payload": {},
                     "idempotency_key": "missing-motor-1",
+                    "target_motor_id": "unregistered-client-choice",
                 },
             )
             self.assertEqual(result["status"], "403 Forbidden")
@@ -596,6 +598,18 @@ class SCCAPITests(unittest.TestCase):
             self.assertEqual(denied["status"], "403 Forbidden")
             self.assertEqual(response["error"], "forbidden")
 
+        registry = MotorRegistry(self.service.store.database)
+        registry.register_motor("motor-cayu-1", "cayu-opencode-ecc", created_by="test-bootstrap")
+        registry.register_motor("motor-opencode-2", "opencode-ecc", created_by="test-bootstrap")
+        registry.bind_principal(
+            "test-worker-issuer", "cayu-bridge-1", "motor-cayu-1",
+            created_by="test-bootstrap",
+        )
+        registry.bind_principal(
+            "other-worker-issuer", "cayu-bridge-1", "motor-opencode-2",
+            created_by="test-bootstrap",
+        )
+
         from unittest.mock import patch
         worker_app = create_app(
             self.service,
@@ -636,7 +650,7 @@ class SCCAPITests(unittest.TestCase):
                 "unit-test-token",
                 principal_resolver=lambda _env: AuthenticatedPrincipal(
                     "cayu-bridge-1", frozenset({"execution:worker"}),
-                    "test-worker-issuer", "motor-opencode-2",
+                    "other-worker-issuer", "motor-opencode-2",
                 ),
             )
             self.app = cross_motor_app
