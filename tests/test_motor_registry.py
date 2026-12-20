@@ -95,6 +95,56 @@ class MotorRegistryTests(unittest.TestCase):
                 "motor-cayu-1", "ACTIVE", changed_by="scc-admin", reason="not allowed"
             )
 
+    def test_dispatch_permit_is_single_use_and_scope_bound(self):
+        from datetime import datetime, timedelta, timezone
+        expiry = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+        issued = self.registry.issue_dispatch_permit(
+            "permit-001", "intent-001", "motor-cayu-1", "a" * 64,
+            expires_at=expiry, created_by="scc-dispatch",
+        )
+        self.assertEqual(issued["status"], "ISSUED")
+        consumed = self.registry.consume_dispatch_permit(
+            "permit-001", "intent-001", "motor-cayu-1", "a" * 64
+        )
+        self.assertEqual(consumed["status"], "CONSUMED")
+        # Same exact consume is idempotent for lost-response recovery.
+        repeated = self.registry.consume_dispatch_permit(
+            "permit-001", "intent-001", "motor-cayu-1", "a" * 64
+        )
+        self.assertEqual(repeated["status"], "CONSUMED")
+        with self.assertRaises(AuthorizationError):
+            self.registry.consume_dispatch_permit(
+                "permit-001", "intent-002", "motor-cayu-1", "a" * 64
+            )
+
+    def test_motor_suspension_invalidates_unconsumed_permits(self):
+        from datetime import datetime, timedelta, timezone
+        expiry = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+        self.registry.issue_dispatch_permit(
+            "permit-suspend", "intent-suspend", "motor-cayu-1", "b" * 64,
+            expires_at=expiry, created_by="scc-dispatch",
+        )
+        self.registry.set_motor_status(
+            "motor-cayu-1", "SUSPENDED", changed_by="scc-admin", reason="emergency stop"
+        )
+        with self.assertRaises(AuthorizationError):
+            self.registry.consume_dispatch_permit(
+                "permit-suspend", "intent-suspend", "motor-cayu-1", "b" * 64
+            )
+
+    def test_dispatch_permit_idempotency_rejects_changed_payload(self):
+        from datetime import datetime, timedelta, timezone
+        expiry = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+        self.registry.issue_dispatch_permit(
+            "permit-reuse", "intent-original", "motor-cayu-1", "c" * 64,
+            expires_at=expiry, created_by="scc-dispatch",
+        )
+        with self.assertRaises(ConflictError):
+            self.registry.issue_dispatch_permit(
+                "permit-reuse", "intent-other", "motor-cayu-1", "c" * 64,
+                expires_at=expiry, created_by="scc-dispatch",
+            )
+
     def test_audit_events_are_append_only(self):
         with self.assertRaises(Exception):
             with self.registry._connect() as conn:
