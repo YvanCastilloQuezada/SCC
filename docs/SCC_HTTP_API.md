@@ -91,16 +91,44 @@ and scope. Suspending or revoking a motor increments its generation and
 invalidates all still-ISSUED permits in the same transaction. Reactivation
 also changes the generation, so an old permit cannot become valid again.
 
-**Important integration boundary:** this is currently a registry primitive,
-not yet a wired HTTP endpoint or a complete dispatch gate. SCC's dispatch
-route still calls the CAYU HTTP adapter directly after an ACTIVE lookup.
-Before claiming race-free admission, the CAYU adapter must consume the
-permit through an authenticated SCC operation immediately before creating
-or accepting its deterministic native task. The permit must never be
-validated only by a prior read. A task whose permit was consumed before a
+**HTTP integration:** SCC exposes `POST /v1/motor-dispatch-permits/{permit_id}/consume`.
+It requires the trusted worker resolver, `execution:worker`, an active SCC
+workload binding and an exact motor match. The opportunity dispatch route
+issues a deterministic permit ID bound to the intent and passes that ID and
+consume path to CAYU. The CAYU adapter must call this endpoint immediately
+before creating or accepting its deterministic native task. The endpoint
+must not be replaced by a prior GET or a caller-supplied status assertion.
+
+**Remaining integration boundary:** SCC-CAYU PR #7 has not yet been updated
+to consume this permit. Until that adapter change is implemented and tested,
+the end-to-end dispatch gate is incomplete and the race-free admission
+guarantee must not be claimed. A task whose permit was consumed before a
 subsequent motor suspension was validly admitted; stopping already accepted
 work requires a separate cancellation/revocation protocol.
 
 This design deliberately does not hold an SCC SQLite transaction open
 across network I/O and does not duplicate CAYU's native task store, worker
 leases or recovery journal.
+
+
+### Permit consumption endpoint
+
+`POST /v1/motor-dispatch-permits/{permit_id}/consume`
+
+The trusted workload principal must carry `execution:worker` and resolve
+through SCC's active issuer/subject-to-motor binding. Request body is exactly:
+
+```json
+{
+  "intent_id": "<SCC dispatch intent>",
+  "motor_id": "<SCC-bound motor>",
+  "request_digest": "<canonical request digest>"
+}
+```
+
+The path permit ID and all three body values must match the persisted permit.
+The worker's SCC-bound motor must equal the request motor. Consumption is
+atomic; exact retries return the already-consumed record, while mismatches,
+expired permits, invalidated permits and cross-motor attempts fail closed.
+The endpoint returns the permit ID, scope, generation, status and consumption
+timestamp. It does not create or execute a CAYU task.
