@@ -510,9 +510,6 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         payload["dispatch_intent_ref"] = intent_id
         payload["motor_id"] = intent.motor_id
         payload["dispatch_permit_id"] = permit_id
-        payload["dispatch_permit_consume_url"] = (
-            f"/v1/motor-dispatch-permits/{permit_id}/consume"
-        )
         result = _submit_to_cayu(payload)
         if result.get("dispatch_intent_ref") != intent_id:
             raise RuntimeUnavailableError("CAYU returned a mismatched dispatch intent")
