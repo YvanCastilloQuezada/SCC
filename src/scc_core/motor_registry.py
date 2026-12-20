@@ -55,8 +55,9 @@ class MotorRegistry:
 
     def __init__(self, database: str | Path) -> None:
         self.database = str(database)
-        if self.database != ":memory:":
-            Path(self.database).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        if self.database == ":memory:":
+            raise ValidationError("MotorRegistry requires the canonical file-backed SCC database")
+        Path(self.database).expanduser().parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
@@ -138,6 +139,20 @@ class MotorRegistry:
             row["status"], row["created_by"], row["created_at"], row["revoked_by"],
             row["revoked_at"], row["revocation_reason"],
         )
+
+    def require_active_motor(self, motor_id: str) -> MotorRecord:
+        """Resolve a dispatch target only when SCC has an active registered motor."""
+        motor_id = _required(motor_id, "motor_id", 128)
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM execution_motors WHERE motor_id=?", (motor_id,)
+            ).fetchone()
+        if row is None:
+            raise AuthorizationError("dispatch target motor is not registered")
+        motor = self._motor(row)
+        if motor.status != "ACTIVE":
+            raise AuthorizationError("dispatch target motor is not active")
+        return motor
 
     def register_motor(self, motor_id: str, motor_type: str, *, created_by: str) -> MotorRecord:
         motor_id = _required(motor_id, "motor_id", 128)
@@ -275,7 +290,7 @@ class MotorRegistry:
         motor_id = _required(motor_id, "motor_id", 128)
         changed_by = _required(changed_by, "changed_by", 256)
         reason = _required(reason, "reason", 512)
-        if status not in {"ACTIVE", "SUSPENDED", "REVOKED"}:
+        if not isinstance(status, str) or status not in {"ACTIVE", "SUSPENDED", "REVOKED"}:
             raise ValidationError("status must be ACTIVE, SUSPENDED or REVOKED")
         now = _now()
         with closing(self._connect()) as conn:
