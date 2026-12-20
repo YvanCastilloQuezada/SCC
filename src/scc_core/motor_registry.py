@@ -157,7 +157,7 @@ class MotorRegistry:
     def register_motor(self, motor_id: str, motor_type: str, *, created_by: str) -> MotorRecord:
         motor_id = _required(motor_id, "motor_id", 128)
         motor_type = _required(motor_type, "motor_type", 64)
-        created_by = _required(created_by, "created_by", 256)
+        created_by = _required(created_by, "created_by", 513)
         now = _now()
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -251,7 +251,7 @@ class MotorRegistry:
                        reason: str) -> MotorBinding:
         issuer = _required(issuer, "issuer", 256)
         principal_id = _required(principal_id, "principal_id", 256)
-        revoked_by = _required(revoked_by, "revoked_by", 256)
+        revoked_by = _required(revoked_by, "revoked_by", 513)
         reason = _required(reason, "reason", 512)
         now = _now()
         with closing(self._connect()) as conn:
@@ -288,7 +288,7 @@ class MotorRegistry:
     def set_motor_status(self, motor_id: str, status: str, *, changed_by: str,
                          reason: str) -> MotorRecord:
         motor_id = _required(motor_id, "motor_id", 128)
-        changed_by = _required(changed_by, "changed_by", 256)
+        changed_by = _required(changed_by, "changed_by", 513)
         reason = _required(reason, "reason", 512)
         if not isinstance(status, str) or status not in {"ACTIVE", "SUSPENDED", "REVOKED"}:
             raise ValidationError("status must be ACTIVE, SUSPENDED or REVOKED")
