@@ -25,3 +25,41 @@ administrator with a dedicated `execution:motors:admin` permission in the
 API integration. Bootstrap credentials and their secure delivery are
 deployment concerns and are not embedded in the repository. No default
 binding is inferred from worker name, model endpoint, GPU or request body.
+
+
+## Motor Registry HTTP control plane
+
+The API initializes `MotorRegistry` against the same file-backed SQLite
+database used by `SCCService`. Worker lifecycle mutation is rejected unless
+the trusted principal resolver authenticates the workload and
+`assert_principal_binding` confirms that its issuer/subject maps to the
+same active motor persisted on the dispatch intent. A caller-supplied
+`motor_id` or worker name is not identity evidence.
+
+Motor administration requires the separate
+`execution:motors:admin` permission:
+
+- `POST /v1/motors`: `{ "motor_id", "motor_type" }`
+- `POST /v1/motor-bindings`: `{ "issuer", "principal_id", "motor_id" }`
+- `POST /v1/motor-bindings/revoke`: `{ "issuer", "principal_id", "reason" }`
+- `POST /v1/motors/{motor_id}/status`: `{ "status", "reason" }`
+
+The audit actor is derived from the authenticated principal's issuer and
+subject, never from request JSON. No self-enrollment endpoint exists.
+
+For general operation dispatch, the request's `target_motor_id` is only a
+requested destination. SCC first requires that destination to exist and be
+ACTIVE in the registry, then passes the exact destination to the injected
+execution policy. The policy must independently authorize that motor for
+the principal, project, plan, task, action and request digest. A registry
+lookup alone is not a dispatch authorization. For the opportunity-intent
+route, the target comes from the already-persisted `DispatchIntent.motor_id`,
+not from the dispatch request body, and SCC checks that motor is ACTIVE
+before submitting to CAYU.
+
+A dispatcher principal is not required to be a worker principal and need
+not carry a workload motor binding. Worker lifecycle endpoints still
+require `execution:worker` plus a persisted workload binding. The trusted
+principal resolver remains a deployment-provided authentication boundary;
+this API module does not verify credentials or provision production
+administrators by itself.
