@@ -382,8 +382,11 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         if intent.state not in {"PREPARED", "CLAIMED", "SUBMISSION_STARTED", "UNKNOWN"}:
             raise ConflictError("Dispatch intent is not in a dispatchable state")
 
+        if not intent.motor_id:
+            raise AuthorizationError("Dispatch intent has no SCC motor binding")
         payload = dict(body)
         payload["dispatch_intent_ref"] = intent_id
+        payload["motor_id"] = intent.motor_id
         result = _submit_to_cayu(payload)
         if result.get("dispatch_intent_ref") != intent_id:
             raise RuntimeUnavailableError("CAYU returned a mismatched dispatch intent")
@@ -426,6 +429,7 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                 "project_id": intent.project_id,
                 "plan_id": intent.plan_id,
                 "task_id": intent.task_id,
+                "motor_id": intent.motor_id,
                 "idempotency_key": intent.idempotency_key,
                 "request_digest": intent.request_digest,
                 "state": intent.state,

@@ -157,7 +157,7 @@ All endpoints below require the SCC service bearer token configured on the SCC A
   - Returns the minimal verification projection: authorization ID, project, plan, task, decision, policy version, limits, request digest, decision/expiry timestamps and revocation timestamp.
   - Does not expose the principal ID or free-text revocation reason.
 - `GET /v1/execution-dispatch-intents/{intent_id}`
-  - Returns the durable intent identity, authorization reference, project/plan/task scope, idempotency key, request digest, state, fencing token, attempt number and runtime identity.
+  - Returns the durable intent identity, authorization reference, project/plan/task scope, SCC-assigned `motor_id`, idempotency key, request digest, state, fencing token, attempt number and runtime identity.
 
 CAYU uses these endpoints to verify the exact task before model execution. Missing, expired, revoked, mismatched or unavailable authorization state must fail closed.
 
@@ -211,7 +211,7 @@ The legacy `POST /v1/operations/dispatch` endpoint remains a separate general-pu
   - Requires the SCC API bearer token and a trusted `AuthenticatedPrincipal` with `execution:dispatch`.
   - The request body is limited to `project_id`, `plan_id`, `scc_task_id`, `request_id`, `authorization_ref`, `request_digest`, `idea` and `context`.
   - SCC checks the durable intent and authorization scope, ALLOW decision, expiry, revocation state and canonical request digest before making the CAYU call.
-  - SCC adds the path-bound `dispatch_intent_ref` and sends the request to the configured CAYU machine route using `CAYU_SCC_DISPATCH_URL` and `CAYU_SCC_DISPATCH_TOKEN`.
+  - SCC adds the path-bound `dispatch_intent_ref` and the persisted SCC-assigned `motor_id`; callers cannot override either value. It sends the request to the configured CAYU machine route using `CAYU_SCC_DISPATCH_URL` and `CAYU_SCC_DISPATCH_TOKEN`.
   - A previously submitted intent with a persisted runtime ID returns that same identity; it does not create a replacement task.
   - A CAYU receipt with a mismatched intent, missing task ID or non-SUBMITTED status is treated as runtime-unavailable and must be reconciled, not blindly retried under a new intent.
 
