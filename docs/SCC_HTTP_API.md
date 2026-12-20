@@ -73,3 +73,34 @@ The authorization read projection exposes `motor_id` so downstream verifiers can
 Schema version 5 adds nullable `execution_authorizations.motor_id` to preserve existing records during migration. Existing authorizations are not silently assigned to a motor and cannot create a new motor-bound intent until a new authorization is issued. New governed dispatches must persist a non-empty motor identifier.
 
 This is an authorization binding, not a complete atomic motor-lifecycle fence. Suspension/revocation races between registry validation and runtime submission remain a separate hardening item.
+
+
+## Generation-bound motor dispatch permits (registry primitive)
+
+The Motor Registry now persists a lifecycle generation on each motor and
+single-use dispatch permits in the canonical SCC database. A permit binds
+an immutable permit ID, dispatch-intent ID, motor ID, request digest, motor
+generation, expiry and creator. Reissuing the same permit ID with identical
+content is idempotent; reusing it with different content is a conflict.
+
+Issuance is serialized with motor status changes using SQLite
+`BEGIN IMMEDIATE`. A permit can be consumed only while the motor remains
+ACTIVE and its lifecycle generation still matches the generation captured
+at issuance. Consumption is atomic and idempotent for the exact same permit
+and scope. Suspending or revoking a motor increments its generation and
+invalidates all still-ISSUED permits in the same transaction. Reactivation
+also changes the generation, so an old permit cannot become valid again.
+
+**Important integration boundary:** this is currently a registry primitive,
+not yet a wired HTTP endpoint or a complete dispatch gate. SCC's dispatch
+route still calls the CAYU HTTP adapter directly after an ACTIVE lookup.
+Before claiming race-free admission, the CAYU adapter must consume the
+permit through an authenticated SCC operation immediately before creating
+or accepting its deterministic native task. The permit must never be
+validated only by a prior read. A task whose permit was consumed before a
+subsequent motor suspension was validly admitted; stopping already accepted
+work requires a separate cancellation/revocation protocol.
+
+This design deliberately does not hold an SCC SQLite transaction open
+across network I/O and does not duplicate CAYU's native task store, worker
+leases or recovery journal.
