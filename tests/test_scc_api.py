@@ -154,6 +154,33 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "403 Forbidden")
         self.assertEqual(body["error"], "forbidden")
 
+    def test_budget_attribution_api_requires_explicit_read_permission(self):
+        from scc_core.identity import AuthenticatedPrincipal
+
+        current = {
+            "principal": AuthenticatedPrincipal(
+                "worker", frozenset({"execution:worker"}), "test-issuer"
+            )
+        }
+        self.app = create_app(
+            self.service, "unit-test-token",
+            principal_resolver=lambda _env: current["principal"],
+        )
+        denied, body = self.request("GET", "/v1/budget/attribution")
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
+        current["principal"] = AuthenticatedPrincipal(
+            "auditor", frozenset({"execution:budget:read"}), "test-issuer"
+        )
+        allowed, report = self.request("GET", "/v1/budget/attribution")
+        self.assertEqual(allowed["status"], "200 OK")
+        self.assertEqual(report["groups"], [])
+        self.assertEqual(
+            report["provider_model_attribution"],
+            "unavailable_without_verified_provider_receipt",
+        )
+
     def test_authentication_required(self):
         result, body = self.request(token="")
         self.assertEqual(result["status"], "401 Unauthorized")
