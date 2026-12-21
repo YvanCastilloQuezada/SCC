@@ -36,6 +36,7 @@ La primera base ejecutable vive en `src/scc_core`:
 - `model_gateway.py`: adaptador HTTP OpenAI-compatible para modelos locales/hosted; SCC conserva la ejecución de herramientas.
 - `copilot_memory.py`: sesiones persistentes aisladas por principal, memoria conversacional acotada y mensajes append-only.
 - [Fundación SCC Copilot](docs/SCC_COPILOT.md): contrato de modelo, gateway compatible, Project Intelligence, memoria persistente y límites de seguridad.
+- [Contrato de memoria de proyectos y Copilot](docs/SCC_PROJECT_MEMORY_AND_COPILOT_CONTRACT.md): implementación, persistencia, procedencia, límites y contraste con CAYU.
 - Consultas paginadas y acotadas: proyectos, tareas, operaciones, objetivos y revisiones de planes; recuperación de tareas ordenadas por dependencias.
 - [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): referencia histórica; no usar para la integración 0.28.0.
 - [Contrato SCC-CAYU](docs/SCC_CAYU_ADAPTER_CONTRACT.md): autoridad, IPC nativo, artefactos y verificación.
