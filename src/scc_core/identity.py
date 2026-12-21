@@ -18,6 +18,8 @@ class AuthenticatedPrincipal:
     permissions: frozenset[str]
     issuer: str
     motor_id: str | None = None
+    credential_key_id: str | None = None
+    credential_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
         if (not isinstance(self.principal_id, str)
@@ -46,3 +48,15 @@ class AuthenticatedPrincipal:
         object.__setattr__(
             self, "permissions", frozenset(item.strip() for item in self.permissions)
         )
+        if self.credential_key_id is not None and (
+            not isinstance(self.credential_key_id, str)
+            or not self.credential_key_id.strip()
+            or len(self.credential_key_id) > 64
+        ):
+            raise ValidationError("credential_key_id is invalid")
+        if self.credential_fingerprint is not None and (
+            not isinstance(self.credential_fingerprint, str)
+            or len(self.credential_fingerprint) != 64
+            or any(char not in "0123456789abcdef" for char in self.credential_fingerprint)
+        ):
+            raise ValidationError("credential_fingerprint must be lowercase SHA-256 hex")
