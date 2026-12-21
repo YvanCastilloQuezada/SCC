@@ -84,7 +84,28 @@ def create_app(
         try:
             body = _read_json_body(environ) if method in {"POST", "PUT", "PATCH"} else {}
             query = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=False)
-            if path == "/v1/federated-peers" or path.startswith("/v1/federated-peers/") or path == "/v1/federation/authorize":
+            if path == "/v1/budget/attribution" and method == "GET":
+                if effective_principal_resolver is None:
+                    raise AuthorizationError("trusted budget reader resolver is required")
+                principal = effective_principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified budget reader is missing")
+                if "execution:budget:read" not in principal.permissions:
+                    raise AuthorizationError("principal lacks budget read permission")
+                from .budget_ledger import BudgetLedger
+                project_id = query.get("project_id", [None])[0]
+                result = {
+                    "project_id": project_id,
+                    "groups": BudgetLedger(service.store.database).usage_attribution(
+                        project_id=project_id
+                    ),
+                    "attribution_dimensions": [
+                        "project_id", "principal_id", "motor_id", "reservation_state"
+                    ],
+                    "provider_model_attribution": "unavailable_without_verified_provider_receipt",
+                }
+                status = "200 OK"
+            elif path == "/v1/federated-peers" or path.startswith("/v1/federated-peers/") or path == "/v1/federation/authorize":
                 if effective_principal_resolver is None:
                     raise AuthorizationError("trusted federation principal resolver is required")
                 principal = effective_principal_resolver(environ)
