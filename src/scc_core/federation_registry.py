@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from .errors import ConflictError, NotFoundError, ValidationError
 from .models import new_id, utc_now
+from .store import SQLiteStore
 
 _KEY_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
@@ -59,6 +60,7 @@ class FederatedPeerRegistry:
         if self.database == ":memory:":
             raise ValidationError("Federated peer registry requires a file-backed canonical database")
         Path(self.database).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        SQLiteStore(self.database)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
