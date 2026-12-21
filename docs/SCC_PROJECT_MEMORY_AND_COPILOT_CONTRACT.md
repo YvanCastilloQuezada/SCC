@@ -210,7 +210,7 @@ The 0.28.0 IPC integration is a separate contract in `docs/SCC_CAYU_ADAPTER_CONT
 3. **Source reference vs source bytes:** registry stores metadata and digest, not source bytes. Ensure referenced artifacts remain access-controlled and recoverable.
 4. **Reviewer identity:** reviewer strings in the contradiction corpus/queue are metadata unless bound to authenticated SCC principals and policy.
 5. **Lexical retrieval limits:** shared words can retrieve irrelevant/outdated items; no confidence calibration or semantic relevance benchmark is established.
-6. **Freshness and supersession:** retrieval must avoid presenting superseded records as current; verify the implementation's supersession filter before broadening retrieval. The inspected Copilot retrieval call currently uses `search_memory()`; its selection behavior must be covered by tests for superseded items.
+6. **Freshness and supersession:** `search_memory()` excludes records referenced by another item's `supersedes_memory_id`. This protects retrieval from superseded records at the store-query layer. Still add/confirm a Copilot-level regression test and handle cycles/branching or competing successors as explicit data-integrity concerns; do not infer that the chain resolves all temporal validity or contradictory facts.
 7. **Prompt injection:** retrieved memory is untrusted data and marked as such; preserve this boundary for every future source and tool result.
 8. **CAYU version drift:** do not import internal APIs from vendored 0.27.0 as if they were 0.28.0 public contracts.
 
@@ -220,7 +220,7 @@ Source and focused test files were inspected on the PR #7 head listed above. Thi
 
 ## 9. Next investigation sequence
 
-1. Inspect exact `search_memory()` semantics and add/verify tests that superseded items are excluded from Copilot retrieval.
+1. Add/verify Copilot-level regression tests proving superseded items are excluded from retrieved prompt context (the underlying store query already excludes them).
 2. Map every project-memory table to its initializer/owner, schema version, migration behavior and backup/restore contract.
 3. Trace API authorization for every Copilot and project-memory endpoint; close project ACL gap.
 4. Determine which sources should enter project memory: uploaded docs, repository findings, task/operation receipts, decisions, conversations and external sources. Each needs explicit capture, provenance and review policy.
