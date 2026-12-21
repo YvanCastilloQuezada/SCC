@@ -69,3 +69,9 @@ The resulting chain is:
 This is a separate relationship from ingestion/extractor lineage. Existing `project_contradiction_evidence_lineage` remains candidate-to-ingestion lineage; the new table does not overload its candidate foreign key or imply that a memory record is itself a candidate.
 
 Legacy memories without candidate-acceptance lineage retain their source evidence where resolvable, but SCC does not fabricate an acceptance relationship. A source-only evidence record is not proof of candidate acceptance. The contradiction remains pending human review and no review label is assigned by staging.
+
+## Copilot consumption boundary
+
+SCC Copilot consumes accepted project-memory records as bounded, provenance-bearing historical context. It does not ingest its own conversation transcript into accepted memory, does not accept candidates, and does not convert model output or CAYU runtime output into project truth. The current retrieval implementation is lexical and bounded; consult [SCC Project Memory and Copilot Contract](SCC_PROJECT_MEMORY_AND_COPILOT_CONTRACT.md) for exact limits, source paths and gaps.
+
+Project memory remains SCC-owned institutional knowledge. CAYU session/transcript/knowledge stores remain runtime-owned operational context. They are complementary, not duplicate stores. Runtime-derived learning must cross an explicit SCC ingestion and human-review/acceptance path before becoming canonical project memory.
