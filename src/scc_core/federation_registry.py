@@ -89,7 +89,7 @@ class FederatedPeerRegistry:
                     status TEXT NOT NULL CHECK(status IN ('ACTIVE','SUSPENDED','REVOKED')),
                     registered_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    UNIQUE(issuer, subject),
+                    UNIQUE(issuer, subject)
                 );
                 CREATE INDEX IF NOT EXISTS idx_federated_peers_status
                     ON federated_peers(status, updated_at);
