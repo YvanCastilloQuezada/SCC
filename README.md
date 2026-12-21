@@ -45,7 +45,7 @@ See [Documentation and Evidence Index](docs/DOCUMENTATION-AND-EVIDENCE-INDEX.md)
 
 ## Documentation
 
-The `docs/` directory contains architecture, runtime contracts, domain model, project memory, API, security and acceptance records. Start with the Documentation and Evidence Index before repeating a repository audit.
+Start with the [Documentation and Evidence Index](docs/DOCUMENTATION-AND-EVIDENCE-INDEX.md) before repeating a repository audit. It tracks canonical topic documents, stacked PR dependencies, validation evidence, stale descriptions and next work. The `docs/` directory contains architecture, runtime contracts, domain model, project memory, API, security and acceptance records.
 
 ## License
 
