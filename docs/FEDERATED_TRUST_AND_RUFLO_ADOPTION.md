@@ -125,3 +125,16 @@ with `federation:admin` does not automatically receive access to project
 resources. A successful federation authorization is a scoped trust decision,
 not permission to bypass ordinary SCC project, execution, budget or CAYU
 dispatch controls.
+
+## Budget attribution projection
+
+`BudgetLedger.usage_attribution()` provides a read-only projection over the
+existing settled/reserved ledger. It groups token and cost amounts by project,
+authenticated execution principal, motor and reservation state. The protected
+`GET /v1/budget/attribution` endpoint requires the explicit
+`execution:budget:read` permission and optionally filters by project ID.
+
+Provider/model attribution is deliberately reported as unavailable until SCC
+receives a trusted provider usage receipt with those fields. The implementation
+does not infer provider or model from a motor label, endpoint URL, or agent name.
+No second accounting ledger is created.
