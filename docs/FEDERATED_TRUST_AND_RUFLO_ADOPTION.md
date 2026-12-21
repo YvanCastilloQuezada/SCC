@@ -91,3 +91,37 @@ policy, wildcard rejection, capability enforcement, suspension, terminal
 revocation and append-only events. These tests are committed but have not been
 executed in the target environment. No live federation, remote signature
 verification, peer-to-peer transport or production deployment is claimed.
+
+## Authenticated HTTP API
+
+The SCC WSGI API exposes the registry only after its normal bearer boundary and
+a verified workload principal have both succeeded:
+
+- `POST /v1/federated-peers` — requires `federation:admin`; registers a peer
+  with an explicit issuer, subject, endpoint, credential key ID/fingerprint,
+  project list and capability list.
+- `GET /v1/federated-peers` — requires `federation:admin`; lists peer
+  metadata. Credential fingerprints are never returned.
+- `POST /v1/federated-peers/{peer_id}/status` — requires
+  `federation:admin`; suspends or revokes a peer with a reason.
+- `GET /v1/federation/authorize?project_id=...&capability=...` — requires
+  `federation:access`; binds the verified workload issuer, subject, key ID
+  and SHA-256 fingerprint to the registered peer and checks the exact scope.
+
+The workload verifier now carries the verified key ID and SHA-256 fingerprint
+in the in-process `AuthenticatedPrincipal` contract. The raw credential secret
+is not included in the principal or API response. These values are populated
+only by `WorkloadTokenVerifier.resolve`; custom principal resolvers must
+provide equivalent verified fields before they can authorize federated access.
+
+### Required workload permissions
+
+- SCC administrators: `federation:admin` for peer registration, listing,
+  suspension and revocation.
+- Federated workload: `federation:access` for project/capability checks.
+
+A caller with `federation:access` cannot register or modify trust. A caller
+with `federation:admin` does not automatically receive access to project
+resources. A successful federation authorization is a scoped trust decision,
+not permission to bypass ordinary SCC project, execution, budget or CAYU
+dispatch controls.
