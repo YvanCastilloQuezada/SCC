@@ -7,7 +7,7 @@ SCC's workload verifier and then apply this registry's scope decision.
 """
 from __future__ import annotations
 
-import hashlib
+import hmac
 import json
 import re
 import sqlite3
@@ -90,7 +90,6 @@ class FederatedPeerRegistry:
                     registered_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     UNIQUE(issuer, subject),
-                    UNIQUE(peer_id, peer_id)
                 );
                 CREATE INDEX IF NOT EXISTS idx_federated_peers_status
                     ON federated_peers(status, updated_at);
@@ -256,8 +255,7 @@ class FederatedPeerRegistry:
         if peer.status != "ACTIVE":
             raise ConflictError("Federated peer is not active")
         if (peer.credential_key_id != credential_key_id
-                or not hashlib.sha256(peer.credential_fingerprint.encode()).digest()
-                == hashlib.sha256(credential_fingerprint.encode()).digest()):
+                or not hmac.compare_digest(peer.credential_fingerprint, credential_fingerprint)):
             raise ConflictError("Federated peer credential binding does not match")
         if project_id not in peer.project_ids:
             raise ConflictError("Federated peer is not scoped to this project")
