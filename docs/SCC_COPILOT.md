@@ -213,3 +213,14 @@ the smoke test adds evidence of a successful plain-text inference. Neither
 establishes tool-call compatibility, GPU readiness, model quality, production
 authentication, project ACLs, or production security. Those remain separate
 acceptance gates.
+
+## Canonical project-memory contract (2026-12-21)
+
+The detailed source map, physical tables, evidence lifecycle, CAYU comparison, security limits and remaining work are maintained in [SCC Project Memory and Copilot Contract](SCC_PROJECT_MEMORY_AND_COPILOT_CONTRACT.md). Read that document before extending Copilot or memory.
+
+Important implementation boundaries:
+- Copilot conversation history (`copilot_sessions`, `copilot_messages`) is not accepted project memory.
+- Project-bound sessions provide data scoping, not a complete project-membership ACL. Production use requires trusted project authorization at session creation and every scoped access.
+- Copilot retrieval is bounded lexical retrieval of accepted project records, not semantic search or a complete project context engine.
+- Document ingestion produces PROPOSED candidates; only explicit human review/acceptance creates canonical memory.
+- The vendored runtime is CAYU 0.27.0. The separate CAYU 0.28.0 IPC contract must be verified against SCC-CAYU, not inferred from vendored internals.
