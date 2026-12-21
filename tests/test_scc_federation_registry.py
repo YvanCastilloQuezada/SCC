@@ -98,6 +98,16 @@ class FederatedPeerRegistryTests(unittest.TestCase):
                 project_id=self.project.project_id, capability="execution:dispatch",
             )
 
+    def test_credential_fingerprint_mismatch_is_denied(self):
+        self.register()
+        with self.assertRaises(ConflictError):
+            self.registry.authorize(
+                issuer=self.values["issuer"], subject=self.values["subject"],
+                credential_key_id=self.values["credential_key_id"],
+                credential_fingerprint="b" * 64,
+                project_id=self.project.project_id, capability="task:propose",
+            )
+
     def test_suspended_peer_is_denied(self):
         peer, _ = self.register()
         self.registry.set_status(peer_id=peer.peer_id, status="SUSPENDED", reason="security review")
