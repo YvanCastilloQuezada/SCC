@@ -707,10 +707,26 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
                     "context": context, "expires_at": snapshot["expires_at"],
                 },
             )
+        if not callable(getattr(governance, "get_authorization", None)):
+            raise RuntimeUnavailableError("SCC durable authorization lookup is unavailable")
+        authorization = governance.get_authorization(authorization_ref)
+        if (
+            authorization.project_id != body["project_id"]
+            or authorization.plan_id != body["plan_id"]
+            or authorization.task_id != body["task_id"]
+            or authorization.principal_id != principal.principal_id
+            or authorization.decision != "ALLOW"
+            or authorization.revoked_at is not None
+            or authorization.request_digest != request_digest
+        ):
+            raise AuthorizationError("Persisted authorization does not match the approved Snapshot")
         bound_fields = {
             "project_id": body["project_id"], "scc_task_id": body["task_id"],
             "plan_id": body["plan_id"], "request_id": request["request_id"],
             "authorization_ref": authorization_ref,
+            "authorization_id": authorization.authorization_id,
+            "approved_by": authorization.approved_by,
+            "execution_principal": authorization.principal_id,
             "baseline_approval_ref": request["baseline_approval_ref"],
             "idea": snapshot["goal"]["idea"], "context": context,
             "idempotency_key": body["idempotency_key"],
@@ -725,6 +741,8 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
             task_id=body["task_id"], principal_id=principal.principal_id,
             action=body["action"], payload=payload,
             idempotency_key=body["idempotency_key"],
+            authorization_id=authorization.authorization_id,
+            authorization_request_digest=request_digest,
         )
         return operation, "202 Accepted"
 
