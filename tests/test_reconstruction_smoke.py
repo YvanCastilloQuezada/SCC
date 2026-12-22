@@ -210,7 +210,7 @@ def test_coordinator_reports_only_readback_persisted_metadata(monkeypatch):
         def __init__(self): self.calls = 0; self.registered = False
         def get(self, model_id):
             self.calls += 1
-            if self.calls <= 2: return model
+            if self.calls <= 1: return model
             return persisted
         def update_metadata(self, model_id, updates):
             model.metadata.update(updates)
