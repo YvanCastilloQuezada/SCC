@@ -214,8 +214,8 @@ def test_coordinator_reports_only_readback_persisted_metadata(monkeypatch):
             self.registered = True
     monkeypatch.setattr(coordinator, 'run_endpoint_discovery', lambda **kwargs: {
         'model_id': 'm', 'status': 'completed', 'probes': {}})
-    result = coordinator.run_model_discovery(Registry(), 'm')
-    assert result['persisted_metadata_keys'] == ['discovery_v3', 'discovery_v4']
+    with pytest.raises(RuntimeError, match='read-back mismatch'):
+        coordinator.run_model_discovery(Registry(), 'm')
 
 
 def test_v3_architecture_contract_preserves_extended_metadata():
