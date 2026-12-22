@@ -85,6 +85,7 @@ class ExecutionAuthorization:
     principal_id: str
     decision: str
     policy_version: str
+    approved_by: str
     limits: dict[str, Any]
     request_digest: str
     decided_at: str
@@ -116,7 +117,7 @@ class DispatchIntent:
 class ExecutionGovernanceStore:
     """SQLite persistence for authorization decisions and safe worker claims."""
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
     ALLOWED_LIMITS = {
         "max_concurrency", "max_task_count", "deadline_at",
         "max_wall_seconds", "max_tokens", "max_cost_microunits",
@@ -155,6 +156,7 @@ class ExecutionGovernanceStore:
                     principal_id TEXT NOT NULL,
                     decision TEXT NOT NULL CHECK(decision IN ('ALLOW','DENY','REQUIRES_APPROVAL')),
                     policy_version TEXT NOT NULL,
+                    approved_by TEXT NOT NULL,
                     limits_json TEXT NOT NULL,
                     request_digest TEXT NOT NULL,
                     decided_at TEXT NOT NULL,
@@ -225,7 +227,7 @@ class ExecutionGovernanceStore:
             version = int(conn.execute(
                 "SELECT value FROM governance_meta WHERE key='schema_version'"
             ).fetchone()["value"])
-            if version not in {1, 2, self.SCHEMA_VERSION}:
+            if version not in {1, 2, 3, self.SCHEMA_VERSION}:
                 raise RuntimeError(
                     f"Unsupported governance schema {version}; expected 1 or {self.SCHEMA_VERSION}"
                 )
@@ -244,6 +246,20 @@ class ExecutionGovernanceStore:
                         conn.execute(
                             f"ALTER TABLE dispatch_intents ADD COLUMN {name} {declaration}"
                         )
+                version = 3
+            if version < 4:
+                columns = {
+                    row["name"] for row in conn.execute(
+                        "PRAGMA table_info(execution_authorizations)"
+                    ).fetchall()
+                }
+                if "approved_by" not in columns:
+                    conn.execute(
+                        "ALTER TABLE execution_authorizations ADD COLUMN approved_by TEXT"
+                    )
+                    conn.execute(
+                        "UPDATE execution_authorizations SET approved_by=principal_id"
+                    )
                 conn.execute(
                     "UPDATE governance_meta SET value=? WHERE key='schema_version'",
                     (str(self.SCHEMA_VERSION),),
@@ -263,7 +279,8 @@ class ExecutionGovernanceStore:
         return ExecutionAuthorization(
             row["authorization_id"], row["project_id"], row["plan_id"],
             row["task_id"], row["principal_id"], row["decision"],
-            row["policy_version"], json.loads(row["limits_json"]),
+            row["policy_version"], row["approved_by"] or row["principal_id"],
+            json.loads(row["limits_json"]),
             row["request_digest"], row["decided_at"], row["expires_at"],
             row["revoked_at"], row["revocation_reason"],
         )
@@ -350,9 +367,9 @@ class ExecutionGovernanceStore:
             conn.execute(
                 """INSERT INTO execution_authorizations(
                     authorization_id,project_id,plan_id,task_id,principal_id,
-                    decision,policy_version,limits_json,request_digest,decided_at,
+                    decision,policy_version,approved_by,limits_json,request_digest,decided_at,
                     expires_at,revoked_at,revocation_reason
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (authorization.authorization_id, project_id, plan_id, task_id,
                  principal_id, decision, policy_version,
                  json.dumps(normalized_limits, sort_keys=True, separators=(",", ":")),
