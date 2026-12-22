@@ -140,17 +140,38 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
         _endpoint(base, '/chat/completions'), data=json.dumps(payload).encode(),
         headers={**_headers(api_key), 'Accept': 'text/event-stream'}, method='POST',
     )
-    started = time.perf_counter()
+    started = time.monotonic()
+    deadline = started + timeout
+    max_stream_bytes = 1_048_576
+    max_stream_lines = 256
+    total_bytes = 0
+    lines_read = 0
     chunks = 0
     saw_content = False
     done = False
+    budget_exceeded = False
     observed_fields: set[str] = set()
     try:
         with request.urlopen(req, timeout=timeout) as response:
             content_type = response.headers.get('Content-Type', '').lower()
+            raw_socket = getattr(
+                getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None),
+                'settimeout', None,
+            )
             while True:
-                line = response.readline(65536)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or lines_read >= max_stream_lines or total_bytes >= max_stream_bytes:
+                    budget_exceeded = True
+                    break
+                if callable(raw_socket):
+                    raw_socket(max(0.05, min(timeout, remaining)))
+                line = response.readline(min(65536, max_stream_bytes - total_bytes + 1))
                 if not line:
+                    break
+                lines_read += 1
+                total_bytes += len(line)
+                if total_bytes > max_stream_bytes:
+                    budget_exceeded = True
                     break
                 line = line.decode('utf-8', 'replace').strip()
                 if not line.startswith('data:'):
@@ -173,14 +194,17 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
                         observed_fields.add(field)
                 saw_content = saw_content or bool(observed_fields)
         ok = ('text/event-stream' in content_type and chunks > 0
-              and saw_content and done)
-        evidence = (f'content_type={content_type}; events={chunks}; content={saw_content}; '
-                    f'fields={sorted(observed_fields)}; done={done}')
+              and saw_content and done and not budget_exceeded)
+        evidence = (f'content_type={content_type}; events={chunks}; lines={lines_read}; '
+                    f'bytes={total_bytes}; content={saw_content}; '
+                    f'fields={sorted(observed_fields)}; done={done}; '
+                    f'budget_exceeded={budget_exceeded}')
         return Probe('streaming', 'verified' if ok else 'failed', 'live_sse_probe',
-                     evidence, round((time.perf_counter() - started) * 1000, 2))
+                     evidence, round((time.monotonic() - started) * 1000, 2))
     except Exception as exc:
         return Probe('streaming', 'failed', 'live_sse_probe',
-                     f'{type(exc).__name__}: {str(exc)[:180]}')
+                     f'{type(exc).__name__}: {str(exc)[:180]}',
+                     round((time.monotonic() - started) * 1000, 2))
 
 def run_endpoint_discovery(base_url: str, model_id: str, api_key: str | None = None,
                            timeout: float = 12.0, max_tokens: int = 8,
