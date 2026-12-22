@@ -60,3 +60,50 @@ def test_coordinator_persists_reports_without_touching_selector_capabilities(mon
     assert model.metadata['preserve_me'] == {'x': 1}
     assert {'discovery_v3', 'discovery_v4', 'discovery_v5', 'discovery_v6',
             'discovery_coordinator'} <= set(model.metadata)
+
+
+def test_v6_parameter_acceptance_maps_to_v5_capability_names():
+    from scc_core.model_discovery_coordinator import _v6_to_evidence
+    from scc_core.model_capability_reconciliation_v5 import build_capability_report
+    evidence = _v6_to_evidence('m', {'probes': {
+        'temperature_acceptance': {'status': 'verified', 'method': 'live_chat_probe'},
+        'top_p_acceptance': {'status': 'verified', 'method': 'live_chat_probe'},
+        'top_k_acceptance': {'status': 'verified', 'method': 'live_chat_probe'},
+    }})
+    report = build_capability_report('m', evidence)
+    assert [item.subject for item in evidence] == ['temperature', 'top_p', 'top_k']
+    assert all(report['capabilities'][name]['status'] == 'verified'
+               for name in ('temperature', 'top_p', 'top_k'))
+    assert evidence[0].details['original_capability'] == 'temperature_acceptance'
+
+
+def test_hf_directory_symlink_is_rejected_by_public_inspector(tmp_path):
+    target = tmp_path / 'real-model'
+    target.mkdir()
+    (target / 'config.json').write_text('{}')
+    link = tmp_path / 'linked-model'
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match='symlink'):
+        inspect_hf_directory(link)
+
+
+def test_discovery_root_symlink_is_rejected(tmp_path):
+    from scc_core.model_artifact_discovery_v4 import discover_local_artifacts
+    target = tmp_path / 'models'
+    target.mkdir()
+    link = tmp_path / 'models-link'
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match='symlink'):
+        discover_local_artifacts([link])
+
+
+def test_hf_index_size_is_bounded(tmp_path):
+    from scc_core.model_artifact_discovery_v4 import inspect_hf_directory
+    (tmp_path / 'config.json').write_text(json.dumps({'model_type': 'llama'}))
+    index = tmp_path / 'model.safetensors.index.json'
+    with index.open('wb') as stream:
+        stream.truncate(16 * 1024 * 1024 + 1)
+    result = inspect_hf_directory(tmp_path)
+    assert result.status == 'metadata_read'
+    assert any('16 MiB read limit' in warning for warning in result.warnings)
+    assert '_weight_shard_count' not in result.metadata
