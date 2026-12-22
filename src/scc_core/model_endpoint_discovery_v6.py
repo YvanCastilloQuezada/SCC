@@ -152,6 +152,34 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
     budget_exceeded = False
     observed_fields: set[str] = set()
     pending = bytearray()
+
+    def consume_line(raw_line: bytes) -> None:
+        nonlocal lines_read, chunks, saw_content, done, budget_exceeded
+        lines_read += 1
+        if lines_read > max_stream_lines:
+            budget_exceeded = True
+            return
+        line = raw_line.decode('utf-8', 'replace').strip()
+        if not line.startswith('data:'):
+            return
+        data = line[5:].strip()
+        if data == '[DONE]':
+            done = True
+            return
+        try:
+            event = json.loads(data)
+        except json.JSONDecodeError:
+            return
+        chunks += 1
+        choices = event.get('choices') or [] if isinstance(event, dict) else []
+        if not choices or not isinstance(choices[0], dict):
+            return
+        delta = choices[0].get('delta') or {}
+        for field in ('content', 'reasoning_content', 'tool_calls'):
+            if delta.get(field):
+                observed_fields.add(field)
+        saw_content = saw_content or bool(observed_fields)
+
     try:
         with request.urlopen(req, timeout=timeout) as response:
             content_type = response.headers.get('Content-Type', '').lower()
@@ -159,6 +187,7 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
                 getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None),
                 'settimeout', None,
             )
+            incremental_reader = getattr(response, 'read1', None)
             while True:
                 remaining = deadline - time.monotonic()
                 if (remaining <= 0 or lines_read >= max_stream_lines
@@ -167,14 +196,11 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
                     break
                 if callable(raw_socket):
                     raw_socket(max(0.05, min(timeout, remaining)))
-                # read1 returns currently available bytes instead of waiting to fill
-                # the requested buffer, allowing the absolute deadline to be checked
-                # between socket reads even when a peer slowly drips stream data.
-                read_chunk = getattr(response, 'read1', None)
-                if callable(read_chunk):
-                    chunk = read_chunk(min(16384, max_stream_bytes - total_bytes + 1))
+                if callable(incremental_reader):
+                    chunk = incremental_reader(min(16384, max_stream_bytes - total_bytes + 1))
                 else:
-                    # Compatibility for small response doubles used by unit tests.
+                    # A line-oriented fallback for simple response doubles and
+                    # compatible file-like objects without read1().
                     chunk = response.readline(min(65536, max_stream_bytes - total_bytes + 1))
                 if not chunk:
                     break
@@ -182,34 +208,16 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
                 if total_bytes > max_stream_bytes:
                     budget_exceeded = True
                     break
-                pending.extend(chunk)
-                while b'\\n' in pending:
-                    raw_line, _, remainder = pending.partition(b'\\n')
-                    pending = bytearray(remainder)
-                    lines_read += 1
-                    if lines_read > max_stream_lines:
-                        budget_exceeded = True
-                        break
-                    line = raw_line.decode('utf-8', 'replace').strip()
-                    if not line.startswith('data:'):
-                        continue
-                    data = line[5:].strip()
-                    if data == '[DONE]':
-                        done = True
-                        break
-                    try:
-                        event = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    chunks += 1
-                    choices = event.get('choices') or [] if isinstance(event, dict) else []
-                    if not choices or not isinstance(choices[0], dict):
-                        continue
-                    delta = choices[0].get('delta') or {}
-                    for field in ('content', 'reasoning_content', 'tool_calls'):
-                        if delta.get(field):
-                            observed_fields.add(field)
-                    saw_content = saw_content or bool(observed_fields)
+                if callable(incremental_reader):
+                    pending.extend(chunk)
+                    while b'\n' in pending:
+                        raw_line, _, remainder = pending.partition(b'\n')
+                        pending = bytearray(remainder)
+                        consume_line(raw_line)
+                        if budget_exceeded or done:
+                            break
+                else:
+                    consume_line(chunk.rstrip(b'\r\n'))
                 if budget_exceeded or done:
                     break
             ok = ('text/event-stream' in content_type and chunks > 0
