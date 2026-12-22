@@ -108,3 +108,32 @@ def test_hf_index_size_is_bounded(tmp_path):
     assert result.status == 'metadata_read'
     assert any('16 MiB read limit' in warning for warning in result.warnings)
     assert '_weight_shard_count' not in result.metadata
+
+
+def test_v6_sse_stream_is_bounded_by_line_budget(monkeypatch):
+    from scc_core import model_endpoint_discovery_v6 as v6
+
+    class EndlessResponse:
+        headers = {'Content-Type': 'text/event-stream'}
+
+        def __init__(self):
+            self.read_count = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def readline(self, limit):
+            self.read_count += 1
+            return b'data: {"choices":[{"delta":{"content":"x"}}]}\\n'
+
+    response = EndlessResponse()
+    monkeypatch.setattr(v6.request, 'urlopen', lambda *args, **kwargs: response)
+
+    probe = v6._stream_probe('http://localhost/v1', 'm', None, 2, 4)
+
+    assert probe.status == 'failed'
+    assert response.read_count == 256
+    assert 'budget_exceeded=True' in probe.evidence
