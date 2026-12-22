@@ -117,7 +117,7 @@ def _v6_to_evidence(model_id: str, result: Any) -> list[Evidence]:
                 method = 'tool_call_probe'
             elif capability == 'streaming':
                 method = 'stream_probe'
-            elif capability in {'temperature_acceptance', 'top_p_acceptance', 'top_k_acceptance'}:
+            elif raw_capability in {'temperature_acceptance', 'top_p_acceptance', 'top_k_acceptance'}:
                 method = 'parameter_probe'
             else:
                 method = 'live_probe'
@@ -177,16 +177,15 @@ def run_model_discovery(registry: Any, model_id: str, artifact_path: str | Path 
                          'format': artifact.get('format')},
             ))
     v5_report = build_capability_report(model_id, observations, artifact=artifact)
-    current = registry.get(model_id)
-    if current is None: raise RuntimeError('model disappeared during discovery: ' + model_id)
-    metadata = dict(getattr(current, 'metadata', {}) or {})
-    metadata.update({'discovery_v3': v3_report, 'discovery_v4': artifact,
+    updates = {'discovery_v3': v3_report, 'discovery_v4': artifact,
         'discovery_v5': v5_report, 'discovery_v6': v6_report,
         'discovery_coordinator': {'schema_version': '1.0', 'generated_at': _utc_now(),
             'model_id': model_id, 'artifact_association': 'explicit' if artifact else 'not_associated',
-            'selector_capabilities_modified': False}})
-    current.metadata = metadata
-    registry.register(current)
+            'selector_capabilities_modified': False}}
+    update_metadata = getattr(registry, 'update_metadata', None)
+    if not callable(update_metadata):
+        raise TypeError('Registry must provide atomic update_metadata(); register(model) is not safe for discovery persistence')
+    update_metadata(model_id, updates)
     persisted = registry.get(model_id)
     if persisted is None: raise RuntimeError('Registry did not return the persisted model')
     persisted_metadata = dict(getattr(persisted, 'metadata', {}) or {})
