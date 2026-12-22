@@ -12,6 +12,7 @@ from scc_core.cayu_evidence_verifier import (
     verify_cayu_opportunity_evidence,
 )
 from scc_core.cayu_execution_evidence import CayuEvidenceError
+from scc_core.execution_governance import opportunity_request_digest
 
 
 IDENTITY = {
@@ -29,9 +30,21 @@ REQUEST_PAYLOAD = {
     "scc_task_id": IDENTITY["task_id"],
     "request_id": "request-001",
     "authorization_ref": "authorization-001",
+    "authorization_id": "authorization-001",
+    "approved_by": "owner-001",
+    "execution_principal": IDENTITY["actor_id"],
+    "dispatch_intent_ref": "intent-001",
     "idea": "A governed opportunity.",
     "context": {},
 }
+REQUEST_PAYLOAD["request_digest"] = opportunity_request_digest(
+    project_id=REQUEST_PAYLOAD["project_id"],
+    plan_id=REQUEST_PAYLOAD["plan_id"],
+    scc_task_id=REQUEST_PAYLOAD["scc_task_id"],
+    request_id=REQUEST_PAYLOAD["request_id"],
+    idea=REQUEST_PAYLOAD["idea"],
+    context=REQUEST_PAYLOAD["context"],
+)
 
 
 def _usage():
@@ -108,6 +121,11 @@ def _fixture():
         "scc_task_id": REQUEST_PAYLOAD["scc_task_id"],
         "request_id": REQUEST_PAYLOAD["request_id"],
         "authorization_ref": REQUEST_PAYLOAD["authorization_ref"],
+        "authorization_id": REQUEST_PAYLOAD["authorization_id"],
+        "approved_by": REQUEST_PAYLOAD["approved_by"],
+        "execution_principal": REQUEST_PAYLOAD["execution_principal"],
+        "dispatch_intent_ref": REQUEST_PAYLOAD["dispatch_intent_ref"],
+        "request_digest": REQUEST_PAYLOAD["request_digest"],
         "task_id": RUNTIME_ID,
         "artifact_store_id": "local-test-store",
         "artifact_id": "art_" + "1" * 32,
@@ -130,6 +148,11 @@ def _fixture():
         "task_id": IDENTITY["task_id"],
         "actor_id": IDENTITY["actor_id"],
         "payload_digest": IDENTITY["payload_digest"],
+        "authorization_id": REQUEST_PAYLOAD["authorization_id"],
+        "approved_by": REQUEST_PAYLOAD["approved_by"],
+        "execution_principal": REQUEST_PAYLOAD["execution_principal"],
+        "dispatch_intent_ref": REQUEST_PAYLOAD["dispatch_intent_ref"],
+        "request_digest": REQUEST_PAYLOAD["request_digest"],
         "receipt": receipt,
         "usage": usage,
         "usage_digest_sha256": usage_digest,
@@ -143,7 +166,27 @@ def _fixture():
         "scc": scc,
         "result": result,
     }
+    authorization = SimpleNamespace(
+        authorization_id=REQUEST_PAYLOAD["authorization_id"],
+        approved_by=REQUEST_PAYLOAD["approved_by"],
+        principal_id=REQUEST_PAYLOAD["execution_principal"],
+        request_digest=REQUEST_PAYLOAD["request_digest"],
+        project_id=REQUEST_PAYLOAD["project_id"],
+        plan_id=REQUEST_PAYLOAD["plan_id"],
+        task_id=REQUEST_PAYLOAD["scc_task_id"],
+    )
+    intent = SimpleNamespace(
+        authorization_id=authorization.authorization_id,
+        request_digest=authorization.request_digest,
+        runtime_name="cayu",
+        runtime_execution_id=RUNTIME_ID,
+    )
+    governance = SimpleNamespace(
+        get_authorization=lambda authorization_id: authorization,
+        get_intent=lambda intent_id: intent,
+    )
     request = SimpleNamespace(
+        governance=governance,
         operation_id=IDENTITY["operation_id"],
         project_id=IDENTITY["project_id"],
         task_id=IDENTITY["task_id"],
@@ -201,6 +244,7 @@ def test_rejects_unmeasured_model_usage():
         verify_cayu_opportunity_evidence(
             raw, context, request=request,
             artifact_reader=lambda runtime_id, artifact_id: artifact,
+            governance=request.governance,
         )
 
 
@@ -220,6 +264,8 @@ def test_builder_loads_operation_from_scc_store():
     seen = []
 
     class FakeStore:
+        governance = request.governance
+
         def get_operation_request(self, operation_id):
             seen.append(operation_id)
             return request
