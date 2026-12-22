@@ -223,6 +223,7 @@ def test_verifies_scc_identity_dossier_digest_and_measured_tokens():
         context,
         request=request,
         artifact_reader=lambda runtime_id, artifact_id: artifact,
+        governance=request.governance,
     )
 
     assert evidence.actual_tokens == 75
