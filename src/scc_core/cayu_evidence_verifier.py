@@ -554,7 +554,12 @@ def build_cayu_opportunity_evidence_verifier(
 ) -> Callable[[dict[str, Any], Any], VerifiedExecutionEvidence]:
     """Bind artifact verification to SCC's persisted OperationRequest."""
     from .execution_governance import ExecutionGovernanceStore
-    governance = ExecutionGovernanceStore(store.database)
+    governance = getattr(store, "governance", None)
+    if governance is None:
+        database = getattr(store, "database", None)
+        if database is None:
+            raise CayuEvidenceError("SCC durable governance database is required")
+        governance = ExecutionGovernanceStore(database)
 
     def verify(raw: dict[str, Any], context: Any) -> VerifiedExecutionEvidence:
         operation_id = getattr(context, "operation_id", None)
