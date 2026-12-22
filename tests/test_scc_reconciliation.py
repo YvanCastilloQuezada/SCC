@@ -52,10 +52,12 @@ class CayuReconciliationTests(unittest.TestCase):
             limits={"max_tokens": 1000, "max_cost_microunits": 5000},
             expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
             request_digest="existing-run-digest",
+            motor_id="motor-cayu-1",
         )
         self.intent, _ = self.governance.create_intent(
             auth.authorization_id, idempotency_key="existing-run",
             request_digest="existing-run-digest",
+            motor_id="motor-cayu-1",
         )
         self.budget = BudgetLedger(self.db)
         self.budget.reserve(
