@@ -242,5 +242,81 @@ class GovernedDispatchSafetyTests(unittest.TestCase):
         self.assertEqual(authorization_count, 1)
 
 
+    def test_dispatch_consumes_exact_preapproved_authorization_without_policy_or_second_auth(self):
+        project, task, plan = self._ready_project_plan()
+        governance = __import__(
+            "scc_core.execution_governance", fromlist=["ExecutionGovernanceStore"]
+        ).ExecutionGovernanceStore(self.database)
+        approved_digest = "snapshot-approved-request-digest"
+        authorization = governance.authorize(
+            project_id=project.project_id,
+            plan_id=plan.plan_id,
+            task_id=task.task_id,
+            principal_id="test-principal",
+            decision="ALLOW",
+            policy_version="snapshot-policy-v1",
+            approved_by="project-owner",
+            limits={"allowed_actions": ["code.change"], "max_tokens": 100},
+            expires_at=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+            request_digest=approved_digest,
+        )
+        policy = DenyPolicy()
+        coordinator = GovernedDispatchCoordinator(
+            store=self.store, runtime=self.runtime, governance=governance,
+            policy=policy, execution_enabled=True,
+        )
+        operation = coordinator.dispatch(
+            principal_id="test-principal",
+            project_id=project.project_id,
+            plan_id=plan.plan_id,
+            task_id=task.task_id,
+            action="code.change",
+            payload={"value": "approved payload", "authorization_ref": authorization.authorization_id},
+            idempotency_key="snapshot-preapproved-001",
+            authorization_id=authorization.authorization_id,
+            authorization_request_digest=approved_digest,
+        )
+        intent = coordinator.get_intent_for_operation(operation.operation_id)
+        self.assertEqual(intent.authorization_id, authorization.authorization_id)
+        self.assertEqual(policy.calls, 0)
+        self.assertEqual(self.runtime.submit_calls, 1)
+        with sqlite3.connect(self.database) as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM execution_authorizations"
+            ).fetchone()[0]
+        self.assertEqual(count, 1)
+        persisted = governance.get_authorization(authorization.authorization_id)
+        self.assertEqual(persisted.approved_by, "project-owner")
+
+    def test_dispatch_rejects_preapproval_for_another_snapshot_without_runtime(self):
+        project, task, plan = self._ready_project_plan()
+        from scc_core.execution_governance import ExecutionGovernanceStore
+        governance = ExecutionGovernanceStore(self.database)
+        authorization = governance.authorize(
+            project_id=project.project_id,
+            plan_id=plan.plan_id,
+            task_id=task.task_id,
+            principal_id="test-principal",
+            decision="ALLOW",
+            policy_version="snapshot-policy-v1",
+            approved_by="project-owner",
+            limits={"allowed_actions": ["code.change"]},
+            expires_at=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+            request_digest="snapshot-A-digest",
+        )
+        coordinator = GovernedDispatchCoordinator(
+            store=self.store, runtime=self.runtime, governance=governance,
+            policy=AllowPolicy(), execution_enabled=True,
+        )
+        with self.assertRaises(AuthorizationError):
+            coordinator.dispatch(
+                principal_id="test-principal", project_id=project.project_id,
+                plan_id=plan.plan_id, task_id=task.task_id, action="code.change",
+                payload={"value": "payload"}, idempotency_key="snapshot-preapproved-002",
+                authorization_id=authorization.authorization_id,
+                authorization_request_digest="snapshot-B-digest",
+            )
+        self.assertEqual(self.runtime.submit_calls, 0)
+
 if __name__ == "__main__":
     unittest.main()
