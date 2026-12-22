@@ -82,3 +82,56 @@ def test_coordinator_persists_reports_through_real_registry_and_sqlite(
     assert persisted.metadata["discovery_v4"] == result["reports"]["v4"]
     assert persisted.metadata["discovery_v5"] == result["reports"]["v5"]
     assert persisted.metadata["discovery_v6"] == result["reports"]["v6"]
+    assert persisted.metadata["discovery_coordinator"]["artifact_association"] == "not_associated"
+
+
+
+def test_coordinator_marks_valid_explicit_artifact_association(
+    tmp_path, monkeypatch
+):
+    db_path = tmp_path / "registry-explicit.sqlite"
+    registry = ModelRegistry(db_path)
+    model = RegisteredModel(
+        model_id="explicit-artifact-model",
+        provider_name="test-provider",
+        base_url="http://127.0.0.1:11800/v1",
+        capabilities=[],
+        metadata={},
+    )
+    registry.register(model)
+
+    artifact_report = {
+        "status": "inspected",
+        "format": "gguf",
+        "path": "explicit.gguf",
+        "architecture": {},
+        "metadata": {},
+        "warnings": [],
+    }
+    monkeypatch.setattr(
+        "scc_core.model_discovery_coordinator._inspect_explicit_artifact",
+        lambda artifact_path, allowed_roots: artifact_report,
+    )
+    monkeypatch.setattr(
+        "scc_core.model_discovery_coordinator.run_endpoint_discovery",
+        lambda **kwargs: {
+            "schema_version": 6,
+            "model_id": "explicit-artifact-model",
+            "status": "completed",
+            "probes": {},
+        },
+    )
+
+    result = run_model_discovery(
+        registry,
+        model.model_id,
+        artifact_path=tmp_path / "explicit.gguf",
+    )
+
+    persisted = ModelRegistry(db_path).get(model.model_id)
+    assert result["status"] == "completed"
+    assert persisted is not None
+    assert (
+        persisted.metadata["discovery_coordinator"]["artifact_association"]
+        == "explicit"
+    )
