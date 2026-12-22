@@ -30,12 +30,7 @@ def opportunity_request_digest(
     idea: str,
     context: dict[str, Any] | None = None,
 ) -> str:
-    """Canonical digest for human pre-approval, excluding its generated reference.
-
-    authorization_ref is deliberately omitted because the reference is generated
-    only after the approval record is persisted. The full operation digest still
-    binds authorization_ref when GovernedDispatchCoordinator creates the task.
-    """
+    """Canonical SHA-256 contract shared with SCC-CAYU opportunity execution."""
     values = {
         "project_id": project_id,
         "plan_id": plan_id,
@@ -83,6 +78,7 @@ class ExecutionAuthorization:
     plan_id: str
     task_id: str
     principal_id: str
+    motor_id: str | None
     decision: str
     policy_version: str
     limits: dict[str, Any]
@@ -111,12 +107,13 @@ class DispatchIntent:
     updated_at: str
     runtime_name: str | None
     runtime_execution_id: str | None
+    motor_id: str | None = None
 
 
 class ExecutionGovernanceStore:
     """SQLite persistence for authorization decisions and safe worker claims."""
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 5
     ALLOWED_LIMITS = {
         "max_concurrency", "max_task_count", "deadline_at",
         "max_wall_seconds", "max_tokens", "max_cost_microunits",
@@ -153,6 +150,7 @@ class ExecutionGovernanceStore:
                     plan_id TEXT NOT NULL REFERENCES plan_revisions(plan_id),
                     task_id TEXT NOT NULL REFERENCES tasks(task_id),
                     principal_id TEXT NOT NULL,
+                    motor_id TEXT,
                     decision TEXT NOT NULL CHECK(decision IN ('ALLOW','DENY','REQUIRES_APPROVAL')),
                     policy_version TEXT NOT NULL,
                     limits_json TEXT NOT NULL,
@@ -171,6 +169,7 @@ class ExecutionGovernanceStore:
                     project_id TEXT NOT NULL,
                     plan_id TEXT NOT NULL,
                     task_id TEXT NOT NULL,
+                    motor_id TEXT,
                     idempotency_key TEXT NOT NULL,
                     request_digest TEXT NOT NULL,
                     state TEXT NOT NULL CHECK(state IN (
@@ -225,9 +224,33 @@ class ExecutionGovernanceStore:
             version = int(conn.execute(
                 "SELECT value FROM governance_meta WHERE key='schema_version'"
             ).fetchone()["value"])
-            if version not in {1, 2, self.SCHEMA_VERSION}:
+            if version not in {1, 2, 3, 4, self.SCHEMA_VERSION}:
                 raise RuntimeError(
                     f"Unsupported governance schema {version}; expected 1 or {self.SCHEMA_VERSION}"
+                )
+            if version < 4:
+                columns = {
+                    row["name"] for row in conn.execute(
+                        "PRAGMA table_info(dispatch_intents)"
+                    ).fetchall()
+                }
+                if "motor_id" not in columns:
+                    conn.execute("ALTER TABLE dispatch_intents ADD COLUMN motor_id TEXT")
+                conn.execute(
+                    "UPDATE governance_meta SET value=? WHERE key='schema_version'",
+                    (str(self.SCHEMA_VERSION),),
+                )
+            if version < 5:
+                columns = {
+                    row["name"] for row in conn.execute(
+                        "PRAGMA table_info(execution_authorizations)"
+                    ).fetchall()
+                }
+                if "motor_id" not in columns:
+                    conn.execute("ALTER TABLE execution_authorizations ADD COLUMN motor_id TEXT")
+                conn.execute(
+                    "UPDATE governance_meta SET value=? WHERE key='schema_version'",
+                    (str(self.SCHEMA_VERSION),),
                 )
             if version < 3:
                 columns = {
@@ -262,7 +285,7 @@ class ExecutionGovernanceStore:
     def _authorization(row: sqlite3.Row) -> ExecutionAuthorization:
         return ExecutionAuthorization(
             row["authorization_id"], row["project_id"], row["plan_id"],
-            row["task_id"], row["principal_id"], row["decision"],
+            row["task_id"], row["principal_id"], row["motor_id"], row["decision"],
             row["policy_version"], json.loads(row["limits_json"]),
             row["request_digest"], row["decided_at"], row["expires_at"],
             row["revoked_at"], row["revocation_reason"],
@@ -276,7 +299,7 @@ class ExecutionGovernanceStore:
             row["request_digest"], row["state"], row["claim_owner"],
             row["claim_expires_at"], row["fencing_token"],
             row["attempt_number"], row["created_at"], row["updated_at"],
-            row["runtime_name"], row["runtime_execution_id"],
+            row["runtime_name"], row["runtime_execution_id"], row["motor_id"],
         )
 
     @classmethod
@@ -307,9 +330,15 @@ class ExecutionGovernanceStore:
 
     def authorize(
         self, *, project_id: str, plan_id: str, task_id: str,
-        principal_id: str, decision: str, policy_version: str,
+        principal_id: str, motor_id: str | None = None,
+        decision: str, policy_version: str,
         limits: dict[str, Any], expires_at: str, request_digest: str,
     ) -> ExecutionAuthorization:
+        if motor_id is not None and (
+            not isinstance(motor_id, str) or not motor_id.strip() or len(motor_id) > 128
+        ):
+            raise ValidationError("motor_id must contain 1..128 characters")
+        motor_id = motor_id.strip() if motor_id is not None else None
         if decision not in {"ALLOW", "DENY", "REQUIRES_APPROVAL"}:
             raise ValidationError("Invalid authorization decision")
         if not principal_id.strip() or not policy_version.strip() or not request_digest.strip():
@@ -320,7 +349,7 @@ class ExecutionGovernanceStore:
         if expiry <= now:
             raise ValidationError("Authorization expiry must be in the future")
         authorization = ExecutionAuthorization(
-            new_id("auth"), project_id, plan_id, task_id, principal_id, decision,
+            new_id("auth"), project_id, plan_id, task_id, principal_id, motor_id, decision,
             policy_version, normalized_limits, request_digest, utc_now(),
             expiry.isoformat(timespec="microseconds"), None, None,
         )
@@ -346,12 +375,12 @@ class ExecutionGovernanceStore:
                 raise AuthorizationError("Task does not belong to the project")
             conn.execute(
                 """INSERT INTO execution_authorizations(
-                    authorization_id,project_id,plan_id,task_id,principal_id,
+                    authorization_id,project_id,plan_id,task_id,principal_id,motor_id,
                     decision,policy_version,limits_json,request_digest,decided_at,
                     expires_at,revoked_at,revocation_reason
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (authorization.authorization_id, project_id, plan_id, task_id,
-                 principal_id, decision, policy_version,
+                 principal_id, motor_id, decision, policy_version,
                  json.dumps(normalized_limits, sort_keys=True, separators=(",", ":")),
                  request_digest, authorization.decided_at, authorization.expires_at,
                  None, None),
@@ -360,6 +389,7 @@ class ExecutionGovernanceStore:
                         "execution.authorization_decided", {
                             "project_id": project_id, "plan_id": plan_id,
                             "task_id": task_id, "principal_id": principal_id,
+                            "motor_id": motor_id,
                             "decision": decision, "policy_version": policy_version,
                             "request_digest": request_digest,
                         })
@@ -405,9 +435,15 @@ class ExecutionGovernanceStore:
 
     def create_intent(
         self, authorization_id: str, *, idempotency_key: str, request_digest: str,
+        motor_id: str | None = None,
     ) -> tuple[DispatchIntent, bool]:
         if not idempotency_key.strip() or not request_digest.strip():
             raise ValidationError("idempotency_key and request_digest are required")
+        if motor_id is not None and (
+            not isinstance(motor_id, str) or not motor_id.strip() or len(motor_id) > 128
+        ):
+            raise ValidationError("motor_id must contain 1..128 characters")
+        motor_id = motor_id.strip() if motor_id is not None else None
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             auth = conn.execute(
@@ -429,8 +465,12 @@ class ExecutionGovernanceStore:
             if existing is not None:
                 if existing["request_digest"] != request_digest:
                     raise ConflictError("Idempotency key reused with a different request")
+                if existing["motor_id"] != motor_id:
+                    raise ConflictError("Idempotency key reused with a different motor binding")
                 conn.commit()
                 return self._intent(existing), False
+            if auth["motor_id"] is None or auth["motor_id"] != motor_id:
+                raise AuthorizationError("Authorization is not bound to the requested motor")
             if auth["request_digest"] != request_digest:
                 raise AuthorizationError(
                     "Request digest does not match the authorization"
@@ -438,12 +478,12 @@ class ExecutionGovernanceStore:
             intent_id, now = new_id("int"), utc_now()
             conn.execute(
                 """INSERT INTO dispatch_intents(
-                    intent_id,authorization_id,project_id,plan_id,task_id,
+                    intent_id,authorization_id,project_id,plan_id,task_id,motor_id,
                     idempotency_key,request_digest,state,claim_owner,claim_expires_at,
                     fencing_token,attempt_number,created_at,updated_at
-                ) VALUES(?,?,?,?,?,?,?,'PREPARED',NULL,NULL,0,0,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,'PREPARED',NULL,NULL,0,0,?,?)""",
                 (intent_id, authorization_id, auth["project_id"], auth["plan_id"],
-                 auth["task_id"], idempotency_key, request_digest, now, now),
+                 auth["task_id"], motor_id, idempotency_key, request_digest, now, now),
             )
             self._event(conn, "dispatch_intent", intent_id,
                         "execution.dispatch_intent_prepared", {
@@ -832,10 +872,14 @@ class ExecutionGovernanceStore:
         return self._intent(updated)
 
     def record_runtime_submission(
-        self, intent_id: str, *, runtime_name: str,
-        runtime_execution_id: str, status: str,
+        self, intent_id: str, *, worker_id: str, fencing_token: int,
+        runtime_name: str, runtime_execution_id: str, status: str,
     ) -> DispatchIntent:
         """Persist the external identity returned by a successful runtime submit."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
         if not isinstance(runtime_name, str) or not runtime_name.strip():
             raise ValidationError("runtime_name is required")
         if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
@@ -853,14 +897,16 @@ class ExecutionGovernanceStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            now = _now()
             if row["state"] != "SUBMISSION_STARTED":
-                if (row["runtime_name"] == runtime_name and
-                    row["runtime_execution_id"] == runtime_execution_id and
-                    row["state"] == allowed[normalized]):
-                    conn.commit()
-                    return self._intent(row)
-                raise ConflictError("Runtime submission can only be recorded once")
-            now_text = _now().isoformat(timespec="microseconds")
+                raise ConflictError("Runtime submission can only be recorded from SUBMISSION_STARTED")
+            if row["claim_owner"] != worker_id.strip() or row["fencing_token"] != fencing_token:
+                raise ConflictError("Runtime submission claim is stale or owned by another worker")
+            if not row["claim_expires_at"] or _timestamp(row["claim_expires_at"]) <= now:
+                raise ConflictError("Runtime submission claim lease has expired")
+            if row["runtime_name"] is not None or row["runtime_execution_id"] is not None:
+                raise ConflictError("Runtime identity has already been recorded")
+            now_text = now.isoformat(timespec="microseconds")
             target = allowed[normalized]
             conn.execute(
                 """UPDATE dispatch_intents SET runtime_name=?,runtime_execution_id=?,
@@ -895,13 +941,20 @@ class ExecutionGovernanceStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Dispatch intent not found: {intent_id}")
-            if row["state"] not in {"UNKNOWN", "RECONCILING"}:
-                raise ConflictError("Only UNKNOWN or expired RECONCILING executions can be claimed")
+            if row["state"] not in {"SUBMITTED", "UNKNOWN", "RECONCILING"}:
+                raise ConflictError(
+                    "Only SUBMITTED, UNKNOWN or expired RECONCILING executions can be claimed"
+                )
             if not row["runtime_name"] or not row["runtime_execution_id"]:
                 raise ConflictError("External runtime identity is required for reconciliation")
-            if (row["state"] == "RECONCILING" and row["claim_expires_at"]
-                    and _timestamp(row["claim_expires_at"]) > now):
-                raise ConflictError("Reconciliation is already claimed")
+            if (
+                row["state"] in {"SUBMITTED", "RECONCILING"}
+                and row["claim_expires_at"]
+                and _timestamp(row["claim_expires_at"]) > now
+            ):
+                raise ConflictError(
+                    "Submission or reconciliation lease is still active"
+                )
             token = row["fencing_token"] + 1
             lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
             now_text = now.isoformat(timespec="microseconds")
@@ -1000,6 +1053,70 @@ class ExecutionGovernanceStore:
                 (limit, offset),
             ).fetchall()
         return tuple(row["intent_id"] for row in rows)
+
+    def list_reconciliation_candidate_ids(
+        self, *, limit: int = 20, offset: int = 0,
+    ) -> tuple[str, ...]:
+        """List only persisted CAYU identities eligible for readback reconciliation.
+
+        Submission recovery without a runtime identity is intentionally excluded;
+        it belongs to the dispatch recovery state machine, not the CAYU poller.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValidationError("limit must be between 1 and 500")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValidationError("offset must be a non-negative integer")
+        with closing(self._connect()) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            rows = conn.execute(
+                """SELECT d.intent_id
+                   FROM dispatch_intents AS d
+                   WHERE d.runtime_name='cayu'
+                     AND d.runtime_execution_id IS NOT NULL
+                     AND d.state IN ('SUBMITTED','UNKNOWN','RECONCILING')
+                   ORDER BY d.updated_at ASC, d.intent_id ASC
+                   LIMIT ? OFFSET ?""",
+                (limit, offset),
+            ).fetchall()
+        return tuple(row["intent_id"] for row in rows)
+
+    def get_runtime_submission_recorded_at(
+        self, intent_id: str, *, runtime_name: str, runtime_execution_id: str,
+    ) -> str:
+        """Return the immutable timestamp of the persisted external submission event.
+
+        Dispatch-intent updated_at is mutable and changes during claims/retries;
+        it must never be used as the authorization-at-submission timestamp.
+        """
+        if not isinstance(runtime_name, str) or not runtime_name.strip():
+            raise ValidationError("runtime_name is required")
+        if not isinstance(runtime_execution_id, str) or not runtime_execution_id.strip():
+            raise ValidationError("runtime_execution_id is required")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """SELECT occurred_at, payload_json
+                   FROM governance_events
+                   WHERE aggregate_type='dispatch_intent'
+                     AND aggregate_id=?
+                     AND event_type='execution.runtime_submission_recorded'
+                   ORDER BY occurred_at ASC LIMIT 2""",
+                (intent_id,),
+            ).fetchall()
+        if len(rows) != 1:
+            raise ConflictError(
+                "Exactly one persisted runtime submission event is required"
+            )
+        try:
+            payload = json.loads(rows[0]["payload_json"])
+        except (TypeError, ValueError):
+            raise ConflictError("Runtime submission event payload is invalid") from None
+        if (
+            not isinstance(payload, dict)
+            or payload.get("runtime_name") != runtime_name.strip()
+            or payload.get("runtime_execution_id") != runtime_execution_id.strip()
+        ):
+            raise ConflictError("Runtime submission event identity does not match intent")
+        return rows[0]["occurred_at"]
 
     def get_intent(self, intent_id: str) -> DispatchIntent:
         with closing(self._connect()) as conn:

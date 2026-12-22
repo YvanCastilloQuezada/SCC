@@ -17,6 +17,7 @@ class AuthenticatedPrincipal:
     principal_id: str
     permissions: frozenset[str]
     issuer: str
+    motor_id: str | None = None
 
     def __post_init__(self) -> None:
         if (not isinstance(self.principal_id, str)
@@ -36,6 +37,12 @@ class AuthenticatedPrincipal:
             raise ValidationError("permissions must be a frozenset of valid permission strings")
         object.__setattr__(self, "principal_id", self.principal_id.strip())
         object.__setattr__(self, "issuer", self.issuer.strip())
+        if self.motor_id is not None:
+            if (not isinstance(self.motor_id, str) or not self.motor_id.strip()
+                    or len(self.motor_id) > 128
+                    or any(ord(char) < 32 or ord(char) == 127 for char in self.motor_id)):
+                raise ValidationError("motor_id must contain 1..128 printable characters")
+            object.__setattr__(self, "motor_id", self.motor_id.strip())
         object.__setattr__(
             self, "permissions", frozenset(item.strip() for item in self.permissions)
         )

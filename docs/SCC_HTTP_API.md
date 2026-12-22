@@ -1,147 +1,134 @@
-# SCC HTTP API — initial service boundary
 
-Status: initial service API implemented; Copilot session routes added behind a trusted principal resolver. Deployment wiring and live integration tests remain pending.
+## SCC execution Motor Registry (implementation boundary)
 
-## Purpose
+SCC's persistent Motor Registry is stored in the same canonical SCC SQLite
+database as the existing service data. It owns motor records, workload
+principal-to-motor bindings, lifecycle status and append-only audit events.
+It does not authenticate credentials: a trusted credential verifier must
+first establish the issuer and stable principal subject.
 
-Clients and copilots call SCC's API. SCC remains the authority for project/task state, authorization, operation identity and evidence. This API does not expose Cayu endpoints.
+A workload binding is keyed by the verified pair `(issuer, principal_id)`.
+At most one active motor binding may exist for that pair. Revocation closes
+the binding record; a later assignment is a new audited binding, never an
+in-place rewrite. A suspended or revoked motor cannot resolve an active
+workload. Revoked motors cannot be reactivated.
 
-## Current routes
+The registry's `assert_principal_binding` operation compares the motor
+assertion in the immutable AuthenticatedPrincipal with SCC's persisted
+binding. This comparison is additional to authentication, not a substitute
+for it. The production API must invoke this check after the trusted resolver
+and before dispatch or worker lifecycle mutation. Registry methods are not
+HTTP routes and do not expose unauthenticated self-service enrollment.
 
-All routes require `Authorization: Bearer <SCC_SERVICE_TOKEN>`.
+Provisioning and reassignment must be performed by an SCC control-plane
+administrator with a dedicated `execution:motors:admin` permission in the
+API integration. Bootstrap credentials and their secure delivery are
+deployment concerns and are not embedded in the repository. No default
+binding is inferred from worker name, model endpoint, GPU or request body.
 
-| Method | Route | Purpose |
-|---|---|---|
-| GET | `/health` | Process health |
-| POST | `/v1/projects` | Create project |
-| GET | `/v1/projects?limit=&offset=` | List projects |
-| POST | `/v1/tasks` | Create task |
-| GET | `/v1/tasks?project_id=&status=&limit=&offset=` | Query tasks |
-| GET | `/v1/operations?project_id=&task_id=&status=&limit=&offset=` | Query operations |
-| POST | `/v1/operations/dispatch` | Request authorized dispatch |
 
-| GET | `/v1/projects/{project_id}/contradictions?status=&limit=&offset=` | Paginated contradiction review cases for one project; optional status: PENDING_REVIEW or REVIEWED |
-| GET | `/v1/projects/{project_id}/contradictions/{case_id}/dossier` | Read-only contradiction provenance dossier, strictly scoped to the supplied project and case |
+## Motor Registry HTTP control plane
 
-## Project contradiction listing route
+The API initializes `MotorRegistry` against the same file-backed SQLite
+database used by `SCCService`. Worker lifecycle mutation is rejected unless
+the trusted principal resolver authenticates the workload and
+`assert_principal_binding` confirms that its issuer/subject maps to the
+same active motor persisted on the dispatch intent. A caller-supplied
+`motor_id` or worker name is not identity evidence.
 
-The listing returns `project_id`, an `items` array and pagination metadata
-(`limit`, `offset`, `total`, `has_more`). Results are scoped to the path
-project and ordered by case creation time and case ID. The optional status
-filter accepts only `PENDING_REVIEW` or `REVIEWED`. This is a read-only query;
-it does not stage new findings or change review state.
+Motor administration requires the separate
+`execution:motors:admin` permission:
 
-## Contradiction dossier route
+- `POST /v1/motors`: `{ "motor_id", "motor_type" }`
+- `POST /v1/motor-bindings`: `{ "issuer", "principal_id", "motor_id" }`
+- `POST /v1/motor-bindings/revoke`: `{ "issuer", "principal_id", "reason" }`
+- `POST /v1/motors/{motor_id}/status`: `{ "status", "reason" }`
 
-The dossier endpoint returns the persisted contradiction case, its LEFT/RIGHT
-evidence and source-revision checks, candidate and ingestion lineage, accepted
-memory and its human acceptance event where present, the ordered human
-contradiction-review events, and a normalized chronological `timeline` of
-candidate recording, ingestion completion, memory acceptance and review events.
-Timeline entries retain source timestamps and side association where applicable.
-The endpoint performs read-only reconstruction;
-it does not create or repair lineage, classify contradictions, or change review
-or memory state. A case that cannot be fully reconstructed is returned with
-explicit partial/missing provenance statuses.
+The audit actor is derived from the authenticated principal's issuer and
+subject, never from request JSON. No self-enrollment endpoint exists.
 
-The route requires the shared SCC service bearer token. It is not yet protected
-by per-user project authorization: the project identifier is a scope selector,
-not proof that an end user is entitled to read that project. Keep this endpoint
-behind the same trusted internal service boundary. Project-level RBAC must be
-implemented before exposing it to multi-user or public clients.
+For general operation dispatch, the request's `target_motor_id` is only a
+requested destination. SCC first requires that destination to exist and be
+ACTIVE in the registry, then passes the exact destination to the injected
+execution policy. The policy must independently authorize that motor for
+the principal, project, plan, task, action and request digest. A registry
+lookup alone is not a dispatch authorization. For the opportunity-intent
+route, the target comes from the already-persisted `DispatchIntent.motor_id`,
+not from the dispatch request body, and SCC checks that motor is ACTIVE
+before submitting to CAYU.
 
-## Copilot session routes
+A dispatcher principal is not required to be a worker principal and need
+not carry a workload motor binding. Worker lifecycle endpoints still
+require `execution:worker` plus a persisted workload binding. The trusted
+principal resolver remains a deployment-provided authentication boundary;
+this API module does not verify credentials or provision production
+administrators by itself.
 
-The Copilot transport reuses the existing SCC WSGI application. It does not
-create a second server or expose the model provider directly.
+### Immutable authorization-to-motor binding
 
-| Method | Route | Purpose |
-|---|---|---|
-| POST | `/v1/copilot/sessions` | Create a principal-owned session; body: `{"title":"..." }` |
-| GET | `/v1/copilot/sessions?limit=&offset=` | List only the authenticated principal's sessions |
-| POST | `/v1/copilot/sessions/{session_id}/turn` | Submit a user message and persist the exchange |
-| POST | `/v1/copilot/sessions/{session_id}/archive` | Archive an owned session |
+New execution authorizations persist the exact `motor_id` evaluated by the SCC execution policy. The motor is part of the authorization record, not merely a dispatch-intent attribute. When an intent is created, SCC requires the requested motor to match the authorization's persisted motor; a missing motor binding on a legacy authorization fails closed. The intent retains the same motor binding, and the opportunity dispatch path verifies that the authorization and intent still identify the same motor before forwarding to CAYU.
 
-Copilot routes require both the existing SCC service bearer token and a
-configured `principal_resolver` callback. The callback receives the WSGI
-environment and must return an `scc_core.identity.AuthenticatedPrincipal`
-created only after a trusted credential verifier has authenticated the caller.
-The principal carries a stable subject, issuer, and immutable permission set;
-the HTTP layer requires `copilot:use`. A plain string, missing principal, or
-principal without that permission is rejected. SCC does not derive identity
-from JSON fields, query parameters, or client-provided actor labels. Session
-ownership is checked by the persistent memory store before the Copilot model
-is invoked.
+The authorization read projection exposes `motor_id` so downstream verifiers can compare the authorization and intent without trusting a caller-supplied destination. The request digest also includes the motor identifier for governed dispatch idempotency.
 
-The session API deliberately does not accept `principal_id` or `project_id`
-from the request body. Project association must wait until project-level
-authorization exists; knowing a project identifier is not proof of access.
+Schema version 5 adds nullable `execution_authorizations.motor_id` to preserve existing records during migration. Existing authorizations are not silently assigned to a motor and cannot create a new motor-bound intent until a new authorization is issued. New governed dispatches must persist a non-empty motor identifier.
 
-Example application composition:
+This is an authorization binding, not a complete atomic motor-lifecycle fence. Suspension/revocation races between registry validation and runtime submission remain a separate hardening item.
 
-```python
-app = create_app(
-    service,
-    bearer_token=service_token,
-    copilot_sessions=session_service,
-    principal_resolver=trusted_authentication_middleware.resolve_principal,
-)
-```
 
-The resolver shown is an integration contract, not an included identity
-provider. Do not implement it by trusting a raw request header. The deployment
-must authenticate the caller and inject the verified principal into the WSGI
-environment before the SCC application is called.
+## Generation-bound motor dispatch permits (registry primitive)
 
-## Project Director routes
+The Motor Registry now persists a lifecycle generation on each motor and
+single-use dispatch permits in the canonical SCC database. A permit binds
+an immutable permit ID, dispatch-intent ID, motor ID, request digest, motor
+generation, expiry and creator. Reissuing the same permit ID with identical
+content is idempotent; reusing it with different content is a conflict.
 
-| Method | Route | Purpose |
-|---|---|---|
-| POST | `/v1/objectives` | Create objective |
-| GET | `/v1/objectives?project_id=&limit=&offset=` | List project objectives |
-| POST | `/v1/objectives/{objective_id}/plans` | Create draft plan revision |
-| GET | `/v1/objectives/{objective_id}/plans?limit=&offset=` | List revisions, newest first |
-| GET | `/v1/plan-revisions/{plan_id}` | Read revision |
-| GET | `/v1/plan-revisions/{plan_id}/tasks` | Read task dependencies |
-| POST | `/v1/plan-revisions/{plan_id}/publish` | Publish immutable revision |
+Issuance is serialized with motor status changes using SQLite
+`BEGIN IMMEDIATE`. A permit can be consumed only while the motor remains
+ACTIVE and its lifecycle generation still matches the generation captured
+at issuance. Consumption is atomic and idempotent for the exact same permit
+and scope. Suspending or revoking a motor increments its generation and
+invalidates all still-ISSUED permits in the same transaction. Reactivation
+also changes the generation, so an old permit cannot become valid again.
 
-Plan creation body:
+**HTTP integration:** SCC exposes `POST /v1/motor-dispatch-permits/{permit_id}/consume`.
+It requires the trusted worker resolver, `execution:worker`, an active SCC
+workload binding and an exact motor match. The opportunity dispatch route
+issues a deterministic permit ID bound to the intent and passes that ID and
+consume path to CAYU. The CAYU adapter must call this endpoint immediately
+before creating or accepting its deterministic native task. The endpoint
+must not be replaced by a prior GET or a caller-supplied status assertion.
 
-```json
-{"tasks":[{"task_id":"tsk_...","priority":80,"depends_on":[]},{"task_id":"tsk_...","priority":60,"depends_on":["tsk_..."]}]}
-```
+**Remaining integration boundary:** SCC-CAYU PR #7 has not yet been updated
+to consume this permit. Until that adapter change is implemented and tested,
+the end-to-end dispatch gate is incomplete and the race-free admission
+guarantee must not be claimed. A task whose permit was consumed before a
+subsequent motor suspension was validly admitted; stopping already accepted
+work requires a separate cancellation/revocation protocol.
 
-All task IDs must exist in the objective's project. Plan endpoints persist and expose planning data only; they do not schedule or execute task waves.
+This design deliberately does not hold an SCC SQLite transaction open
+across network I/O and does not duplicate CAYU's native task store, worker
+leases or recovery journal.
 
-## Dispatch example
+
+### Permit consumption endpoint
+
+`POST /v1/motor-dispatch-permits/{permit_id}/consume`
+
+The trusted workload principal must carry `execution:worker` and resolve
+through SCC's active issuer/subject-to-motor binding. Request body is exactly:
 
 ```json
 {
-  "project_id": "prj_...",
-  "task_id": "tsk_...",
-  "action": "run_tests",
-  "payload": {"command": "pytest"},
-  "idempotency_key": "unique-client-operation-key"
+  "intent_id": "<SCC dispatch intent>",
+  "motor_id": "<SCC-bound motor>",
+  "request_digest": "<canonical request digest>"
 }
 ```
 
-The API assigns actor identity `scc-api-service` from the authenticated service boundary; it ignores any actor identity supplied in the body. This is intentionally a single-service identity, not yet end-user authentication or multi-tenant identity. Do not treat caller-provided labels as authenticated people.
-
-The dispatch route calls SCCService. With the default deny-by-default authorizer, dispatch is rejected. A real policy/approval implementation must be configured before allowing execution. The API does not permit callers to bypass that check.
-
-## Security properties and limitations
-
-- Constant-time comparison for the configured bearer token.
-- Missing/invalid token returns 401.
-- Request body is capped at 1 MiB.
-- JSON object bodies only.
-- Bounded pagination is enforced by the store.
-- Error responses do not return stack traces or provider response bodies.
-- `Cache-Control: no-store` on responses.
-- No token persistence in the SQLite database.
-
-This is a first internal service boundary, not a public internet deployment. The API still has one shared service token and delegates end-user identity to an external trusted resolver; SCC does not yet provide an identity provider, RBAC/tenant policy, rate limiting, TLS termination, or secret rotation. Deploy only behind a trusted network/TLS reverse proxy with secrets injected at runtime. Do not expose it directly to the public internet.
-
-## WSGI integration
-
-The app factory is `scc_core.api.create_app(service, bearer_token)`. A deployment entrypoint/server supervisor is not included yet. Do not run the module directly; compose it into the SCC service process once deployment configuration and identity policy are implemented.
+The path permit ID and all three body values must match the persisted permit.
+The worker's SCC-bound motor must equal the request motor. Consumption is
+atomic; exact retries return the already-consumed record, while mismatches,
+expired permits, invalidated permits and cross-motor attempts fail closed.
+The endpoint returns the permit ID, scope, generation, status and consumption
+timestamp. It does not create or execute a CAYU task.

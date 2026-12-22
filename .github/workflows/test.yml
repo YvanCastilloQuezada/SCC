@@ -1,14 +1,14 @@
-name: Tests
+name: Tests # Includes supervised SCC CAYU reconciliation polling
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/copilot-http-integration-hardening]
   push:
-    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening]
+    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening, 'integration/**']
 
 jobs:
   authority-gate:
-    name: authority, native CAYU IPC, dual-GPU policy and evidence
+    name: SCC authority, CAYU HTTP governance, reconciliation and dual-GPU policy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,7 +20,7 @@ jobs:
       - run: uv pip install --python .venv/bin/python pytest
       - run: uv pip install --python .venv/bin/python -e .
       - name: Compile SCC integration and dual-GPU demo
-        run: .venv/bin/python -m compileall -q src/scc_core examples/run_dual_gpu_opportunity.py
+        run: .venv/bin/python -m compileall -q src/scc_core examples/run_dual_gpu_opportunity.py src/scc_core/reconciliation_runner.py scripts/run_scc_reconciliation.py
       - name: Run authority and native CAYU integration tests
         env:
           CAYU_DB_PATH: ${{ github.workspace }}/.ci/cayu.sqlite3
@@ -34,4 +34,9 @@ jobs:
             tests/test_scc_cayu_ipc.py \
             tests/test_scc_cayu_native_integration.py \
             tests/test_scc_cayu_opportunity_evidence.py \
-            tests/test_scc_cayu_opportunity_policy.py
+            tests/test_scc_cayu_opportunity_policy.py \
+            tests/test_scc_api.py \
+            tests/test_scc_execution_governance.py \
+            tests/test_scc_opportunity_reconciliation.py \
+            tests/test_scc_reconciliation_runner.py \
+            tests/test_cayu_opportunity_http_transport.py

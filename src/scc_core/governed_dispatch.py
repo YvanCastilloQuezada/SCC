@@ -40,6 +40,7 @@ class ExecutionPolicy(Protocol):
         self,
         *,
         principal_id: str,
+        motor_id: str,
         project_id: str,
         plan_id: str,
         task_id: str,
@@ -322,11 +323,12 @@ class GovernedDispatchCoordinator:
         }.get(status, OperationStatus.UNKNOWN)
 
     def _evaluate_policy(
-        self, *, principal_id: str, project_id: str, plan_id: str,
+        self, *, principal_id: str, motor_id: str, project_id: str, plan_id: str,
         task_id: str, action: str, payload: dict[str, Any], digest: str,
     ) -> DispatchPolicyDecision:
         decision = self.policy.evaluate(
             principal_id=principal_id,
+            motor_id=motor_id,
             project_id=project_id,
             plan_id=plan_id,
             task_id=task_id,
@@ -368,6 +370,8 @@ class GovernedDispatchCoordinator:
             raise
         self.governance.record_runtime_submission(
             intent.intent_id,
+            worker_id=self.worker_id,
+            fencing_token=claim.fencing_token,
             runtime_name=submitted.runtime_name,
             runtime_execution_id=submitted.runtime_execution_id,
             status=submitted.status,
@@ -396,6 +400,7 @@ class GovernedDispatchCoordinator:
         self,
         *,
         principal_id: str,
+        motor_id: str,
         project_id: str,
         plan_id: str,
         task_id: str,
@@ -411,6 +416,9 @@ class GovernedDispatchCoordinator:
         if not isinstance(principal_id, str) or not principal_id.strip():
             raise AuthorizationError("A trusted principal is required")
 
+        if not isinstance(motor_id, str) or not motor_id.strip() or len(motor_id) > 128:
+            raise AuthorizationError("A verified SCC motor binding is required")
+
         if not isinstance(payload, dict):
             raise ValidationError("payload must be an object")
 
@@ -425,6 +433,7 @@ class GovernedDispatchCoordinator:
 
         request_data = {
             "principal_id": principal_id,
+            "motor_id": motor_id.strip(),
             "project_id": project_id,
             "plan_id": plan_id,
             "task_id": task_id,
@@ -448,6 +457,7 @@ class GovernedDispatchCoordinator:
                 intent.project_id != project_id
                 or intent.idempotency_key != idempotency_key
                 or intent.request_digest != digest
+                or intent.motor_id != motor_id.strip()
                 or existing_operation.operation_id != existing_link["operation_id"]
             ):
                 raise ConflictError("Operation and dispatch intent correlation mismatch")
@@ -456,6 +466,7 @@ class GovernedDispatchCoordinator:
             }:
                 self._evaluate_policy(
                     principal_id=principal_id,
+                    motor_id=motor_id.strip(),
                     project_id=project_id,
                     plan_id=plan_id,
                     task_id=task_id,
@@ -471,6 +482,7 @@ class GovernedDispatchCoordinator:
 
         policy_decision = self._evaluate_policy(
             principal_id=principal_id,
+            motor_id=motor_id.strip(),
             project_id=project_id,
             plan_id=plan_id,
             task_id=task_id,
@@ -484,6 +496,7 @@ class GovernedDispatchCoordinator:
             plan_id=plan_id,
             task_id=task_id,
             principal_id=principal_id,
+            motor_id=motor_id.strip(),
             decision=policy_decision.decision,
             policy_version=policy_decision.policy_version,
             limits=policy_decision.limits,
@@ -495,6 +508,7 @@ class GovernedDispatchCoordinator:
             authorization.authorization_id,
             idempotency_key=idempotency_key,
             request_digest=digest,
+            motor_id=motor_id.strip(),
         )
 
         existing_link = self._existing_link(
@@ -587,6 +601,8 @@ class GovernedDispatchCoordinator:
 
         self.governance.record_runtime_submission(
             intent.intent_id,
+            worker_id=self.worker_id,
+            fencing_token=claim.fencing_token,
             runtime_name=submitted.runtime_name,
             runtime_execution_id=submitted.runtime_execution_id,
             status=submitted.status,

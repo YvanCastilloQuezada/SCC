@@ -67,7 +67,9 @@ class CayuReconciliationTests(unittest.TestCase):
             fencing_token=submit.fencing_token,
         )
         self.governance.record_runtime_submission(
-            self.intent.intent_id, runtime_name="cayu",
+            self.intent.intent_id, worker_id="submitter",
+            fencing_token=submit.fencing_token,
+            runtime_name="cayu",
             runtime_execution_id="cayu-task-existing", status="UNKNOWN",
         )
         self.budget.mark_unknown(self.intent.intent_id, reason="response lost")

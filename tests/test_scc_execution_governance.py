@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from scc_core.errors import AuthorizationError, ConflictError, ValidationError
 from scc_core.budget_ledger import BudgetLedger
-from scc_core.execution_governance import ExecutionGovernanceStore
+from scc_core.execution_governance import ExecutionGovernanceStore, opportunity_request_digest
 from scc_core.planning import PlannedTask
 from scc_core.project_director import ProjectDirectorStore
 from scc_core.store import SQLiteStore
@@ -76,6 +77,83 @@ class ExecutionGovernanceTests(unittest.TestCase):
             self.governance.list_recovery_candidate_ids(limit=501)
         with self.assertRaises(ValidationError):
             self.governance.list_recovery_candidate_ids(offset=-1)
+
+    def test_reconciliation_candidate_query_excludes_submission_recovery_and_other_runtimes(self):
+        BudgetLedger(self.database)
+        auth = self._authorize(limits={})
+        eligible, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="poll-cayu",
+            request_digest="auth-request-digest",
+        )
+        no_identity, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="poll-no-identity",
+            request_digest="auth-request-digest",
+        )
+        other_runtime, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="poll-other-runtime",
+            request_digest="auth-request-digest",
+        )
+        terminal, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="poll-terminal",
+            request_digest="auth-request-digest",
+        )
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                "UPDATE dispatch_intents SET state='SUBMITTED',runtime_name='cayu',runtime_execution_id='cayu-1' WHERE intent_id=?",
+                (eligible.intent_id,),
+            )
+            conn.execute(
+                "UPDATE dispatch_intents SET state='SUBMISSION_STARTED' WHERE intent_id=?",
+                (no_identity.intent_id,),
+            )
+            conn.execute(
+                "UPDATE dispatch_intents SET state='SUBMITTED',runtime_name='other',runtime_execution_id='other-1' WHERE intent_id=?",
+                (other_runtime.intent_id,),
+            )
+            conn.execute(
+                "UPDATE dispatch_intents SET state='FAILED',runtime_name='cayu',runtime_execution_id='cayu-2' WHERE intent_id=?",
+                (terminal.intent_id,),
+            )
+        self.assertEqual(
+            self.governance.list_reconciliation_candidate_ids(limit=20),
+            (eligible.intent_id,),
+        )
+        with self.assertRaises(ValidationError):
+            self.governance.list_reconciliation_candidate_ids(limit=501)
+
+    def test_runtime_submission_timestamp_is_immutable_and_identity_bound(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id,
+            idempotency_key="submission-event-time",
+            request_digest="auth-request-digest",
+        )
+        payload = json.dumps({
+            "runtime_name": "cayu",
+            "runtime_execution_id": "cayu-task-immutable",
+            "normalized_status": "RUNNING",
+        }, sort_keys=True, separators=(",", ":"))
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                """INSERT INTO governance_events
+                   (event_id, aggregate_type, aggregate_id, event_type, occurred_at, payload_json)
+                   VALUES (?, 'dispatch_intent', ?, 'execution.runtime_submission_recorded', ?, ?)""",
+                ("event-submission-1", intent.intent_id, "2026-12-19T12:00:00+00:00", payload),
+            )
+        self.assertEqual(
+            self.governance.get_runtime_submission_recorded_at(
+                intent.intent_id,
+                runtime_name="cayu",
+                runtime_execution_id="cayu-task-immutable",
+            ),
+            "2026-12-19T12:00:00+00:00",
+        )
+        with self.assertRaises(ConflictError):
+            self.governance.get_runtime_submission_recorded_at(
+                intent.intent_id,
+                runtime_name="cayu",
+                runtime_execution_id="different-task",
+            )
 
     def test_draft_plan_cannot_be_authorized(self):
         director = ProjectDirectorStore(self.database)
@@ -276,12 +354,45 @@ class ExecutionGovernanceTests(unittest.TestCase):
             intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
         )
         recorded = self.governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-123", status="UNKNOWN",
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-123", status="UNKNOWN",
         )
         self.assertEqual(recorded.state, "UNKNOWN")
         self.assertEqual(recorded.runtime_name, "cayu")
         self.assertEqual(recorded.runtime_execution_id, "cayu-task-123")
+
+    def test_submitted_runtime_can_be_claimed_for_fenced_reconciliation(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id,
+            idempotency_key="reconcile-submitted-1",
+            request_digest="auth-request-digest",
+        )
+        claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
+        )
+        submitted = self.governance.record_runtime_submission(
+            intent.intent_id,
+            worker_id="submitter",
+            fencing_token=claim.fencing_token,
+            runtime_name="cayu",
+            runtime_execution_id="cayu-task-submitted",
+            status="QUEUED",
+        )
+        self.assertEqual(submitted.state, "SUBMITTED")
+        with sqlite3.connect(self.database) as conn:
+            expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            conn.execute(
+                "UPDATE dispatch_intents SET claim_expires_at=? WHERE intent_id=?",
+                (expired, intent.intent_id),
+            )
+        reconciliation = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler"
+        )
+        self.assertEqual(reconciliation.state, "RECONCILING")
+        self.assertEqual(reconciliation.runtime_execution_id, "cayu-task-submitted")
+        self.assertGreater(reconciliation.fencing_token, claim.fencing_token)
 
     def test_unknown_reconciliation_requires_terminal_evidence_and_current_fence(self):
         auth = self._authorize(limits={})
@@ -293,8 +404,8 @@ class ExecutionGovernanceTests(unittest.TestCase):
             intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token
         )
         self.governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-456", status="UNKNOWN",
+            intent.intent_id, worker_id="submitter", fencing_token=claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-456", status="UNKNOWN",
         )
         recon = self.governance.claim_reconciliation(
             intent.intent_id, worker_id="reconciler"
@@ -329,8 +440,8 @@ class ExecutionGovernanceTests(unittest.TestCase):
             fencing_token=submit_claim.fencing_token,
         )
         self.governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-reclaim", status="UNKNOWN",
+            intent.intent_id, worker_id="submitter", fencing_token=submit_claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-reclaim", status="UNKNOWN",
         )
         first = self.governance.claim_reconciliation(
             intent.intent_id, worker_id="reconciler-a", lease_seconds=30
@@ -389,6 +500,35 @@ class ExecutionGovernanceTests(unittest.TestCase):
         self.assertIsNotNone(migrated)
 
 
+
+
+class OpportunityRequestDigestTests(unittest.TestCase):
+    def test_opportunity_request_digest_is_canonical_and_content_sensitive(self):
+        first = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate service",
+            context={"sector": "software", "region": "Peru"},
+        )
+        reordered = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate service",
+            context={"region": "Peru", "sector": "software"},
+        )
+        changed = opportunity_request_digest(
+            project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+            request_id="request-1", idea="Evaluate a different service",
+            context={"region": "Peru", "sector": "software"},
+        )
+        self.assertEqual(first, reordered)
+        self.assertNotEqual(first, changed)
+        self.assertEqual(len(first), 64)
+        with self.assertRaises(ValidationError):
+            opportunity_request_digest(
+                project_id="project-1", plan_id="plan-1", scc_task_id="task-1",
+                request_id="request-1", idea="Evaluate service",
+                context=["not", "an", "object"],
+            )
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -432,8 +572,8 @@ class MarkSubmittedSucceededTests(unittest.TestCase):
             fencing_token=claim.fencing_token,
         )
         governance.record_runtime_submission(
-            intent.intent_id, runtime_name="cayu",
-            runtime_execution_id="cayu-task-001", status="QUEUED",
+            intent.intent_id, worker_id="dispatcher", fencing_token=claim.fencing_token,
+            runtime_name="cayu", runtime_execution_id="cayu-task-001", status="QUEUED",
         )
         return governance, intent.intent_id
 

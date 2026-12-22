@@ -12,6 +12,9 @@ from scc_core.copilot_memory import CopilotMemoryStore, SCCCopilotSessionService
 from scc_core.identity import AuthenticatedPrincipal
 from scc_core.errors import ValidationError
 from scc_core.service import SCCService
+from scc_core.execution_governance import ExecutionGovernanceStore, opportunity_request_digest
+from scc_core.motor_registry import MotorRegistry
+from scc_core.budget_ledger import BudgetLedger
 from scc_core.store import SQLiteStore
 from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
 from scc_core.project_memory_contradiction_staging import ProjectMemoryContradictionStager
@@ -116,6 +119,80 @@ class SCCAPITests(unittest.TestCase):
 
         self.assertEqual(result["status"], "403 Forbidden")
         self.assertEqual(body["error"], "forbidden")
+
+    def test_general_dispatch_requires_verified_motor_binding(self):
+        previous = self.app
+        self.app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "trusted-owner-without-motor",
+                frozenset({"execution:dispatch"}),
+                "test-issuer",
+            ),
+        )
+        try:
+            result, body = self.request(
+                "POST", "/v1/operations/dispatch",
+                {
+                    "project_id": "project-1",
+                    "plan_id": "plan-1",
+                    "task_id": "task-1",
+                    "action": "run_tests",
+                    "payload": {},
+                    "idempotency_key": "missing-motor-1",
+                    "target_motor_id": "unregistered-client-choice",
+                },
+            )
+            self.assertEqual(result["status"], "403 Forbidden")
+            self.assertEqual(body["error"], "forbidden")
+        finally:
+            self.app = previous
+
+    def test_dispatcher_selects_only_registered_active_target_without_worker_binding(self):
+        from unittest.mock import patch
+
+        registry = MotorRegistry(self.service.store.database)
+        registry.register_motor(
+            "motor-cayu-1", "cayu-opencode-ecc", created_by="test-bootstrap"
+        )
+        self.app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "human-dispatcher-1", frozenset({"execution:dispatch"}), "test-dispatch-issuer"
+            ),
+        )
+        payload = {
+            "project_id": "project-1",
+            "plan_id": "plan-1",
+            "task_id": "task-1",
+            "action": "evaluate",
+            "payload": {"scope": "test"},
+            "idempotency_key": "dispatch-target-1",
+            "target_motor_id": "motor-cayu-1",
+        }
+        with patch.object(self.service, "dispatch", return_value={"accepted": True}) as dispatch:
+            result, body = self.request(
+                "POST", "/v1/operations/dispatch", payload,
+                principal="human-dispatcher-1",
+            )
+        self.assertEqual(result["status"], "202 Accepted")
+        self.assertTrue(body["accepted"])
+        self.assertEqual(dispatch.call_args.kwargs["motor_id"], "motor-cayu-1")
+        self.assertEqual(
+            dispatch.call_args.kwargs["principal_id"], "human-dispatcher-1"
+        )
+
+        payload["target_motor_id"] = "unregistered-motor"
+        with patch.object(self.service, "dispatch") as dispatch:
+            denied, response = self.request(
+                "POST", "/v1/operations/dispatch", payload,
+                principal="human-dispatcher-1",
+            )
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(response["error"], "forbidden")
+        dispatch.assert_not_called()
 
     def test_dispatch_denied_when_authorizer_denies(self):
         self.service.authorizer = DenyAuthorizer()
@@ -481,6 +558,485 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "400 Bad Request")
         self.assertIn("project_id", body["error"])
 
+
+
+    def _create_governed_intent(self, suffix="api"):
+        _, project = self.request("POST", "/v1/projects", {"name": f"Governed {suffix}"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": f"Task {suffix}"
+        })
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": f"Objective {suffix}"
+        })
+        _, plan = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [{"task_id": task["task_id"]}]},
+        )
+        published, _ = self.request(
+            "POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {}
+        )
+        self.assertEqual(published["status"], "200 OK")
+        governance = ExecutionGovernanceStore(self.service.store.database)
+        authorization = governance.authorize(
+            project_id=project["project_id"],
+            plan_id=plan["plan_id"],
+            task_id=task["task_id"],
+            principal_id="trusted-owner-1",
+            motor_id="motor-cayu-1",
+            decision="ALLOW",
+            policy_version="test-v1",
+            limits={},
+            expires_at="2099-01-01T00:00:00+00:00",
+            request_digest="a" * 64,
+        )
+        intent, created = governance.create_intent(
+            authorization.authorization_id,
+            idempotency_key=f"governed-{suffix}",
+            request_digest="a" * 64,
+            motor_id="motor-cayu-1",
+        )
+        self.assertTrue(created)
+        return governance, project, task, authorization, intent
+
+    def test_motor_registry_admin_api_requires_dedicated_permission(self):
+        admin_app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "scc-admin-1", frozenset({"execution:motors:admin"}), "test-admin-issuer"
+            ),
+        )
+        previous = self.app
+        self.app = admin_app
+        try:
+            created, motor = self.request(
+                "POST", "/v1/motors",
+                {"motor_id": "motor-cayu-1", "motor_type": "cayu-opencode-ecc"},
+                principal="scc-admin-1",
+            )
+            self.assertEqual(created["status"], "201 Created")
+            self.assertEqual(motor["status"], "ACTIVE")
+
+            bound, binding = self.request(
+                "POST", "/v1/motor-bindings",
+                {
+                    "issuer": "test-worker-issuer",
+                    "principal_id": "cayu-worker-1",
+                    "motor_id": "motor-cayu-1",
+                },
+                principal="scc-admin-1",
+            )
+            self.assertEqual(bound["status"], "201 Created")
+            self.assertEqual(binding["motor_id"], "motor-cayu-1")
+
+            revoked, record = self.request(
+                "POST", "/v1/motor-bindings/revoke",
+                {
+                    "issuer": "test-worker-issuer",
+                    "principal_id": "cayu-worker-1",
+                    "reason": "test credential rotation",
+                },
+                principal="scc-admin-1",
+            )
+            self.assertEqual(revoked["status"], "200 OK")
+            self.assertEqual(record["status"], "REVOKED")
+            with self.assertRaises(Exception):
+                MotorRegistry(self.service.store.database).resolve(
+                    "test-worker-issuer", "cayu-worker-1"
+                )
+        finally:
+            self.app = previous
+
+        self.app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "ordinary-dispatcher", frozenset({"execution:dispatch"}), "test-issuer"
+            ),
+        )
+        denied, body = self.request(
+            "POST", "/v1/motors",
+            {"motor_id": "motor-forbidden", "motor_type": "opencode-ecc"},
+            principal="ordinary-dispatcher",
+        )
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
+    def test_motor_dispatch_permit_consume_requires_bound_worker_and_exact_scope(self):
+        from datetime import datetime, timedelta, timezone
+        registry = MotorRegistry(self.service.store.database)
+        registry.register_motor("permit-motor-1", "cayu-opencode-ecc", created_by="test")
+        registry.register_motor("permit-motor-2", "opencode-ecc", created_by="test")
+        registry.bind_principal(
+            "permit-issuer", "cayu-worker", "permit-motor-1", created_by="test"
+        )
+        expiry = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+        registry.issue_dispatch_permit(
+            "permit-api-001", "intent-api-001", "permit-motor-1", "d" * 64,
+            expires_at=expiry, created_by="scc-dispatcher",
+        )
+        worker_app = create_app(
+            self.service, "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "cayu-worker", frozenset({"execution:worker"}),
+                "permit-issuer", "permit-motor-1",
+            ),
+        )
+        previous = self.app
+        self.app = worker_app
+        try:
+            path = "/v1/motor-dispatch-permits/permit-api-001/consume"
+            body = {
+                "intent_id": "intent-api-001", "motor_id": "permit-motor-1",
+                "request_digest": "d" * 64,
+            }
+            consumed, result = self.request("POST", path, body, principal="cayu-worker")
+            self.assertEqual(consumed["status"], "200 OK")
+            self.assertEqual(result["status"], "CONSUMED")
+            repeated, retry = self.request("POST", path, body, principal="cayu-worker")
+            self.assertEqual(repeated["status"], "200 OK")
+            self.assertEqual(retry["status"], "CONSUMED")
+            cross_motor, _ = self.request(
+                "POST", path, dict(body, motor_id="permit-motor-2"),
+                principal="cayu-worker",
+            )
+            self.assertEqual(cross_motor["status"], "403 Forbidden")
+        finally:
+            self.app = previous
+
+        bearer_only = create_app(self.service, "unit-test-token")
+        self.app = bearer_only
+        try:
+            denied, _ = self.request("POST", path, body)
+            self.assertEqual(denied["status"], "403 Forbidden")
+        finally:
+            self.app = previous
+
+    def test_execution_authorization_read_api_returns_minimal_record(self):
+        _, project, task, authorization, _ = self._create_governed_intent("authorization")
+        result, body = self.request(
+            "GET", f"/v1/execution-authorizations/{authorization.authorization_id}"
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(body["authorization_id"], authorization.authorization_id)
+        self.assertEqual(body["project_id"], project["project_id"])
+        self.assertEqual(body["task_id"], task["task_id"])
+        self.assertEqual(body["decision"], "ALLOW")
+        self.assertEqual(body["request_digest"], "a" * 64)
+        self.assertNotIn("principal_id", body)
+        self.assertNotIn("revocation_reason", body)
+
+    def test_dispatch_intent_lifecycle_requires_authenticated_worker_identity(self):
+        _, _, _, authorization, intent = self._create_governed_intent("fenced")
+        path = f"/v1/execution-dispatch-intents/{intent.intent_id}"
+        result, body = self.request("GET", path)
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(body["intent_id"], intent.intent_id)
+        self.assertEqual(body["authorization_id"], authorization.authorization_id)
+        self.assertEqual(body["state"], "PREPARED")
+
+        claim_path = path + "/claim"
+        claim_body = {"worker_id": "cayu-bridge-1", "lease_seconds": 60}
+
+        # The service bearer alone cannot mutate lifecycle state.
+        denied, response = self.request("POST", claim_path, claim_body)
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(response["error"], "forbidden")
+
+        # All lifecycle mutation endpoints reject bearer-only callers.
+        lifecycle_requests = [
+            ("/claim-submission-recovery", {"worker_id": "cayu-bridge-1", "lease_seconds": 60}),
+            ("/submission-started", {"worker_id": "cayu-bridge-1", "fencing_token": 1}),
+            ("/runtime-submission", {
+                "worker_id": "cayu-bridge-1", "fencing_token": 1,
+                "runtime_name": "cayu", "runtime_execution_id": "unauthorized-task",
+                "status": "QUEUED",
+            }),
+        ]
+        for suffix, payload in lifecycle_requests:
+            denied, response = self.request("POST", path + suffix, payload)
+            self.assertEqual(denied["status"], "403 Forbidden")
+            self.assertEqual(response["error"], "forbidden")
+
+        registry = MotorRegistry(self.service.store.database)
+        registry.register_motor("motor-cayu-1", "cayu-opencode-ecc", created_by="test-bootstrap")
+        registry.register_motor("motor-opencode-2", "opencode-ecc", created_by="test-bootstrap")
+        registry.bind_principal(
+            "test-worker-issuer", "cayu-bridge-1", "motor-cayu-1",
+            created_by="test-bootstrap",
+        )
+        registry.bind_principal(
+            "other-worker-issuer", "cayu-bridge-1", "motor-opencode-2",
+            created_by="test-bootstrap",
+        )
+
+        from unittest.mock import patch
+        worker_app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda environ: (
+                AuthenticatedPrincipal(
+                    environ["scc.authenticated_principal"],
+                    frozenset({"execution:worker"}),
+                    "test-worker-issuer",
+                    "motor-cayu-1",
+                ) if environ.get("scc.authenticated_principal") else None
+            ),
+        )
+        previous = self.app
+        self.app = worker_app
+        try:
+            # A different body identity cannot impersonate another worker.
+            with patch.object(ExecutionGovernanceStore, "claim_intent") as claim:
+                spoofed, response = self.request(
+                    "POST", claim_path,
+                    {"worker_id": "other-motor-worker", "lease_seconds": 60},
+                )
+                self.assertEqual(spoofed["status"], "403 Forbidden")
+                self.assertEqual(response["error"], "forbidden")
+                claim.assert_not_called()
+
+            claimed, claim_response = self.request(
+                "POST", claim_path, claim_body, principal="cayu-bridge-1"
+            )
+            self.assertEqual(claimed["status"], "200 OK")
+            self.assertEqual(claim_response["state"], "CLAIMED")
+            self.assertEqual(claim_response["claim_owner"], "cayu-bridge-1")
+            self.assertEqual(claim_response["fencing_token"], 1)
+
+            # A correctly authenticated worker from another motor is denied.
+            cross_motor_app = create_app(
+                self.service,
+                "unit-test-token",
+                principal_resolver=lambda _env: AuthenticatedPrincipal(
+                    "cayu-bridge-1", frozenset({"execution:worker"}),
+                    "other-worker-issuer", "motor-opencode-2",
+                ),
+            )
+            self.app = cross_motor_app
+            cross_motor, _ = self.request(
+                "POST", claim_path, claim_body, principal="cayu-bridge-1"
+            )
+            self.assertEqual(cross_motor["status"], "403 Forbidden")
+
+            self.app = worker_app
+            # Trusted principal binding rejects a different authenticated worker.
+            stale_start, _ = self.request(
+                "POST", path + "/submission-started",
+                {"worker_id": "cayu-bridge-1", "fencing_token": 1},
+                principal="different-authenticated-worker",
+            )
+            self.assertEqual(stale_start["status"], "403 Forbidden")
+
+            started_result, started = self.request(
+                "POST", path + "/submission-started",
+                {"worker_id": "cayu-bridge-1", "fencing_token": 1},
+                principal="cayu-bridge-1",
+            )
+            self.assertEqual(started_result["status"], "200 OK")
+            self.assertEqual(started["state"], "SUBMISSION_STARTED")
+
+            stale_runtime, _ = self.request(
+                "POST", path + "/runtime-submission",
+                {
+                    "worker_id": "cayu-bridge-1", "fencing_token": 1,
+                    "runtime_name": "cayu", "runtime_execution_id": "stale-task",
+                    "status": "QUEUED",
+                },
+                principal="different-authenticated-worker",
+            )
+            self.assertEqual(stale_runtime["status"], "403 Forbidden")
+
+            runtime_result, recorded = self.request(
+                "POST", path + "/runtime-submission",
+                {
+                    "worker_id": "cayu-bridge-1", "fencing_token": 1,
+                    "runtime_name": "cayu", "runtime_execution_id": "cayu-task-001",
+                    "status": "QUEUED",
+                },
+                principal="cayu-bridge-1",
+            )
+            self.assertEqual(runtime_result["status"], "200 OK")
+            self.assertEqual(recorded["state"], "SUBMITTED")
+            self.assertEqual(recorded["runtime_execution_id"], "cayu-task-001")
+        finally:
+            self.app = previous
+
+    def test_dispatch_intent_lifecycle_requires_dedicated_worker_permission(self):
+        _, _, _, _, intent = self._create_governed_intent("worker-permission")
+        self.app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "cayu-bridge-1", frozenset({"execution:dispatch"}), "test-issuer"
+            ),
+        )
+        denied, body = self.request(
+            "POST", f"/v1/execution-dispatch-intents/{intent.intent_id}/claim",
+            {"worker_id": "cayu-bridge-1", "lease_seconds": 60},
+            principal="cayu-bridge-1",
+        )
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
+    def test_execution_dispatch_intent_machine_api_requires_bearer_token(self):
+        result, body = self.request(
+            "POST", "/v1/execution-dispatch-intents/intent-1/claim",
+            {"worker_id": "worker-1", "lease_seconds": 60},
+            token="invalid-token",
+        )
+        self.assertEqual(result["status"], "401 Unauthorized")
+        self.assertEqual(body["error"], "unauthorized")
+
+    def test_execution_authorization_read_api_returns_not_found_for_unknown_id(self):
+        result, body = self.request(
+            "GET", "/v1/execution-authorizations/auth-does-not-exist"
+        )
+        self.assertEqual(result["status"], "404 Not Found")
+        self.assertIn("Authorization not found", body["error"])
+
+
+    def _create_opportunity_dispatch_intent(self):
+        _, project = self.request("POST", "/v1/projects", {"name": "Opportunity dispatch"})
+        _, task = self.request("POST", "/v1/tasks", {
+            "project_id": project["project_id"], "title": "Evaluate opportunity"
+        })
+        _, objective = self.request("POST", "/v1/objectives", {
+            "project_id": project["project_id"], "title": "Opportunity plan"
+        })
+        _, plan = self.request(
+            "POST", f"/v1/objectives/{objective['objective_id']}/plans",
+            {"tasks": [{"task_id": task["task_id"]}]},
+        )
+        self.request("POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {})
+        payload = {
+            "project_id": project["project_id"],
+            "plan_id": plan["plan_id"],
+            "scc_task_id": task["task_id"],
+            "request_id": "request-opportunity-1",
+            "idea": "Evaluate a governed opportunity",
+            "context": {"sector": "software"},
+        }
+        digest = opportunity_request_digest(**payload)
+        governance = ExecutionGovernanceStore(self.service.store.database)
+        authorization = governance.authorize(
+            project_id=project["project_id"],
+            plan_id=plan["plan_id"],
+            task_id=task["task_id"],
+            principal_id="trusted-owner-1",
+            decision="ALLOW",
+            policy_version="test-v1",
+            limits={"max_tokens": 10000},
+            expires_at="2099-01-01T00:00:00+00:00",
+            request_digest=digest,
+        )
+        intent, _ = governance.create_intent(
+            authorization.authorization_id,
+            idempotency_key="opportunity-dispatch-1",
+            request_digest=digest,
+            motor_id="motor-cayu-1",
+        )
+        body = {
+            **payload,
+            "authorization_ref": authorization.authorization_id,
+            "request_digest": digest,
+        }
+        return intent, body
+
+    def test_opportunity_intent_dispatch_requires_execution_principal(self):
+        intent, body = self._create_opportunity_dispatch_intent()
+        path = f"/v1/execution-dispatch-intents/{intent.intent_id}/dispatch"
+
+        # A valid service bearer alone is insufficient for a human-authorized dispatch.
+        result, response = self.request("POST", path, body)
+        self.assertEqual(result["status"], "403 Forbidden")
+        self.assertEqual(response["error"], "forbidden")
+
+        app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "viewer", frozenset({"copilot:use"}), "test-issuer"
+            ),
+        )
+        previous = self.app
+        self.app = app
+        try:
+            result, response = self.request("POST", path, body)
+            self.assertEqual(result["status"], "403 Forbidden")
+            self.assertEqual(response["error"], "forbidden")
+        finally:
+            self.app = previous
+
+    def test_opportunity_intent_dispatch_calls_cayu_only_after_scope_and_digest_checks(self):
+        from unittest.mock import patch
+
+        intent, body = self._create_opportunity_dispatch_intent()
+        path = f"/v1/execution-dispatch-intents/{intent.intent_id}/dispatch"
+        app = create_app(
+            self.service,
+            "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "trusted-owner-1", frozenset({"execution:dispatch"}), "test-issuer"
+            ),
+        )
+        previous = self.app
+        self.app = app
+        try:
+            with patch("scc_core.api._submit_to_cayu") as submit:
+                submit.return_value = {
+                    "task_id": "cayu-task-001",
+                    "dispatch_intent_ref": intent.intent_id,
+                    "status": "SUBMITTED",
+                }
+                result, response = self.request("POST", path, body)
+                self.assertEqual(result["status"], "202 Accepted")
+                self.assertEqual(response["task_id"], "cayu-task-001")
+                self.assertEqual(
+                    submit.call_args.args[0]["dispatch_intent_ref"], intent.intent_id
+                )
+                reservation = BudgetLedger(self.service.store.database).get(intent.intent_id)
+                self.assertEqual(reservation.state, "RESERVED")
+                self.assertEqual(reservation.reserved_tokens, 10000)
+
+            altered = dict(body, idea="Different content with old digest")
+            with patch("scc_core.api._submit_to_cayu") as submit:
+                result, response = self.request("POST", path, altered)
+                self.assertEqual(result["status"], "403 Forbidden")
+                self.assertEqual(response["error"], "forbidden")
+                submit.assert_not_called()
+        finally:
+            self.app = previous
+
+
+    def test_opportunity_reconciliation_endpoint_requires_dedicated_trusted_permission(self):
+        intent, _body = self._create_opportunity_dispatch_intent()
+        path = f"/v1/execution-dispatch-intents/{intent.intent_id}/reconcile"
+        previous = self.app
+        try:
+            self.app = create_app(
+                self.service,
+                "unit-test-token",
+                principal_resolver=lambda _env: AuthenticatedPrincipal(
+                    "dispatcher-only", frozenset({"execution:dispatch"}), "test-issuer"
+                ),
+            )
+            denied, body = self.request("POST", path, {})
+            self.assertEqual(denied["status"], "403 Forbidden")
+            self.assertEqual(body["error"], "forbidden")
+
+            self.app = create_app(
+                self.service,
+                "unit-test-token",
+                principal_resolver=lambda _env: AuthenticatedPrincipal(
+                    "reconciler-1", frozenset({"execution:reconcile"}), "test-issuer"
+                ),
+            )
+            unavailable, body = self.request("POST", path, {})
+            self.assertEqual(unavailable["status"], "503 Service Unavailable")
+            self.assertEqual(body["error"], "runtime_unavailable")
+        finally:
+            self.app = previous
 
 if __name__ == "__main__":
     unittest.main()
