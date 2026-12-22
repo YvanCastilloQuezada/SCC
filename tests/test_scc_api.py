@@ -205,6 +205,9 @@ class SCCAPITests(unittest.TestCase):
             authorization.authorization_id, idempotency_key="api-intent-001",
             request_digest="a" * 64,
         )
+        self.service.governed_dispatch = type(
+            "GovernanceReader", (), {"governance": governance}
+        )()
 
         def resolver(environ):
             if environ.get("scc.authenticated_principal") != "cayu-worker":
