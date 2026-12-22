@@ -117,7 +117,10 @@ def inspect_gguf(path: str | Path, max_file_bytes: int = 1 << 40) -> ArtifactRes
         return ArtifactResult(str(p), 'gguf', 'metadata_error', {}, {}, [f'{type(exc).__name__}: {str(exc)[:240]}'])
 
 def inspect_hf_directory(path: str | Path) -> ArtifactResult:
-    p = Path(path).expanduser().resolve(strict=True)
+    raw_path = Path(path).expanduser()
+    if raw_path.is_symlink():
+        raise ValueError('Hugging Face artifact path must not be a symlink')
+    p = raw_path.resolve(strict=True)
     if not p.is_dir(): raise ValueError('Hugging Face artifact path must be a directory')
     config_path = p / 'config.json'
     warnings: list[str] = []
@@ -138,6 +141,9 @@ def inspect_hf_directory(path: str | Path) -> ArtifactResult:
             index_path = p / index_name
             if index_path.is_file() and not index_path.is_symlink():
                 try:
+                    if index_path.stat().st_size > 16 * 1024 * 1024:
+                        warnings.append(f'Optional index {index_name} exceeds the 16 MiB read limit.')
+                        break
                     index_data = json.loads(index_path.read_text(encoding='utf-8'))
                     weight_map = index_data.get('weight_map', {}) if isinstance(index_data, dict) else {}
                     if isinstance(weight_map, dict): metadata['_weight_shard_count'] = len(set(weight_map.values()))
@@ -156,7 +162,10 @@ def discover_local_artifacts(roots: list[str | Path], *, max_files: int = 10000,
     seen: set[Path] = set()
     inspected = 0
     for raw_root in roots:
-        root = Path(raw_root).expanduser().resolve(strict=True)
+        input_root = Path(raw_root).expanduser()
+        if input_root.is_symlink():
+            raise ValueError('artifact discovery root must not be a symlink')
+        root = input_root.resolve(strict=True)
         candidates = [root] if root.is_file() else root.rglob('*')
         for candidate in candidates:
             inspected += 1
