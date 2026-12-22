@@ -102,9 +102,14 @@ def _v6_probe_records(result: Any) -> list[dict[str, Any]]:
 def _v6_to_evidence(model_id: str, result: Any) -> list[Evidence]:
     observations: list[Evidence] = []
     for probe in _v6_probe_records(result):
-        capability = str(probe.get('capability') or probe.get('name') or '').strip()
-        if not capability:
+        raw_capability = str(probe.get('capability') or probe.get('name') or '').strip()
+        if not raw_capability:
             continue
+        capability = {
+            'temperature_acceptance': 'temperature',
+            'top_p_acceptance': 'top_p',
+            'top_k_acceptance': 'top_k',
+        }.get(raw_capability, raw_capability)
         status = _normalize_v6_status(str(probe.get('status', 'unknown')))
         original_method = str(probe.get('method') or 'live_probe')
         if original_method == 'live_chat_probe':
@@ -126,7 +131,8 @@ def _v6_to_evidence(model_id: str, result: Any) -> list[Evidence]:
         observations.append(Evidence(
             subject=capability, status=status, method=method,
             source='model_endpoint_discovery_v6', observed_at=_utc_now(),
-            details={'model_id': model_id, 'original_status': probe.get('status'),
+            details={'model_id': model_id, 'original_capability': raw_capability,
+                     'original_status': probe.get('status'),
                      'original_method': probe.get('method'), 'evidence': probe.get('evidence'),
                      'latency_ms': probe.get('latency_ms'), 'raw_probe': probe},
         ))
