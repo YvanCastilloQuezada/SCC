@@ -149,8 +149,8 @@ def _artifact_metadata_for_v3(model: Any, artifact: dict[str, Any]) -> dict[str,
 def run_model_discovery(registry: Any, model_id: str, artifact_path: str | Path | None = None,
                         allowed_roots: list[str | Path] | None = None, api_key: str | None = None,
                         timeout: float = 12.0, max_tokens: int = 8,
-                        tool_max_tokens: int = 32,
-                        include_streaming: bool = True) -> dict[str, Any]:
+                        include_streaming: bool = True,
+                        tool_max_tokens: int = 32) -> dict[str, Any]:
     if not model_id.strip(): raise ValueError('model_id is required')
     model = registry.get(model_id)
     if model is None: raise KeyError('model not registered: ' + model_id)
