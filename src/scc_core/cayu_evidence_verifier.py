@@ -353,6 +353,7 @@ def verify_cayu_opportunity_evidence(
         or result.get("operation_id") != identity["operation_id"]
         or result.get("project_id") != identity["project_id"]
         or result.get("task_id") != identity["task_id"]
+        or result.get("runtime_execution_id") != runtime_id
         or result.get("actor_id") != identity["actor_id"]
         or result.get("payload_digest") != identity["payload_digest"]
     ):
