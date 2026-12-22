@@ -8,6 +8,7 @@ import json, time
 from dataclasses import asdict, dataclass
 from typing import Any
 from urllib import error, request
+from urllib.parse import urlsplit
 
 @dataclass
 class Probe:
@@ -20,8 +21,19 @@ class Probe:
 
 def _normalize_base(base_url: str) -> str:
     value = base_url.strip().rstrip('/')
-    if not value.startswith(('http://', 'https://')):
-        raise ValueError('base_url must use http:// or https://')
+    parsed = urlsplit(value)
+    if parsed.scheme not in {'http', 'https'} or not parsed.hostname:
+        raise ValueError('base_url must be an absolute http(s) URL with a hostname')
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError('base_url must not contain embedded credentials')
+    if parsed.query or parsed.fragment:
+        raise ValueError('base_url must not contain a query or fragment')
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError('base_url contains an invalid port') from exc
+    if any(part in {'.', '..'} for part in parsed.path.split('/')):
+        raise ValueError('base_url path must not contain dot segments')
     for suffix in ('/chat/completions', '/models'):
         if value.endswith(suffix):
             value = value[:-len(suffix)]
@@ -30,6 +42,17 @@ def _normalize_base(base_url: str) -> str:
 def _endpoint(base: str, path: str) -> str:
     prefix = '' if base.endswith('/v1') else '/v1'
     return base + prefix + (path if path.startswith('/') else '/' + path)
+
+class _NoRedirectHandler(request.HTTPRedirectHandler):
+    """Reject redirects so endpoint credentials cannot cross trust boundaries."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_no_redirect(req: request.Request, timeout: float):
+    opener = request.build_opener(_NoRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
 
 def _headers(api_key: str | None = None) -> dict[str, str]:
     headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
@@ -41,7 +64,7 @@ def _request_json(url: str, *, method: str = 'GET', payload: dict[str, Any] | No
     body = json.dumps(payload).encode() if payload is not None else None
     req = request.Request(url, data=body, headers=_headers(api_key), method=method)
     started = time.monotonic()
-    with request.urlopen(req, timeout=timeout) as response:
+    with _open_no_redirect(req, timeout) as response:
         raw = response.read(2 * 1024 * 1024 + 1)
     elapsed = (time.monotonic() - started) * 1000
     if len(raw) > 2 * 1024 * 1024: raise ValueError('endpoint response exceeds limit')
@@ -181,7 +204,7 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
         saw_content = saw_content or bool(observed_fields)
 
     try:
-        with request.urlopen(req, timeout=timeout) as response:
+        with _open_no_redirect(req, timeout) as response:
             content_type = response.headers.get('Content-Type', '').lower()
             raw_socket = getattr(
                 getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None),
