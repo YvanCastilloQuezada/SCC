@@ -189,7 +189,23 @@ def run_model_discovery(registry: Any, model_id: str, artifact_path: str | Path 
     registry.register(current)
     persisted = registry.get(model_id)
     if persisted is None: raise RuntimeError('Registry did not return the persisted model')
+    persisted_metadata = dict(getattr(persisted, 'metadata', {}) or {})
+    expected_reports = {
+        'discovery_v3': v3_report,
+        'discovery_v4': artifact,
+        'discovery_v5': v5_report,
+        'discovery_v6': v6_report,
+    }
+    missing_or_mismatched = [
+        key for key, expected in expected_reports.items()
+        if persisted_metadata.get(key) != expected
+    ]
+    if missing_or_mismatched:
+        raise RuntimeError(
+            'Registry read-back mismatch for discovery reports: '
+            + ', '.join(sorted(missing_or_mismatched))
+        )
     return {'status': 'completed', 'model_id': model_id,
         'reports': {'v3': v3_report, 'v4': artifact, 'v5': v5_report, 'v6': v6_report},
-        'persisted_metadata_keys': sorted(k for k in persisted.metadata if k.startswith('discovery_')),
+        'persisted_metadata_keys': sorted(k for k in persisted_metadata if k.startswith('discovery_')),
         'selector_capabilities_modified': False}
