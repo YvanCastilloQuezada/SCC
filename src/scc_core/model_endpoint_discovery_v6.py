@@ -170,8 +170,12 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
                 # read1 returns currently available bytes instead of waiting to fill
                 # the requested buffer, allowing the absolute deadline to be checked
                 # between socket reads even when a peer slowly drips stream data.
-                read_chunk = getattr(response, 'read1', response.read)
-                chunk = read_chunk(min(16384, max_stream_bytes - total_bytes + 1))
+                read_chunk = getattr(response, 'read1', None)
+                if callable(read_chunk):
+                    chunk = read_chunk(min(16384, max_stream_bytes - total_bytes + 1))
+                else:
+                    # Compatibility for small response doubles used by unit tests.
+                    chunk = response.readline(min(65536, max_stream_bytes - total_bytes + 1))
                 if not chunk:
                     break
                 total_bytes += len(chunk)
