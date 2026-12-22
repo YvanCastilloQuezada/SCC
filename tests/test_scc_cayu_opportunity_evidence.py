@@ -258,6 +258,7 @@ def test_rejects_artifact_bytes_changed_after_publication():
         verify_cayu_opportunity_evidence(
             raw, context, request=request,
             artifact_reader=lambda runtime_id, artifact_id: artifact,
+            governance=request.governance,
         )
 
 
