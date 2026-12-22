@@ -182,7 +182,9 @@ def run_model_discovery(registry: Any, model_id: str, artifact_path: str | Path 
     updates = {'discovery_v3': v3_report, 'discovery_v4': artifact,
         'discovery_v5': v5_report, 'discovery_v6': v6_report,
         'discovery_coordinator': {'schema_version': '1.0', 'generated_at': _utc_now(),
-            'model_id': model_id, 'artifact_association': 'explicit' if artifact else 'not_associated',
+            'model_id': model_id, 'artifact_association': (
+                'explicit' if artifact_path is not None else 'not_associated'
+            ),
             'selector_capabilities_modified': False}}
     update_metadata = getattr(registry, 'update_metadata', None)
     if not callable(update_metadata):
