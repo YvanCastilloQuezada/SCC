@@ -449,7 +449,10 @@ class GovernedDispatchCoordinator:
             if (
                 intent.project_id != project_id
                 or intent.idempotency_key != idempotency_key
-                or intent.request_digest != digest
+                or intent.request_digest != (
+                    authorization_request_digest
+                    if authorization_id is not None else digest
+                )
                 or existing_operation.operation_id != existing_link["operation_id"]
             ):
                 raise ConflictError("Operation and dispatch intent correlation mismatch")
@@ -519,7 +522,9 @@ class GovernedDispatchCoordinator:
         intent, created = self.governance.create_intent(
             authorization.authorization_id,
             idempotency_key=idempotency_key,
-            request_digest=digest,
+            request_digest=(
+                authorization_request_digest if authorization_id is not None else digest
+            ),
             authorization_request_digest=(
                 authorization_request_digest if authorization_id is not None else digest
             ),
@@ -556,6 +561,12 @@ class GovernedDispatchCoordinator:
                 reserved_cost_microunits=policy_decision.reserved_cost_microunits,
             )
 
+        runtime_payload = dict(payload)
+        if authorization_id is not None:
+            # CAYU receives the durable SCC intent reference and the original
+            # approved-request digest. Neither value changes the approved content.
+            runtime_payload["dispatch_intent_ref"] = intent.intent_id
+            runtime_payload["request_digest"] = authorization_request_digest
         request = OperationRequest(
             operation_id=new_id("op"),
             idempotency_key=idempotency_key,
@@ -563,13 +574,13 @@ class GovernedDispatchCoordinator:
             task_id=task_id,
             actor_id=principal_id,
             action=action,
-            payload=payload,
+            payload=runtime_payload,
             payload_digest=self.store.digest_payload({
                 "project_id": project_id,
                 "task_id": task_id,
                 "actor_id": principal_id,
                 "action": action,
-                "payload": payload,
+                "payload": runtime_payload,
             }),
             created_at="",
         )
