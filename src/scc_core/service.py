@@ -52,6 +52,8 @@ class SCCService:
         self, *, project_id: str, plan_id: str, task_id: str,
         principal_id: str, action: str, payload: dict[str, Any],
         idempotency_key: str,
+        authorization_id: str | None = None,
+        authorization_request_digest: str | None = None,
     ):
         if self.governed_dispatch is None:
             raise AuthorizationError(
@@ -65,4 +67,6 @@ class SCCService:
             action=action,
             payload=payload,
             idempotency_key=idempotency_key,
+            authorization_id=authorization_id,
+            authorization_request_digest=authorization_request_digest,
         )
