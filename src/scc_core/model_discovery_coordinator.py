@@ -149,6 +149,7 @@ def _artifact_metadata_for_v3(model: Any, artifact: dict[str, Any]) -> dict[str,
 def run_model_discovery(registry: Any, model_id: str, artifact_path: str | Path | None = None,
                         allowed_roots: list[str | Path] | None = None, api_key: str | None = None,
                         timeout: float = 12.0, max_tokens: int = 8,
+                        tool_max_tokens: int = 32,
                         include_streaming: bool = True) -> dict[str, Any]:
     if not model_id.strip(): raise ValueError('model_id is required')
     model = registry.get(model_id)
@@ -163,7 +164,8 @@ def run_model_discovery(registry: Any, model_id: str, artifact_path: str | Path 
     base_url = getattr(model, 'base_url', None)
     if not base_url: raise ValueError('registered model has no base_url')
     v6_report = run_endpoint_discovery(base_url=base_url, model_id=model.model_id, api_key=api_key,
-        timeout=timeout, max_tokens=max_tokens, include_streaming=include_streaming)
+        timeout=timeout, max_tokens=max_tokens, tool_max_tokens=tool_max_tokens,
+        include_streaming=include_streaming)
     observations = _v6_to_evidence(model_id, v6_report)
     architecture = artifact.get('architecture', {})
     if isinstance(architecture, dict):
