@@ -177,6 +177,7 @@ def _fixture():
         task_id=REQUEST_PAYLOAD["scc_task_id"],
     )
     intent = SimpleNamespace(
+        intent_id=REQUEST_PAYLOAD["dispatch_intent_ref"],
         authorization_id=authorization.authorization_id,
         request_digest=authorization.request_digest,
         runtime_name="cayu",
