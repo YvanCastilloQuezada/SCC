@@ -48,7 +48,8 @@ def test_coordinator_persists_reports_without_touching_selector_capabilities(mon
                              metadata={'preserve_me': {'x': 1}}, capabilities=['unchanged'])
     class Registry:
         def get(self, model_id): return model if model_id == 'm' else None
-        def register(self, value): self.saved = value
+        def update_metadata(self, model_id, updates): model.metadata.update(updates)
+        def register(self, value): raise AssertionError('coordinator must not call register()')
     registry = Registry()
     monkeypatch.setattr(coordinator, 'run_endpoint_discovery', lambda **kwargs: {
         'model_id': 'm', 'status': 'completed', 'probes': [
