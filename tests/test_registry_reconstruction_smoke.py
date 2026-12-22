@@ -1,0 +1,62 @@
+import json, struct, tempfile
+from pathlib import Path
+import pytest
+from scc_core.model_artifact_discovery_v4 import read_gguf_metadata, inspect_hf_directory, GGUFParseError
+from scc_core.model_capability_reconciliation_v5 import Evidence, reconcile_subject, build_capability_report
+from scc_core.model_endpoint_discovery_v6 import run_endpoint_discovery
+from scc_core.model_discovery_coordinator import _resolve_authorized_artifact, _v6_to_evidence
+
+def gguf_string(s):
+    b=s.encode(); return struct.pack('<Q',len(b))+b
+
+def test_gguf_metadata_reader_reads_header_only(tmp_path):
+    p=tmp_path/'m.gguf'
+    # GGUF v3, zero tensors, one string metadata item: general.architecture = llama
+    p.write_bytes(b'GGUF'+struct.pack('<IQQ',3,0,1)+gguf_string('general.architecture')+struct.pack('<I',8)+gguf_string('llama'))
+    got=read_gguf_metadata(p)
+    assert got['general.architecture']=='llama'
+    assert got['_gguf_tensor_count']==0
+
+def test_hf_config_is_declared_not_runtime_verified(tmp_path):
+    (tmp_path/'config.json').write_text(json.dumps({'model_type':'mixtral','num_local_experts':8,'num_experts_per_tok':2}))
+    result=inspect_hf_directory(tmp_path)
+    assert result.status=='metadata_read'
+    assert result.architecture['architecture_type']=='moe'
+
+def test_conflicting_live_evidence_is_conflict():
+    items=[Evidence('vision','verified','vision_probe','v6'), Evidence('vision','unsupported','vision_probe','v6b')]
+    assert reconcile_subject('vision',items)['status']=='conflict'
+
+def test_invalid_endpoint_bounds_rejected():
+    with pytest.raises(ValueError):
+        run_endpoint_discovery('http://127.0.0.1:1','model',timeout=0.1)
+
+def test_artifact_path_requires_authorized_root(tmp_path):
+    p=tmp_path/'model.gguf'; p.write_bytes(b'')
+    with pytest.raises(PermissionError): _resolve_authorized_artifact(p,[tmp_path/'other'])
+
+def test_v6_tool_and_sse_mapping():
+    got=_v6_to_evidence('m', {'probes': [
+        {'name':'tool_calling','status':'verified','method':'live_chat_probe'},
+        {'name':'streaming','status':'verified','method':'live_sse_probe'}]})
+    assert [x.method for x in got]==['tool_call_probe','stream_probe']
+
+def test_coordinator_persists_reports_without_touching_selector_capabilities(monkeypatch):
+    from types import SimpleNamespace
+    import scc_core.model_discovery_coordinator as coordinator
+    model = SimpleNamespace(model_id='m', base_url='http://127.0.0.1:11800',
+                             metadata={'preserve_me': {'x': 1}}, capabilities=['unchanged'])
+    class Registry:
+        def get(self, model_id): return model if model_id == 'm' else None
+        def register(self, value): self.saved = value
+    registry = Registry()
+    monkeypatch.setattr(coordinator, 'run_endpoint_discovery', lambda **kwargs: {
+        'model_id': 'm', 'status': 'completed', 'probes': [
+            {'name': 'chat_completion', 'status': 'verified', 'method': 'live_probe'}]})
+    result = coordinator.run_model_discovery(registry, 'm')
+    assert result['status'] == 'completed'
+    assert result['selector_capabilities_modified'] is False
+    assert model.capabilities == ['unchanged']
+    assert model.metadata['preserve_me'] == {'x': 1}
+    assert {'discovery_v3', 'discovery_v4', 'discovery_v5', 'discovery_v6',
+            'discovery_coordinator'} <= set(model.metadata)
