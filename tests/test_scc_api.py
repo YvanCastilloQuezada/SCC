@@ -7,8 +7,18 @@ import unittest
 from pathlib import Path
 
 from scc_core.api import create_app
+from scc_core.copilot import CopilotResponse
+from scc_core.copilot_memory import CopilotMemoryStore, SCCCopilotSessionService
+from scc_core.identity import AuthenticatedPrincipal
+from scc_core.errors import ValidationError
 from scc_core.service import SCCService
 from scc_core.store import SQLiteStore
+from scc_core.project_memory_candidates import ProjectMemoryCandidateStore
+from scc_core.project_memory_contradiction_staging import ProjectMemoryContradictionStager
+from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
+from scc_core.project_memory_sources import ProjectMemorySourceStore
+from scc_core.project_memory_contradiction_review import ProjectMemoryContradictionReviewQueue
+from scc_core.project_memory import ProjectMemoryStore
 
 
 class DenyAuthorizer:
@@ -32,6 +42,16 @@ class NoopRuntime:
         return {"runtime_execution_id": execution_id, "status": "pending"}
 
 
+def trusted_test_resolver(environ):
+    """Test double for upstream middleware after successful verification."""
+    principal_id = environ.get("scc.authenticated_principal")
+    if not isinstance(principal_id, str) or not principal_id.strip():
+        return None
+    return AuthenticatedPrincipal(
+        principal_id, frozenset({"copilot:use", "project:create"}), "test-issuer"
+    )
+
+
 class SCCAPITests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -42,7 +62,7 @@ class SCCAPITests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def request(self, method="GET", path="/health", body=None, token="unit-test-token", query=""):
+    def request(self, method="GET", path="/health", body=None, token="unit-test-token", query="", principal=None):
         raw = b"" if body is None else json.dumps(body).encode("utf-8")
         environ = {
             "REQUEST_METHOD": method,
@@ -51,6 +71,7 @@ class SCCAPITests(unittest.TestCase):
             "CONTENT_LENGTH": str(len(raw)),
             "wsgi.input": io.BytesIO(raw),
             "HTTP_AUTHORIZATION": f"Bearer {token}" if token else "",
+            "scc.authenticated_principal": principal,
         }
         captured = {}
 
@@ -77,12 +98,14 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "201 Created")
         self.assertEqual(project["name"], "API project")
 
-    def test_task_creation_and_operation_dispatch(self):
+    def test_dispatch_requires_trusted_principal_and_ignores_body_actor(self):
         _, project = self.request("POST", "/v1/projects", {"name": "API project"})
         _, task = self.request("POST", "/v1/tasks", {
-            "project_id": project["project_id"], "title": "Run test suite"
+            "project_id": project["project_id"],
+            "title": "Run test suite",
         })
-        result, operation = self.request("POST", "/v1/operations/dispatch", {
+
+        result, body = self.request("POST", "/v1/operations/dispatch", {
             "project_id": project["project_id"],
             "task_id": task["task_id"],
             "actor_id": "untrusted-body-value",
@@ -90,9 +113,9 @@ class SCCAPITests(unittest.TestCase):
             "payload": {"command": "pytest"},
             "idempotency_key": "api-op-001",
         })
-        self.assertEqual(result["status"], "202 Accepted")
-        self.assertEqual(operation["status"], "QUEUED")
-        self.assertEqual(operation["actor_id"], "scc-api-service")
+
+        self.assertEqual(result["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
 
     def test_dispatch_denied_when_authorizer_denies(self):
         self.service.authorizer = DenyAuthorizer()
@@ -161,6 +184,209 @@ class SCCAPITests(unittest.TestCase):
         self.assertEqual(result["status"], "400 Bad Request")
         self.assertIn("tasks", body["error"])
 
+    def test_copilot_http_requires_trusted_principal_and_persists_session_turn(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                return CopilotResponse(f"Respuesta: {message}", (), 1)
+
+        memory = CopilotMemoryStore(self.service.store.database)
+        sessions = SCCCopilotSessionService(copilot=FakeCopilot(), memory=memory)
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=trusted_test_resolver,
+        )
+        denied, _ = self.request("POST", "/v1/copilot/sessions", {"title": "Sin identidad"})
+        self.assertEqual(denied["status"], "403 Forbidden")
+
+        created, session = self.request(
+            "POST", "/v1/copilot/sessions", {"title": "SCC session"}, principal="user-a"
+        )
+        self.assertEqual(created["status"], "201 Created")
+        self.assertEqual(session["principal_id"], "user-a")
+
+        turn, response = self.request(
+            "POST", "/v1/copilot/sessions/" + session["session_id"] + "/turn",
+            {"message": "Resume el proyecto"}, principal="user-a"
+        )
+        self.assertEqual(turn["status"], "200 OK")
+        self.assertEqual(response["content"], "Respuesta: Resume el proyecto")
+        history = memory.get_history(session_id=session["session_id"], principal_id="user-a")
+        self.assertEqual([item.role for item in history], ["user", "assistant"])
+
+        foreign, body = self.request(
+            "POST", "/v1/copilot/sessions/" + session["session_id"] + "/turn",
+            {"message": "No autorizado"}, principal="user-b"
+        )
+        self.assertEqual(foreign["status"], "404 Not Found")
+        self.assertEqual(body["error"], "Copilot session not found")
+
+    def test_copilot_http_rejects_untyped_or_unprivileged_principals(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                return CopilotResponse("must not run", (), 1)
+
+        sessions = SCCCopilotSessionService(
+            copilot=FakeCopilot(), memory=CopilotMemoryStore(self.service.store.database)
+        )
+
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=lambda environ: environ.get("scc.authenticated_principal"),
+        )
+        untyped, _ = self.request(
+            "POST", "/v1/copilot/sessions", {"title": "Unverified"},
+            principal="user-a",
+        )
+        self.assertEqual(untyped["status"], "403 Forbidden")
+
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=lambda _environ: AuthenticatedPrincipal(
+                "user-a", frozenset(), "test-issuer"
+            ),
+        )
+        unprivileged, body = self.request(
+            "POST", "/v1/copilot/sessions", {"title": "No permission"},
+            principal="user-a",
+        )
+        self.assertEqual(unprivileged["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
+    def test_authenticated_principal_rejects_invalid_claims(self):
+        with self.assertRaises(ValidationError):
+            AuthenticatedPrincipal("user-a", {"copilot:use"}, "test-issuer")
+        with self.assertRaises(ValidationError):
+            AuthenticatedPrincipal("user-a", frozenset({"bad\npermission"}), "test-issuer")
+        with self.assertRaises(ValidationError):
+            AuthenticatedPrincipal(" " * 2, frozenset(), "test-issuer")
+
+    def test_copilot_http_rejects_client_supplied_identity_fields(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                return CopilotResponse("ok", (), 1)
+
+        sessions = SCCCopilotSessionService(
+            copilot=FakeCopilot(), memory=CopilotMemoryStore(self.service.store.database)
+        )
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=trusted_test_resolver,
+        )
+        result, body = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "Spoof", "principal_id": "admin"}, principal="user-a"
+        )
+        self.assertEqual(result["status"], "400 Bad Request")
+        self.assertIn("unsupported", body["error"])
+
+    def test_contradiction_dossier_http_endpoint_is_read_only_and_project_scoped(self):
+        _, project = self.request(
+            "POST", "/v1/projects", {"name": "Dossier API project"}
+        )
+        # Initialize the memory schema before stores that depend on it.
+        ProjectMemoryStore(self.service.store.database)
+        sources = ProjectMemorySourceStore(self.service.store.database)
+        candidates = ProjectMemoryCandidateStore(self.service.store.database)
+        ingestion = ProjectMemoryIngestionService(sources, candidates)
+        ingestion.ingest_text_document(
+            project_id=project["project_id"], source_ref="api-left.md",
+            title="API left", content="Dato: El sistema usa SQLite.",
+            media_type="text/markdown",
+        )
+        ingestion.ingest_text_document(
+            project_id=project["project_id"], source_ref="api-right.md",
+            title="API right", content="Dato: El sistema no usa SQLite.",
+            media_type="text/markdown",
+        )
+        staged = ProjectMemoryContradictionStager(
+            str(self.service.store.database)
+        ).stage_project(project_id=project["project_id"])
+        self.assertEqual(staged.findings_count, 1)
+        case_id = staged.case_ids[0]
+
+        result, dossier = self.request(
+            "GET",
+            f"/v1/projects/{project['project_id']}/contradictions/{case_id}/dossier",
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(dossier["project_id"], project["project_id"])
+        self.assertEqual(dossier["case_id"], case_id)
+        self.assertEqual(dossier["review_status"], "PENDING_REVIEW")
+        self.assertEqual(len(dossier["sides"]), 2)
+        self.assertEqual(dossier["completeness"], "RESOLVED")
+        self.assertIn("timeline", dossier)
+        self.assertIn("INGESTION_COMPLETED", [item["event_type"] for item in dossier["timeline"]])
+        self.assertEqual(dossier["timeline"][-1]["event_type"], "PENDING_REVIEW")
+
+        foreign, body = self.request(
+            "GET",
+            f"/v1/projects/other-project/contradictions/{case_id}/dossier",
+        )
+        self.assertEqual(foreign["status"], "404 Not Found")
+        self.assertIn("not found", body["error"].lower())
+
+    def test_project_contradiction_list_is_paginated_filtered_and_scoped(self):
+        _, project_a = self.request("POST", "/v1/projects", {"name": "Contradictions A"})
+        _, project_b = self.request("POST", "/v1/projects", {"name": "Contradictions B"})
+        queue = ProjectMemoryContradictionReviewQueue(self.service.store.database)
+
+        created = []
+        for index in range(3):
+            created.append(queue.create_case(
+                project_id=project_a["project_id"],
+                left_content=f"A left statement {index}",
+                right_content=f"A right statement {index}",
+                left_category="FACT", right_category="FACT",
+                left_source_ref=f"a-left-{index}.md",
+                right_source_ref=f"a-right-{index}.md",
+            ))
+        queue.create_case(
+            project_id=project_b["project_id"],
+            left_content="B left", right_content="B right",
+            left_category="FACT", right_category="FACT",
+            left_source_ref="b-left.md", right_source_ref="b-right.md",
+        )
+        queue.review_case(
+            project_id=project_a["project_id"], case_id=created[0].case_id,
+            expected="CONFLICT", reviewer="reviewer-test",
+            annotation_rationale="Explicit opposite assertions.",
+        )
+
+        first, page_one = self.request(
+            "GET", f"/v1/projects/{project_a['project_id']}/contradictions",
+            query="limit=2&offset=0",
+        )
+        self.assertEqual(first["status"], "200 OK")
+        self.assertEqual(len(page_one["items"]), 2)
+        self.assertEqual(page_one["pagination"], {
+            "limit": 2, "offset": 0, "total": 3, "has_more": True,
+        })
+        self.assertTrue(all(item["project_id"] == project_a["project_id"]
+                            for item in page_one["items"]))
+
+        second, page_two = self.request(
+            "GET", f"/v1/projects/{project_a['project_id']}/contradictions",
+            query="limit=2&offset=2",
+        )
+        self.assertEqual(second["status"], "200 OK")
+        self.assertEqual(len(page_two["items"]), 1)
+        self.assertFalse(page_two["pagination"]["has_more"])
+
+        reviewed, reviewed_page = self.request(
+            "GET", f"/v1/projects/{project_a['project_id']}/contradictions",
+            query="status=REVIEWED&limit=10&offset=0",
+        )
+        self.assertEqual(reviewed["status"], "200 OK")
+        self.assertEqual(reviewed_page["pagination"]["total"], 1)
+        self.assertEqual(reviewed_page["items"][0]["status"], "REVIEWED")
+
+        isolated, project_b_page = self.request(
+            "GET", f"/v1/projects/{project_b['project_id']}/contradictions",
+        )
+        self.assertEqual(isolated["status"], "200 OK")
+        self.assertEqual(project_b_page["pagination"]["total"], 1)
+        self.assertEqual(project_b_page["items"][0]["project_id"], project_b["project_id"])
+
     def test_oversized_body_is_rejected(self):
         raw = b"x" * (1_048_577)
         environ = {
@@ -176,6 +402,88 @@ class SCCAPITests(unittest.TestCase):
 
         self.app(environ, start_response)
         self.assertEqual(captured["status"], "400 Bad Request")
+
+
+    def test_copilot_session_is_bound_to_existing_project_and_lists_by_scope(self):
+        class ScopedCopilot:
+            def __init__(self):
+                self.project_ids = []
+
+            def respond(self, message, *, history=(), project_id=None):
+                self.project_ids.append(project_id)
+                return CopilotResponse("scoped", (), 1)
+
+        copilot = ScopedCopilot()
+        sessions = SCCCopilotSessionService(
+            copilot=copilot, memory=CopilotMemoryStore(self.service.store.database)
+        )
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=trusted_test_resolver,
+        )
+        _, project_a = self.request(
+            "POST", "/v1/projects", {"name": "Project A"}, principal="builder"
+        )
+        _, project_b = self.request(
+            "POST", "/v1/projects", {"name": "Project B"}, principal="builder"
+        )
+
+        created, session_a = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "A session", "project_id": project_a["project_id"]},
+            principal="builder",
+        )
+        self.assertEqual(created["status"], "201 Created")
+        self.assertEqual(session_a["project_id"], project_a["project_id"])
+
+        missing, body = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "Unknown project", "project_id": "prj-does-not-exist"},
+            principal="builder",
+        )
+        self.assertEqual(missing["status"], "404 Not Found")
+        self.assertEqual(body["error"], "SCC project not found")
+
+        _, session_b = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "B session", "project_id": project_b["project_id"]},
+            principal="builder",
+        )
+        listed, sessions_a = self.request(
+            "GET", "/v1/copilot/sessions", principal="builder",
+            query="project_id=" + project_a["project_id"],
+        )
+        self.assertEqual(listed["status"], "200 OK")
+        self.assertEqual([item["session_id"] for item in sessions_a],
+                         [session_a["session_id"]])
+
+        turn, response = self.request(
+            "POST", "/v1/copilot/sessions/" + session_a["session_id"] + "/turn",
+            {"message": "Stay in project A"}, principal="builder",
+        )
+        self.assertEqual(turn["status"], "200 OK")
+        self.assertEqual(response["content"], "scoped")
+        self.assertEqual(copilot.project_ids, [project_a["project_id"]])
+        self.assertNotEqual(session_a["project_id"], session_b["project_id"])
+
+    def test_copilot_session_rejects_non_string_project_id(self):
+        class FakeCopilot:
+            def respond(self, message, *, history=()):
+                return CopilotResponse("unused", (), 1)
+
+        sessions = SCCCopilotSessionService(
+            copilot=FakeCopilot(), memory=CopilotMemoryStore(self.service.store.database)
+        )
+        self.app = create_app(
+            self.service, "unit-test-token", copilot_sessions=sessions,
+            principal_resolver=trusted_test_resolver,
+        )
+        result, body = self.request(
+            "POST", "/v1/copilot/sessions",
+            {"title": "Invalid scope", "project_id": 42}, principal="builder",
+        )
+        self.assertEqual(result["status"], "400 Bad Request")
+        self.assertIn("project_id", body["error"])
 
 
 if __name__ == "__main__":

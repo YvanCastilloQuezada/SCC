@@ -1,6 +1,6 @@
 # SCC Runtime Adapter Contract
 
-Versión: 0.1.0-draft. Estado: especificación inicial pendiente de implementación y conformidad. Runtime inicial: Cayu 0.27.0 detrás de un adaptador SCC.
+Versión: 0.1.0-draft. Estado: especificación inicial pendiente de implementación y conformidad. Runtime único: CAYU 0.28.0 mediante IPC Unix nativo gobernado por SCC.
 
 ## 1. Objetivo y principios
 

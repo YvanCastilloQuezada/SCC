@@ -18,7 +18,7 @@ Estado: **fundación local validada; fase todavía abierta**.
 - [x] API WSGI inicial autenticada para operaciones SCC (sin servidor de despliegue).
 - [x] Consultas paginadas de proyectos, tareas y operaciones.
 - [x] Suite local: compilación y 35/35 pruebas unittest PASS en Python 3.14.4.
-- [x] Transporte Cayu concreto implementado contra el contrato fuente 0.27.0.
+- [x] Cliente IPC nativo implementado contra el contrato CAYU 0.28.0.
 - [ ] Verificar transporte contra servidor Cayu real.
 - [ ] Recepción/replay de eventos y reconciliación.
 - [ ] Recuperación tras reinicio sin reenvío ciego.

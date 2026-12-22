@@ -30,7 +30,7 @@ fields. A deployment must supply a verifier that validates provenance and
 semantics of its runtime/provider receipt. If complete reserved usage is not
 available, reconciliation fails closed and the reservation remains UNKNOWN.
 
-The current implementation supports Cayu 0.27 status mapping: completed,
+The current implementation normalizes native CAYU task statuses: completed,
 failed, and cancelled are terminal. Other statuses are deferred. No worker
 loop, scheduler, automatic polling, live server call, or automatic retry is
 introduced.

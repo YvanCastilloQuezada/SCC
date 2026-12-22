@@ -17,7 +17,7 @@ Rama de implementación: feat/f1-scc-core-foundation
 
 - SCC es el producto independiente y autoridad canónica.
 - Project Director Core se incorpora como SCC Director.
-- Cayu 0.27.0 es el runtime seleccionado para la primera integración controlada.
+- CAYU 0.28.0 es el runtime seleccionado para la primera integración controlada.
 - LangGraph queda como referencia comparativa, no como runtime paralelo.
 - SQLite es la persistencia inicial.
 - Clientes externos deben utilizar API/MCP de SCC, no saltarse gobernanza hacia Cayu.
@@ -32,7 +32,7 @@ Rama de implementación: feat/f1-scc-core-foundation
 - Idempotencia por proyecto y clave; conflicto si el digest de la solicitud cambia.
 - Máquina de estados de operación con transiciones restringidas.
 - SCCService con autorización antes del dispatch y denegaciones registradas.
-- RuntimeAdapter neutral y CayuHTTPTransport contra el contrato de Cayu 0.27.0.
+- RuntimeAdapter neutral y CayuIPCTransport contra el contrato IPC nativo de CAYU 0.28.0.
 - API WSGI inicial autenticada para proyectos, tareas y operaciones.
 - Consultas paginadas y acotadas.
 - Identidad API fijada a scc-api-service; no se confía en actor_id del cuerpo.
@@ -59,7 +59,7 @@ Esta evidencia valida compilación y pruebas unitarias locales. No demuestra int
 
 ## Pendiente
 
-- Verificación live del transporte Cayu 0.27.0.
+- Verificación live del transporte CAYU 0.28.0.
 - Recepción/replay de eventos Cayu y reconciliación tras reinicio.
 - Autorizaciones persistentes, aprobaciones, expiración y revocación.
 - Dispatch intents, claims, leases, fencing tokens y límites de concurrencia.

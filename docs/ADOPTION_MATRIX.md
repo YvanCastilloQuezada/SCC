@@ -2,7 +2,7 @@
 
 | Componente | Función | Decisión | Límite |
 |---|---|---|---|
-| Cayu 0.27.0 | Runtime de agentes | Seleccionado para primera integración controlada | No certificado para producción; requiere adapter y sandbox validado |
+| CAYU 0.28.0 | Runtime de agentes | Único runtime operativo mediante IPC Unix nativo | Cualificación E2E local pendiente antes de producción |
 | LangGraph | Referencia de runtime | No incorporar como runtime paralelo | Comparación histórica/documental |
 | MCP | Integración de herramientas/clientes | Adoptar | SCC controla autorización |
 | FastAPI | API SCC | Dirección adoptada | Implementación y hardening pendientes |
@@ -19,7 +19,7 @@
 
 ## Decisión de runtime
 
-Cayu 0.27.0 se selecciona para la primera integración controlada detrás de SCC Runtime Adapter. La calificación local focalizada permite avanzar con el adaptador, pero no prueba perfil completo de release, proveedor live, sandbox de producción ni integración end-to-end.
+CAYU 0.28.0 se selecciona para la primera integración controlada detrás de SCC Runtime Adapter. La integración nativa IPC está implementada en SCC; su cualificación E2E local con worker, inferencia y evidencia sigue pendiente.
 
 LangGraph permanece como referencia comparativa. No se integran dos runtimes primarios en paralelo.
 

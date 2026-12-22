@@ -1,0 +1,70 @@
+{
+  "corpus_version": "contradiction-pairs-v1",
+  "annotation_policy": "Pair labels describe whether the two statements conflict in the same project and scope. ABSTAIN marks examples whose asserted meaning or scope is intentionally ambiguous.",
+  "cases": [
+    {
+      "case_id": "es-explicit-negation-001",
+      "left_content": "El sistema no utiliza SQLite local.",
+      "right_content": "El sistema utiliza SQLite local.",
+      "left_category": "FACT",
+      "right_category": "FACT",
+      "expected": "CONFLICT"
+    },
+    {
+      "case_id": "en-explicit-negation-002",
+      "left_content": "The service does not store user tokens.",
+      "right_content": "The service store user tokens.",
+      "left_category": "FACT",
+      "right_category": "FACT",
+      "expected": "CONFLICT"
+    },
+    {
+      "case_id": "same-polarity-003",
+      "left_content": "El sistema utiliza SQLite local.",
+      "right_content": "El sistema utiliza SQLite local.",
+      "left_category": "FACT",
+      "right_category": "FACT",
+      "expected": "NO_CONFLICT"
+    },
+    {
+      "case_id": "different-proposition-004",
+      "left_content": "El sistema no utiliza SQLite local.",
+      "right_content": "El sistema utiliza PostgreSQL remoto.",
+      "left_category": "FACT",
+      "right_category": "FACT",
+      "expected": "NO_CONFLICT"
+    },
+    {
+      "case_id": "different-category-005",
+      "left_content": "El sistema no utiliza SQLite local.",
+      "right_content": "El sistema utiliza SQLite local.",
+      "left_category": "CONSTRAINT",
+      "right_category": "FACT",
+      "expected": "NO_CONFLICT"
+    },
+    {
+      "case_id": "temporal-scope-006",
+      "left_content": "Actualmente el sistema no utiliza SQLite local.",
+      "right_content": "El sistema utiliza SQLite local.",
+      "left_category": "FACT",
+      "right_category": "FACT",
+      "expected": "ABSTAIN"
+    },
+    {
+      "case_id": "quoted-claim-007",
+      "left_content": "El sistema registra la frase \"no utiliza SQLite local\".",
+      "right_content": "El sistema utiliza SQLite local.",
+      "left_category": "FACT",
+      "right_category": "FACT",
+      "expected": "ABSTAIN"
+    },
+    {
+      "case_id": "short-claim-008",
+      "left_content": "No aplica.",
+      "right_content": "Aplica.",
+      "left_category": "FACT",
+      "right_category": "FACT",
+      "expected": "ABSTAIN"
+    }
+  ]
+}

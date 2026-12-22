@@ -28,7 +28,7 @@ SQLite es la dirección inicial, con migraciones, transacciones, backup y recupe
 
 ## Runtime
 
-Cayu 0.27.0 fue seleccionado para la primera integración controlada detrás del adaptador. La calificación local focalizada no equivale a certificación de producción ni a integración SCC terminada.
+CAYU 0.28.0 fue seleccionado para la primera integración controlada detrás del adaptador. La calificación local focalizada no equivale a certificación de producción ni a integración SCC terminada.
 
 ## Seguridad
 

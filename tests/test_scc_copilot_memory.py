@@ -136,8 +136,8 @@ class CopilotMemoryStoreTests(unittest.TestCase):
             def __init__(self):
                 self.calls = []
 
-            def respond(self, message, *, history=()):
-                self.calls.append((message, history))
+            def respond(self, message, *, history=(), project_id=None):
+                self.calls.append((message, history, project_id))
                 return CopilotResponse("Respuesta persistida", (), 1)
 
         copilot = FakeCopilot()
@@ -156,6 +156,8 @@ class CopilotMemoryStoreTests(unittest.TestCase):
             CopilotMessage("user", "Primera pregunta"),
             CopilotMessage("assistant", "Respuesta persistida"),
         ))
+        self.assertEqual(copilot.calls[0][2], self.project.project_id)
+        self.assertEqual(copilot.calls[1][2], self.project.project_id)
         history = self.memory.get_history(
             session_id=self.session.session_id, principal_id="user-a"
         )

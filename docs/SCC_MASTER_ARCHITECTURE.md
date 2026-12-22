@@ -96,4 +96,4 @@ Fuera del alcance inicial: entrenar modelos fundacionales; ejecución sin límit
 
 SCC debe recibir una meta, comprender un proyecto, recuperar memoria, producir un plan, autorizar y distribuir trabajo, ejecutar cambios, probarlos, recuperarse de interrupciones, rechazar acciones prohibidas y entregar un informe trazable. La prueba debe repetirse desde un proceso nuevo.
 
-Este documento define arquitectura objetivo. No afirma que los módulos estén implementados. Cayu 0.27.0 cuenta con calificación local focalizada documentada; el adaptador SCC y la integración end-to-end siguen pendientes.
+Este documento define arquitectura objetivo. No afirma que los módulos estén implementados. CAYU 0.28.0 es el único motor operativo; el adaptador IPC está implementado y la cualificación end-to-end sigue pendiente.

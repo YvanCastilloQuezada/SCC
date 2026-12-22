@@ -6,6 +6,7 @@ same SQLite database as the SCC core. It does not dispatch or execute tasks.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -26,6 +27,31 @@ class Objective:
     description: str
     status: str
     created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectBaseline:
+    baseline_id: str
+    project_id: str
+    revision: int
+    content: dict
+    content_digest: str
+    created_by: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovedProjectBaseline:
+    baseline_id: str
+    project_id: str
+    revision: int
+    content: dict
+    content_digest: str
+    created_by: str
+    created_at: str
+    approved_by: str
+    approved_at: str
+    approval_ref: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +96,39 @@ class ProjectDirectorStore:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS project_baseline_revisions (
+                    baseline_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    revision INTEGER NOT NULL CHECK(revision > 0),
+                    content_json TEXT NOT NULL,
+                    content_digest TEXT NOT NULL,
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(project_id, revision),
+                    UNIQUE(project_id, baseline_id)
+                );
+                CREATE TRIGGER IF NOT EXISTS project_baseline_revisions_no_update
+                BEFORE UPDATE ON project_baseline_revisions
+                BEGIN SELECT RAISE(ABORT, 'project baseline revisions are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS project_baseline_revisions_no_delete
+                BEFORE DELETE ON project_baseline_revisions
+                BEGIN SELECT RAISE(ABORT, 'project baseline revisions are immutable'); END;
+                CREATE TABLE IF NOT EXISTS project_baseline_approvals (
+                    approval_ref TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    baseline_id TEXT NOT NULL,
+                    approved_by TEXT NOT NULL,
+                    approved_at TEXT NOT NULL,
+                    UNIQUE(project_id, baseline_id),
+                    FOREIGN KEY(project_id, baseline_id)
+                        REFERENCES project_baseline_revisions(project_id, baseline_id)
+                );
+                CREATE TRIGGER IF NOT EXISTS project_baseline_approvals_no_update
+                BEFORE UPDATE ON project_baseline_approvals
+                BEGIN SELECT RAISE(ABORT, 'project baseline approvals are append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS project_baseline_approvals_no_delete
+                BEFORE DELETE ON project_baseline_approvals
+                BEGIN SELECT RAISE(ABORT, 'project baseline approvals are append-only'); END;
                 CREATE TABLE IF NOT EXISTS objectives (
                     objective_id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL REFERENCES projects(project_id),
@@ -187,6 +246,175 @@ class ProjectDirectorStore:
             row["published_at"], tuple(json.loads(row["ordered_task_ids_json"])),
             tuple(tuple(wave) for wave in json.loads(row["waves_json"])),
             row["dependency_count"],
+        )
+
+    @staticmethod
+    def _canonical_json(value: dict) -> str:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":"), allow_nan=False)
+
+    def create_baseline_revision(
+        self, *, project_id: str, content: dict, created_by: str,
+    ) -> ProjectBaseline:
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValidationError("project_id is required")
+        if not isinstance(created_by, str) or not created_by.strip():
+            raise ValidationError("created_by must be a verified principal ID")
+        if not isinstance(content, dict):
+            raise ValidationError("baseline content must be a JSON object")
+        required = {
+            "route", "stage_id", "goal", "requirements", "constraints",
+            "assumptions", "unknowns", "risks", "dependencies", "scope",
+            "agent_role_requirements", "accepted_memory_candidate_ids",
+            "prompt_work_package_candidate_id", "prompt_work_package_source_id",
+            "prompt_work_package_ref", "prompt_work_package_digest",
+            "acceptance_criteria", "budget",
+        }
+        missing = sorted(key for key in required if key not in content)
+        if missing:
+            raise ValidationError("baseline missing required fields: " + ", ".join(missing))
+        if content.get("route") not in {"A", "B"}:
+            raise ValidationError("baseline route must be A or B")
+        if not isinstance(content.get("goal"), str) or not content["goal"].strip():
+            raise ValidationError("baseline goal must be a non-empty string")
+        if not isinstance(content.get("scope"), dict):
+            raise ValidationError("baseline scope must be an object")
+        for field in ("requirements", "constraints", "assumptions", "unknowns",
+                      "risks", "dependencies", "agent_role_requirements",
+                      "accepted_memory_candidate_ids", "acceptance_criteria"):
+            value = content.get(field)
+            if not isinstance(value, list) or any(
+                not isinstance(item, str) or not item.strip() for item in value
+            ):
+                raise ValidationError(f"baseline {field} must be an array of non-empty strings")
+        if len(content["accepted_memory_candidate_ids"]) > 12:
+            raise ValidationError("baseline may select at most 12 accepted memory candidates")
+        for field in ("requirements", "constraints", "scope",
+                      "agent_role_requirements", "acceptance_criteria", "budget"):
+            if not isinstance(content.get(field), (dict, list)):
+                raise ValidationError(f"baseline {field} must be an object or array")
+        for field in ("stage_id", "goal", "prompt_work_package_candidate_id",
+                      "prompt_work_package_source_id", "prompt_work_package_ref",
+                      "prompt_work_package_digest"):
+            if not isinstance(content.get(field), str) or not content[field].strip():
+                raise ValidationError(f"baseline {field} is required")
+        try:
+            canonical = self._canonical_json(content)
+        except (TypeError, ValueError):
+            raise ValidationError("baseline content must contain finite JSON values only") from None
+        digest = "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        baseline_id = new_id("bas")
+        now = utc_now()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM projects WHERE project_id=?",
+                            (project_id,)).fetchone() is None:
+                raise NotFoundError(f"Project not found: {project_id}")
+            revision = int(conn.execute(
+                "SELECT COALESCE(MAX(revision),0)+1 FROM project_baseline_revisions WHERE project_id=?",
+                (project_id,),
+            ).fetchone()[0])
+            conn.execute(
+                """INSERT INTO project_baseline_revisions
+                   (baseline_id,project_id,revision,content_json,content_digest,created_by,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (baseline_id, project_id, revision, canonical, digest, created_by.strip(), now),
+            )
+            self._event(conn, "project_baseline", baseline_id,
+                        "project_baseline.created",
+                        {"project_id": project_id, "revision": revision, "content_digest": digest})
+            conn.commit()
+        return ProjectBaseline(baseline_id, project_id, revision, json.loads(canonical),
+                               digest, created_by.strip(), now)
+
+    def approve_baseline_revision(
+        self, *, project_id: str, baseline_id: str, approved_by: str,
+    ) -> ApprovedProjectBaseline:
+        if not isinstance(approved_by, str) or not approved_by.strip():
+            raise ValidationError("approved_by must be a verified principal ID")
+        now = utc_now()
+        approval_ref = new_id("bap")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT * FROM project_baseline_revisions
+                   WHERE project_id=? AND baseline_id=?""",
+                (project_id, baseline_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("Project baseline revision not found")
+            existing = conn.execute(
+                """SELECT 1 FROM project_baseline_approvals
+                   WHERE project_id=? AND baseline_id=?""",
+                (project_id, baseline_id),
+            ).fetchone()
+            if existing is not None:
+                raise ConflictError("Project baseline revision is already approved")
+            conn.execute(
+                """INSERT INTO project_baseline_approvals
+                   (approval_ref,project_id,baseline_id,approved_by,approved_at)
+                   VALUES(?,?,?,?,?)""",
+                (approval_ref, project_id, baseline_id, approved_by.strip(), now),
+            )
+            self._event(conn, "project_baseline", baseline_id,
+                        "project_baseline.approved",
+                        {"project_id": project_id, "approval_ref": approval_ref,
+                         "approved_by": approved_by.strip()})
+            conn.commit()
+        return ApprovedProjectBaseline(
+            baseline_id, project_id, row["revision"], json.loads(row["content_json"]),
+            row["content_digest"], row["created_by"], row["created_at"],
+            approved_by.strip(), now, approval_ref,
+        )
+
+    def get_baseline_revision(self, *, project_id: str, baseline_id: str) -> ProjectBaseline:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                """SELECT * FROM project_baseline_revisions
+                   WHERE project_id=? AND baseline_id=?""",
+                (project_id, baseline_id),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError("Project baseline revision not found")
+        return ProjectBaseline(
+            row["baseline_id"], row["project_id"], row["revision"],
+            json.loads(row["content_json"]), row["content_digest"],
+            row["created_by"], row["created_at"],
+        )
+
+    def get_baseline_project_id(self, baseline_id: str) -> str:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT project_id FROM project_baseline_revisions WHERE baseline_id=?",
+                (baseline_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError("Project baseline revision not found")
+        return row["project_id"]
+
+    def get_approved_baseline(
+        self, *, project_id: str, baseline_id: str,
+    ) -> ApprovedProjectBaseline:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                """SELECT b.*,a.approved_by,a.approved_at,a.approval_ref
+                   FROM project_baseline_revisions AS b
+                   JOIN project_baseline_approvals AS a
+                     ON a.project_id=b.project_id AND a.baseline_id=b.baseline_id
+                   WHERE b.project_id=? AND b.baseline_id=?""",
+                (project_id, baseline_id),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError("Approved project baseline revision not found")
+        canonical = self._canonical_json(json.loads(row["content_json"]))
+        digest = "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if digest != row["content_digest"]:
+            raise RuntimeError("Persisted project baseline digest mismatch")
+        return ApprovedProjectBaseline(
+            row["baseline_id"], row["project_id"], row["revision"],
+            json.loads(canonical), row["content_digest"], row["created_by"],
+            row["created_at"], row["approved_by"], row["approved_at"],
+            row["approval_ref"],
         )
 
     def create_objective(self, project_id: str, title: str,
