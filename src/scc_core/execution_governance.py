@@ -341,8 +341,9 @@ class ExecutionGovernanceStore:
             raise ValidationError("Authorization expiry must be in the future")
         authorization = ExecutionAuthorization(
             new_id("auth"), project_id, plan_id, task_id, principal_id, decision,
-            policy_version, normalized_limits, request_digest, utc_now(),
-            expiry.isoformat(timespec="microseconds"), None, None,
+            policy_version, approved_by or principal_id, normalized_limits,
+            request_digest, utc_now(), expiry.isoformat(timespec="microseconds"),
+            None, None,
         )
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -371,7 +372,7 @@ class ExecutionGovernanceStore:
                     expires_at,revoked_at,revocation_reason
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (authorization.authorization_id, project_id, plan_id, task_id,
-                 principal_id, decision, policy_version,
+                 principal_id, decision, policy_version, authorization.approved_by,
                  json.dumps(normalized_limits, sort_keys=True, separators=(",", ":")),
                  request_digest, authorization.decided_at, authorization.expires_at,
                  None, None),
