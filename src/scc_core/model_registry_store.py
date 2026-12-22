@@ -122,7 +122,7 @@ class ModelRegistryStore:
                 "SELECT metadata_json FROM scc_model_registry WHERE model_id = ?", (model_id,)
             ).fetchone()
             if row is None:
-                raise KeyError(f"modelo no registrado: {model_id}")
+                raise KeyError(f"model not registered: {model_id}")
             metadata = json.loads(row["metadata_json"] or "{}")
             if not isinstance(metadata, dict):
                 raise ValueError("stored model metadata must be a JSON object")
