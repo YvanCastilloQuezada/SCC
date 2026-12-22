@@ -36,7 +36,7 @@ def _future(hours: int = 1) -> str:
 
 
 class _AllowAllPolicy:
-    def evaluate(self, *, principal_id, project_id, plan_id, task_id, action,
+    def evaluate(self, *, principal_id, motor_id, project_id, plan_id, task_id, action,
                  payload, request_digest):
         from scc_core.execution_policy import DispatchPolicyDecision
 
@@ -93,6 +93,7 @@ class _Fixture:
         plan = self.director.publish_plan_revision(plan.plan_id)
         operation = self.dispatch.dispatch(
             principal_id="actor-1",
+            motor_id="motor-cayu-1",
             project_id=project.project_id,
             plan_id=plan.plan_id,
             task_id=task.task_id,
