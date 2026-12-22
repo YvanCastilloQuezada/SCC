@@ -146,6 +146,7 @@ def _fixture():
         "operation_id": IDENTITY["operation_id"],
         "project_id": IDENTITY["project_id"],
         "task_id": IDENTITY["task_id"],
+        "runtime_execution_id": RUNTIME_ID,
         "actor_id": IDENTITY["actor_id"],
         "payload_digest": IDENTITY["payload_digest"],
         "authorization_id": REQUEST_PAYLOAD["authorization_id"],
