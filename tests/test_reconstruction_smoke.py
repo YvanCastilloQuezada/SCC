@@ -213,8 +213,8 @@ def test_coordinator_reports_only_readback_persisted_metadata(monkeypatch):
             if self.calls <= 1: return model
             return persisted
         def update_metadata(self, model_id, updates):
+            # Simulate a write that is not reflected by the subsequent Registry read.
             model.metadata.update(updates)
-            persisted.metadata.update(updates)
         def register(self, value):
             raise AssertionError('coordinator must not call register()')
     monkeypatch.setattr(coordinator, 'run_endpoint_discovery', lambda **kwargs: {
