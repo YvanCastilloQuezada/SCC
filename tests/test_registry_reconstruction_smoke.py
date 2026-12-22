@@ -130,10 +130,51 @@ def test_v6_sse_stream_is_bounded_by_line_budget(monkeypatch):
             return b'data: {"choices":[{"delta":{"content":"x"}}]}'
 
     response = EndlessResponse()
-    monkeypatch.setattr(v6.request, 'urlopen', lambda *args, **kwargs: response)
+    monkeypatch.setattr(v6, '_open_no_redirect', lambda *args, **kwargs: response)
 
     probe = v6._stream_probe('http://localhost/v1', 'm', None, 2, 4)
 
     assert probe.status == 'failed'
     assert response.read_count == 256
     assert 'budget_exceeded=True' in probe.evidence
+
+
+
+def test_gguf_array_item_budget_is_enforced(tmp_path):
+    p = tmp_path / 'oversized-array.gguf'
+    p.write_bytes(
+        b'GGUF' + struct.pack('<IQQ', 3, 0, 1)
+        + gguf_string('test.array') + struct.pack('<I', 9)
+        + struct.pack('<IQ', 4, 100001)
+    )
+    with pytest.raises(GGUFParseError, match='array or total metadata item budget'):
+        read_gguf_metadata(p)
+
+
+def test_gguf_metadata_entry_count_budget_is_enforced(tmp_path):
+    p = tmp_path / 'too-many-entries.gguf'
+    p.write_bytes(b'GGUF' + struct.pack('<IQQ', 3, 0, 100001))
+    with pytest.raises(GGUFParseError, match='entry count exceeds aggregate budget'):
+        read_gguf_metadata(p)
+
+
+def test_v6_rejects_unsafe_base_urls():
+    from scc_core.model_endpoint_discovery_v6 import _normalize_base
+    for url in (
+        'http://user:secret@localhost:8000/v1',
+        'http://localhost:8000/v1?token=x',
+        'http://localhost:8000/v1#fragment',
+        'http://localhost:bad/v1',
+    ):
+        with pytest.raises(ValueError):
+            _normalize_base(url)
+
+
+def test_v6_redirect_handler_rejects_redirects():
+    from urllib.request import Request
+    from scc_core.model_endpoint_discovery_v6 import _NoRedirectHandler
+    handler = _NoRedirectHandler()
+    assert handler.redirect_request(
+        Request('http://trusted.local/v1/models'), None, 302, 'Found',
+        {'Location': 'http://other.local/steal'}, 'http://other.local/steal'
+    ) is None
