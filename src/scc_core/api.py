@@ -692,6 +692,7 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
         context = {
             "snapshot_id": snapshot["snapshot_id"],
             "snapshot_digest": snapshot["snapshot_digest"],
+            "contract_version": snapshot["contract_version"],
             "baseline_approval_ref": request["baseline_approval_ref"],
             "context_items": snapshot["context_items"],
         }
