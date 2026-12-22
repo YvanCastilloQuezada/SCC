@@ -151,6 +151,7 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
     done = False
     budget_exceeded = False
     observed_fields: set[str] = set()
+    pending = bytearray()
     try:
         with request.urlopen(req, timeout=timeout) as response:
             content_type = response.headers.get('Content-Type', '').lower()
@@ -160,47 +161,61 @@ def _stream_probe(base: str, model_id: str, api_key: str | None, timeout: float,
             )
             while True:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or lines_read >= max_stream_lines or total_bytes >= max_stream_bytes:
+                if (remaining <= 0 or lines_read >= max_stream_lines
+                        or total_bytes >= max_stream_bytes):
                     budget_exceeded = True
                     break
                 if callable(raw_socket):
                     raw_socket(max(0.05, min(timeout, remaining)))
-                line = response.readline(min(65536, max_stream_bytes - total_bytes + 1))
-                if not line:
+                # read1 returns currently available bytes instead of waiting to fill
+                # the requested buffer, allowing the absolute deadline to be checked
+                # between socket reads even when a peer slowly drips stream data.
+                read_chunk = getattr(response, 'read1', response.read)
+                chunk = read_chunk(min(16384, max_stream_bytes - total_bytes + 1))
+                if not chunk:
                     break
-                lines_read += 1
-                total_bytes += len(line)
+                total_bytes += len(chunk)
                 if total_bytes > max_stream_bytes:
                     budget_exceeded = True
                     break
-                line = line.decode('utf-8', 'replace').strip()
-                if not line.startswith('data:'):
-                    continue
-                data = line[5:].strip()
-                if data == '[DONE]':
-                    done = True
+                pending.extend(chunk)
+                while b'\\n' in pending:
+                    raw_line, _, remainder = pending.partition(b'\\n')
+                    pending = bytearray(remainder)
+                    lines_read += 1
+                    if lines_read > max_stream_lines:
+                        budget_exceeded = True
+                        break
+                    line = raw_line.decode('utf-8', 'replace').strip()
+                    if not line.startswith('data:'):
+                        continue
+                    data = line[5:].strip()
+                    if data == '[DONE]':
+                        done = True
+                        break
+                    try:
+                        event = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    chunks += 1
+                    choices = event.get('choices') or [] if isinstance(event, dict) else []
+                    if not choices or not isinstance(choices[0], dict):
+                        continue
+                    delta = choices[0].get('delta') or {}
+                    for field in ('content', 'reasoning_content', 'tool_calls'):
+                        if delta.get(field):
+                            observed_fields.add(field)
+                    saw_content = saw_content or bool(observed_fields)
+                if budget_exceeded or done:
                     break
-                try:
-                    event = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                chunks += 1
-                choices = event.get('choices') or [] if isinstance(event, dict) else []
-                if not choices or not isinstance(choices[0], dict):
-                    continue
-                delta = choices[0].get('delta') or {}
-                for field in ('content', 'reasoning_content', 'tool_calls'):
-                    if delta.get(field):
-                        observed_fields.add(field)
-                saw_content = saw_content or bool(observed_fields)
-        ok = ('text/event-stream' in content_type and chunks > 0
-              and saw_content and done and not budget_exceeded)
-        evidence = (f'content_type={content_type}; events={chunks}; lines={lines_read}; '
-                    f'bytes={total_bytes}; content={saw_content}; '
-                    f'fields={sorted(observed_fields)}; done={done}; '
-                    f'budget_exceeded={budget_exceeded}')
-        return Probe('streaming', 'verified' if ok else 'failed', 'live_sse_probe',
-                     evidence, round((time.monotonic() - started) * 1000, 2))
+            ok = ('text/event-stream' in content_type and chunks > 0
+                  and saw_content and done and not budget_exceeded)
+            evidence = (f'content_type={content_type}; events={chunks}; lines={lines_read}; '
+                        f'bytes={total_bytes}; content={saw_content}; '
+                        f'fields={sorted(observed_fields)}; done={done}; '
+                        f'budget_exceeded={budget_exceeded}')
+            return Probe('streaming', 'verified' if ok else 'failed', 'live_sse_probe',
+                         evidence, round((time.monotonic() - started) * 1000, 2))
     except Exception as exc:
         return Probe('streaming', 'failed', 'live_sse_probe',
                      f'{type(exc).__name__}: {str(exc)[:180]}',
