@@ -224,6 +224,7 @@ def verify_cayu_opportunity_evidence(
     *,
     request: Any,
     artifact_reader: Callable[[str, str], dict[str, Any]],
+    governance: Any | None = None,
 ) -> VerifiedExecutionEvidence:
     """Verify a CAYU opportunity task, its published bytes and measured usage.
 
@@ -377,30 +378,24 @@ def verify_cayu_opportunity_evidence(
             raise CayuEvidenceError(f"CAYU receipt identity mismatch: {field}")
     # Independently reconcile the CAYU receipt against SCC's durable authorization
     # and dispatch-intent records, not merely against values echoed by the runtime.
-    from .execution_governance import ExecutionGovernanceStore
-    database = getattr(getattr(request, "store", None), "database", None)
-    if database is None:
-        # OperationRequest itself is intentionally store-agnostic; the verifier
-        # closure supplies the canonical database below through a private marker.
-        database = getattr(request, "_scc_database", None)
-    if database is not None:
-        governance = ExecutionGovernanceStore(database)
-        authorization = governance.get_authorization(request_text("authorization_id"))
-        intent = governance.get_intent(request_text("dispatch_intent_ref"))
-        if (
-            authorization.authorization_id != request_text("authorization_id")
-            or authorization.approved_by != request_text("approved_by")
-            or authorization.principal_id != request_text("execution_principal")
-            or authorization.request_digest != request_text("request_digest")
-            or authorization.project_id != identity["project_id"]
-            or authorization.plan_id != request_text("plan_id")
-            or authorization.task_id != identity["task_id"]
-            or intent.authorization_id != authorization.authorization_id
-            or intent.request_digest != authorization.request_digest
-            or intent.runtime_name != "cayu"
-            or intent.runtime_execution_id != runtime_id
-        ):
-            raise CayuEvidenceError("CAYU receipt does not reconcile to SCC authorization and dispatch intent")
+    if governance is None:
+        raise CayuEvidenceError("SCC durable governance reader is required for opportunity receipt verification")
+    authorization = governance.get_authorization(request_text("authorization_id"))
+    intent = governance.get_intent(request_text("dispatch_intent_ref"))
+    if (
+        authorization.authorization_id != request_text("authorization_id")
+        or authorization.approved_by != request_text("approved_by")
+        or authorization.principal_id != request_text("execution_principal")
+        or authorization.request_digest != request_text("request_digest")
+        or authorization.project_id != identity["project_id"]
+        or authorization.plan_id != request_text("plan_id")
+        or authorization.task_id != identity["task_id"]
+        or intent.authorization_id != authorization.authorization_id
+        or intent.request_digest != authorization.request_digest
+        or intent.runtime_name != "cayu"
+        or intent.runtime_execution_id != runtime_id
+    ):
+        raise CayuEvidenceError("CAYU receipt does not reconcile to SCC authorization and dispatch intent")
 
     if (
         receipt.get("receipt_contract") != "scc.opportunity.dossier.receipt.v1"
@@ -546,6 +541,9 @@ def build_cayu_opportunity_evidence_verifier(
     *, store: Any, artifact_reader: Callable[[str, str], dict[str, Any]]
 ) -> Callable[[dict[str, Any], Any], VerifiedExecutionEvidence]:
     """Bind artifact verification to SCC's persisted OperationRequest."""
+    from .execution_governance import ExecutionGovernanceStore
+    governance = ExecutionGovernanceStore(store.database)
+
     def verify(raw: dict[str, Any], context: Any) -> VerifiedExecutionEvidence:
         operation_id = getattr(context, "operation_id", None)
         if not isinstance(operation_id, str) or not operation_id.strip():
@@ -561,6 +559,7 @@ def build_cayu_opportunity_evidence_verifier(
             context,
             request=request,
             artifact_reader=artifact_reader,
+            governance=governance,
         )
 
     return verify
