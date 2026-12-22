@@ -188,7 +188,8 @@ def test_coordinator_does_not_claim_unknown_artifact_architecture(monkeypatch):
     model = SimpleNamespace(base_url='http://127.0.0.1:11800', model_id='m', metadata={})
     class Registry:
         def get(self, model_id): return model if model_id == 'm' else None
-        def register(self, value): self.saved = value
+        def update_metadata(self, model_id, updates): model.metadata.update(updates)
+        def register(self, value): raise AssertionError('coordinator must not call register()')
     registry = Registry()
     monkeypatch.setattr(coordinator, '_inspect_explicit_artifact', lambda *a: {
         'status': 'metadata_read', 'format': 'gguf', 'path': '/models/m.gguf',
