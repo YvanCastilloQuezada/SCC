@@ -19,6 +19,9 @@ from scc_core.project_memory_ingestion import ProjectMemoryIngestionService
 from scc_core.project_memory_sources import ProjectMemorySourceStore
 from scc_core.project_memory_contradiction_review import ProjectMemoryContradictionReviewQueue
 from scc_core.project_memory import ProjectMemoryStore
+from scc_core.execution_governance import ExecutionGovernanceStore
+from scc_core.project_director import ProjectDirectorStore
+from scc_core.planning import PlannedTask
 
 
 class DenyAuthorizer:
@@ -183,6 +186,55 @@ class SCCAPITests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "400 Bad Request")
         self.assertIn("tasks", body["error"])
+
+    def test_cayu_read_only_governance_endpoints_return_exact_authorization_and_intent(self):
+        project = self.service.store.create_project("CAYU governance API")
+        task = self.service.store.create_task(project.project_id, "Approved task")
+        director = ProjectDirectorStore(self.service.store.database)
+        objective = director.create_objective(project.project_id, "Approved objective")
+        draft = director.create_plan_revision(objective.objective_id, [PlannedTask(task.task_id)])
+        plan = director.publish_plan_revision(draft.plan_id)
+        governance = ExecutionGovernanceStore(self.service.store.database)
+        authorization = governance.authorize(
+            project_id=project.project_id, plan_id=plan.plan_id, task_id=task.task_id,
+            principal_id="cayu-worker", decision="ALLOW", policy_version="snapshot-v1",
+            approved_by="project-owner", limits={"allowed_actions": ["opportunity.evaluate"]},
+            expires_at="2099-01-01T00:00:00+00:00", request_digest="a" * 64,
+        )
+        intent, _ = governance.create_intent(
+            authorization.authorization_id, idempotency_key="api-intent-001",
+            request_digest="a" * 64,
+        )
+
+        def resolver(environ):
+            if environ.get("scc.authenticated_principal") != "cayu-worker":
+                return None
+            return AuthenticatedPrincipal(
+                "cayu-worker", frozenset({"execution:read"}), "test-issuer"
+            )
+
+        self.app = create_app(
+            self.service, "unit-test-token", principal_resolver=resolver
+        )
+        denied, _ = self.request(
+            "GET", f"/v1/execution-authorizations/{authorization.authorization_id}"
+        )
+        self.assertEqual(denied["status"], "403 Forbidden")
+        allowed, auth_body = self.request(
+            "GET", f"/v1/execution-authorizations/{authorization.authorization_id}",
+            principal="cayu-worker",
+        )
+        self.assertEqual(allowed["status"], "200 OK")
+        self.assertEqual(auth_body["authorization_id"], authorization.authorization_id)
+        self.assertEqual(auth_body["approved_by"], "project-owner")
+        self.assertEqual(auth_body["principal_id"], "cayu-worker")
+        allowed, intent_body = self.request(
+            "GET", f"/v1/execution-dispatch-intents/{intent.intent_id}",
+            principal="cayu-worker",
+        )
+        self.assertEqual(allowed["status"], "200 OK")
+        self.assertEqual(intent_body["authorization_id"], authorization.authorization_id)
+        self.assertEqual(intent_body["request_digest"], "a" * 64)
 
     def test_copilot_http_requires_trusted_principal_and_persists_session_turn(self):
         class FakeCopilot:
