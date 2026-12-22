@@ -183,6 +183,22 @@ def create_app(
                     result, status = authorization, "201 Created"
                 else:
                     raise NotFoundError("Snapshot route not found")
+            elif method == "GET" and (
+                path.startswith("/v1/execution-authorizations/")
+                or path.startswith("/v1/execution-dispatch-intents/")
+            ):
+                resolve(environ, "execution:read")
+                parts = path.strip("/").split("/")
+                if len(parts) != 3 or not parts[2]:
+                    raise NotFoundError("Execution governance record not found")
+                coordinator = getattr(service, "governed_dispatch", None)
+                governance = getattr(coordinator, "governance", None)
+                if governance is None:
+                    raise RuntimeUnavailableError("SCC execution governance is not configured")
+                if parts[1] == "execution-authorizations":
+                    result, status = governance.get_authorization(parts[2]), "200 OK"
+                else:
+                    result, status = governance.get_intent(parts[2]), "200 OK"
             elif path.startswith("/v1/copilot/"):
                 principal = resolve(environ, "copilot:use")
                 if method == "POST" and path == "/v1/copilot/sessions":
