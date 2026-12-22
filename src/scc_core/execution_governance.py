@@ -459,9 +459,15 @@ class ExecutionGovernanceStore:
 
     def create_intent(
         self, authorization_id: str, *, idempotency_key: str, request_digest: str,
+        authorization_request_digest: str | None = None,
     ) -> tuple[DispatchIntent, bool]:
-        if not idempotency_key.strip() or not request_digest.strip():
-            raise ValidationError("idempotency_key and request_digest are required")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise ValidationError("idempotency_key is required")
+        if not isinstance(request_digest, str) or not request_digest.strip():
+            raise ValidationError("request_digest is required")
+        approved_digest = authorization_request_digest or request_digest
+        if not isinstance(approved_digest, str) or not approved_digest.strip():
+            raise ValidationError("authorization_request_digest is required")
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             auth = conn.execute(
@@ -485,9 +491,9 @@ class ExecutionGovernanceStore:
                     raise ConflictError("Idempotency key reused with a different request")
                 conn.commit()
                 return self._intent(existing), False
-            if auth["request_digest"] != request_digest:
+            if auth["request_digest"] != approved_digest:
                 raise AuthorizationError(
-                    "Request digest does not match the authorization"
+                    "Approved request digest does not match the authorization"
                 )
             intent_id, now = new_id("int"), utc_now()
             conn.execute(
@@ -502,7 +508,9 @@ class ExecutionGovernanceStore:
             self._event(conn, "dispatch_intent", intent_id,
                         "execution.dispatch_intent_prepared", {
                             "authorization_id": authorization_id,
-                            "task_id": auth["task_id"], "request_digest": request_digest,
+                            "task_id": auth["task_id"],
+                            "request_digest": request_digest,
+                            "authorization_request_digest": approved_digest,
                         })
             row = conn.execute(
                 "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
