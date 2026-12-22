@@ -32,7 +32,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _authorize(self, *, decision="ALLOW", expires=None, limits=None, request_digest="auth-request-digest"):
+    def _authorize(self, *, decision="ALLOW", expires=None, limits=None, request_digest="auth-request-digest", approved_by=None):
         expiry = expires or (
             datetime.now(timezone.utc) + timedelta(minutes=10)
         ).isoformat()
@@ -46,7 +46,14 @@ class ExecutionGovernanceTests(unittest.TestCase):
             limits=limits if limits is not None else {"max_concurrency": 1, "allowed_actions": ["code.change"]},
             expires_at=expiry,
             request_digest=request_digest,
+            approved_by=approved_by,
         )
+
+    def test_approval_principal_is_persisted_separately_from_execution_principal(self):
+        authorization = self._authorize(approved_by="owner-reviewer")
+        loaded = self.governance.get_authorization(authorization.authorization_id)
+        self.assertEqual(loaded.principal_id, "test-principal")
+        self.assertEqual(loaded.approved_by, "owner-reviewer")
 
     def test_find_authorization_returns_only_unique_active_exact_match(self):
         authorization = self._authorize(request_digest="snapshot-bound-digest")
@@ -413,7 +420,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
                 intent.intent_id, worker_id="reconciler"
             )
 
-    def test_schema_v1_is_migrated_additively_to_v3(self):
+    def test_schema_v1_is_migrated_additively_to_v4(self):
         with sqlite3.connect(self.database) as conn:
             conn.execute(
                 "UPDATE governance_meta SET value='1' WHERE key='schema_version'"
@@ -426,7 +433,7 @@ class ExecutionGovernanceTests(unittest.TestCase):
             table = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_capacity_limits'"
             ).fetchone()
-        self.assertEqual(version, "3")
+        self.assertEqual(version, "4")
         self.assertIsNotNone(table)
         self.assertIsNotNone(migrated)
 
