@@ -272,6 +272,11 @@ def verify_cayu_opportunity_evidence(
             raise CayuEvidenceError(f"persisted SCC payload is missing {field}")
         return value.strip()
 
+    if (
+        request_text("authorization_id") != request_text("authorization_ref")
+        or request_text("execution_principal") != identity["actor_id"]
+    ):
+        raise CayuEvidenceError("persisted SCC authorization identity is inconsistent")
     snapshot = request_payload.get("project_context_snapshot")
     snapshot_identity = None
     if snapshot is not None:
@@ -350,6 +355,17 @@ def verify_cayu_opportunity_evidence(
             if result.get(field) != expected or receipt.get(field) != expected:
                 raise CayuEvidenceError(f"CAYU receipt Project Context Snapshot mismatch: {field}")
     for field, expected in (
+        ("authorization_id", request_text("authorization_id")),
+        ("approved_by", request_text("approved_by")),
+        ("execution_principal", request_text("execution_principal")),
+        ("dispatch_intent_ref", request_text("dispatch_intent_ref")),
+        ("request_digest", request_text("request_digest")),
+        ("snapshot_id", snapshot_identity["snapshot_id"] if snapshot_identity else None),
+        ("snapshot_digest", snapshot_identity["snapshot_digest"] if snapshot_identity else None),
+    ):
+        if expected is not None and (result.get(field) != expected or receipt.get(field) != expected):
+            raise CayuEvidenceError(f"CAYU result/receipt governance correlation mismatch: {field}")
+    for field, expected in (
         ("project_id", identity["project_id"]),
         ("plan_id", request_text("plan_id")),
         ("scc_task_id", identity["task_id"]),
@@ -359,6 +375,33 @@ def verify_cayu_opportunity_evidence(
     ):
         if receipt.get(field) != expected:
             raise CayuEvidenceError(f"CAYU receipt identity mismatch: {field}")
+    # Independently reconcile the CAYU receipt against SCC's durable authorization
+    # and dispatch-intent records, not merely against values echoed by the runtime.
+    from .execution_governance import ExecutionGovernanceStore
+    database = getattr(getattr(request, "store", None), "database", None)
+    if database is None:
+        # OperationRequest itself is intentionally store-agnostic; the verifier
+        # closure supplies the canonical database below through a private marker.
+        database = getattr(request, "_scc_database", None)
+    if database is not None:
+        governance = ExecutionGovernanceStore(database)
+        authorization = governance.get_authorization(request_text("authorization_id"))
+        intent = governance.get_intent(request_text("dispatch_intent_ref"))
+        if (
+            authorization.authorization_id != request_text("authorization_id")
+            or authorization.approved_by != request_text("approved_by")
+            or authorization.principal_id != request_text("execution_principal")
+            or authorization.request_digest != request_text("request_digest")
+            or authorization.project_id != identity["project_id"]
+            or authorization.plan_id != request_text("plan_id")
+            or authorization.task_id != identity["task_id"]
+            or intent.authorization_id != authorization.authorization_id
+            or intent.request_digest != authorization.request_digest
+            or intent.runtime_name != "cayu"
+            or intent.runtime_execution_id != runtime_id
+        ):
+            raise CayuEvidenceError("CAYU receipt does not reconcile to SCC authorization and dispatch intent")
+
     if (
         receipt.get("receipt_contract") != "scc.opportunity.dossier.receipt.v1"
         or receipt.get("readback_verified") is not True
