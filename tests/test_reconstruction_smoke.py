@@ -47,7 +47,8 @@ def test_coordinator_persists_reports_without_touching_selector_capabilities(mon
     model = SimpleNamespace(base_url='http://127.0.0.1:11800', model_id='m', metadata={'preserve_me': {'x': 1}}, capabilities=['unchanged'])
     class Registry:
         def get(self, model_id): return model if model_id == 'm' else None
-        def register(self, value): self.saved = value
+        def update_metadata(self, model_id, updates): model.metadata.update(updates)
+        def register(self, value): raise AssertionError('coordinator must not call register()')
     registry = Registry()
     monkeypatch.setattr(coordinator, 'run_endpoint_discovery', lambda **kwargs: {
         'model_id': 'm', 'status': 'completed', 'probes': [
@@ -210,8 +211,11 @@ def test_coordinator_reports_only_readback_persisted_metadata(monkeypatch):
             self.calls += 1
             if self.calls <= 2: return model
             return persisted
+        def update_metadata(self, model_id, updates):
+            model.metadata.update(updates)
+            persisted.metadata.update(updates)
         def register(self, value):
-            self.registered = True
+            raise AssertionError('coordinator must not call register()')
     monkeypatch.setattr(coordinator, 'run_endpoint_discovery', lambda **kwargs: {
         'model_id': 'm', 'status': 'completed', 'probes': {}})
     with pytest.raises(RuntimeError, match='read-back mismatch'):
