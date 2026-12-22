@@ -127,7 +127,7 @@ def test_v6_sse_stream_is_bounded_by_line_budget(monkeypatch):
 
         def readline(self, limit):
             self.read_count += 1
-            return b'data: {"choices":[{"delta":{"content":"x"}}]}\\n'
+            return b'data: {"choices":[{"delta":{"content":"x"}}]}'
 
     response = EndlessResponse()
     monkeypatch.setattr(v6.request, 'urlopen', lambda *args, **kwargs: response)
