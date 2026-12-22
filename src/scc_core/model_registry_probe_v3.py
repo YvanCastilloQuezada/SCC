@@ -8,6 +8,7 @@ import json, time
 from dataclasses import asdict, dataclass
 from typing import Any, Callable
 from urllib import error, request
+from urllib.parse import urlsplit
 
 @dataclass
 class ProbeResult:
@@ -87,8 +88,28 @@ def discover_architecture(metadata: dict[str, Any] | None = None) -> dict[str, A
 
 def _url(base_url: str, suffix: str) -> str:
     base = base_url.strip().rstrip('/')
-    if not base.startswith(('http://', 'https://')): raise ValueError('base_url must use http or https')
+    parsed = urlsplit(base)
+    if parsed.scheme not in {'http', 'https'} or not parsed.hostname:
+        raise ValueError('base_url must be an absolute http(s) URL with a hostname')
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError('base_url must not contain credentials, query or fragment')
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError('base_url contains an invalid port') from exc
+    if any(part in {'.', '..'} for part in parsed.path.split('/')):
+        raise ValueError('base_url path must not contain dot segments')
     return base + suffix
+
+
+class _NoRedirectHandler(request.HTTPRedirectHandler):
+    """Prevent bearer credentials from being forwarded through redirects."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_no_redirect(req: request.Request, timeout: float):
+    return request.build_opener(_NoRedirectHandler()).open(req, timeout=timeout)
 
 def _headers(api_key: str | None = None) -> dict[str, str]:
     result = {'Content-Type': 'application/json', 'Accept': 'application/json'}
@@ -98,7 +119,7 @@ def _headers(api_key: str | None = None) -> dict[str, str]:
 def _post_json(url: str, payload: dict[str, Any], api_key: str | None, timeout: float) -> tuple[Any, float]:
     req = request.Request(url, data=json.dumps(payload).encode(), headers=_headers(api_key), method='POST')
     start = time.monotonic()
-    with request.urlopen(req, timeout=timeout) as response: raw = response.read(1_048_577)
+    with _open_no_redirect(req, timeout) as response: raw = response.read(1_048_577)
     if len(raw) > 1_048_576: raise ValueError('response too large')
     return json.loads(raw.decode()), (time.monotonic() - start) * 1000
 
@@ -111,7 +132,7 @@ def probe_streaming(base_url: str, model_id: str, api_key: str | None = None,
         headers={**_headers(api_key), 'Accept': 'text/event-stream'}, method='POST')
     start = time.monotonic()
     try:
-        with request.urlopen(req, timeout=timeout) as response:
+        with _open_no_redirect(req, timeout) as response:
             chunk = response.read(65536); content_type = response.headers.get('Content-Type', '')
         ok = 'text/event-stream' in content_type.lower() and b'data:' in chunk
         return ProbeResult('streaming', 'verified' if ok else 'not_tested', 'stream_probe',
