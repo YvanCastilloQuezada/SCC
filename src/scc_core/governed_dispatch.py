@@ -462,8 +462,19 @@ class GovernedDispatchCoordinator:
             if intent.runtime_execution_id is None and intent.state in {
                 "SUBMISSION_STARTED", "UNKNOWN"
             }:
-                # Recovery reuses the original authorization. It never creates a
-                # second policy decision or authorization record.
+                if authorization_id is None:
+                    # Legacy policy-driven dispatch retains its policy recheck.
+                    # Snapshot dispatch is different: it must consume the exact
+                    # persisted approval and must not create a second decision.
+                    self._evaluate_policy(
+                        principal_id=principal_id,
+                        project_id=project_id,
+                        plan_id=plan_id,
+                        task_id=task_id,
+                        action=action,
+                        payload=payload,
+                        digest=digest,
+                    )
                 return self._recover_ambiguous_submission(
                     intent=intent,
                     operation=existing_operation,
