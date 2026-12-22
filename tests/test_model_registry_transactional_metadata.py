@@ -70,3 +70,63 @@ def test_update_metadata_requires_non_empty_mapping(tmp_path):
 
     with pytest.raises(ValueError, match="non-empty"):
         registry.update_metadata("unit-model", {})
+
+
+def test_update_metadata_rolls_back_after_successful_sql_update(
+    tmp_path, monkeypatch
+):
+    registry = ModelRegistry(tmp_path / "rollback-registry.sqlite")
+    registry.register(make_model())
+
+    original_connect = registry.store._connect
+    state = {"update_executed": False}
+
+    class FailAfterUpdate:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            self.connection.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return self.connection.__exit__(
+                exc_type, exc_value, traceback
+            )
+
+        def execute(self, sql, parameters=()):
+            cursor = self.connection.execute(sql, parameters)
+
+            normalized = " ".join(sql.upper().split())
+
+            if normalized.startswith("UPDATE SCC_MODEL_REGISTRY "):
+                state["update_executed"] = True
+                raise RuntimeError("injected failure after SQL update")
+
+            return cursor
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+    monkeypatch.setattr(
+        registry.store,
+        "_connect",
+        lambda: FailAfterUpdate(original_connect()),
+    )
+
+    with pytest.raises(RuntimeError, match="injected failure"):
+        registry.update_metadata(
+            "unit-model",
+            {"discovery_v5": {"status": "verified"}},
+        )
+
+    assert state["update_executed"] is True
+
+    # Restore the normal connection before reading persisted state.
+    monkeypatch.setattr(registry.store, "_connect", original_connect)
+
+    persisted = registry.get("unit-model")
+
+    assert persisted is not None
+    assert "discovery_v5" not in persisted.metadata
+    assert persisted.metadata["owner_note"] == {"keep": True}

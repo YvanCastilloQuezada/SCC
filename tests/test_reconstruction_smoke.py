@@ -197,8 +197,18 @@ def test_coordinator_does_not_claim_unknown_artifact_architecture(monkeypatch):
     monkeypatch.setattr(coordinator, 'run_endpoint_discovery', lambda **kwargs: {
         'model_id': 'm', 'status': 'completed', 'probes': {}})
     coordinator.run_model_discovery(registry, 'm', artifact_path='/models/m.gguf', allowed_roots=['/models'])
-    assert not any(e['subject'] == 'architecture'
-                   for e in model.metadata['discovery_v5'].get('evidence', []))
+    report = model.metadata['discovery_v5']
+    architecture = report['architecture']
+
+    assert architecture['type'] == 'unknown'
+    assert len(architecture['evidence']) == 1
+
+    evidence = architecture['evidence'][0]
+    assert evidence['subject'] == 'architecture'
+    assert evidence['status'] == 'unknown'
+    assert evidence['method'] == 'artifact_metadata'
+    assert evidence['source'] == 'model_artifact_discovery_v4'
+    assert report['evidence_count'] == 1
 
 
 def test_coordinator_reports_only_readback_persisted_metadata(monkeypatch):
@@ -248,3 +258,721 @@ def test_v4_uses_shared_v3_architecture_interpreter_for_hf_metadata(tmp_path):
     assert result.architecture['architecture_type'] == 'moe'
     assert result.architecture['status'] == 'declared'
     assert result.metadata['model_type'] == 'mixtral'
+
+
+def test_evidence_identity_uses_discovery_execution():
+    from scc_core.model_discovery_coordinator import _evidence_identity
+
+    first = {
+        "source": "model_endpoint_discovery_v6",
+        "subject": "chat_completion",
+        "status": "verified",
+        "details": {
+            "discovery_generated_at_epoch": 1000,
+            "evidence": "first representation",
+        },
+    }
+    same_execution = {
+        **first,
+        "status": "unknown",
+        "details": {
+            "discovery_generated_at_epoch": 1000,
+            "evidence": "slightly different representation",
+        },
+    }
+    later_execution = {
+        **first,
+        "details": {
+            "discovery_generated_at_epoch": 2000,
+            "evidence": "new execution",
+        },
+    }
+
+    assert _evidence_identity(first) == _evidence_identity(same_execution)
+    assert _evidence_identity(first) != _evidence_identity(later_execution)
+
+
+def test_evidence_identity_uses_exact_content_without_epoch():
+    from scc_core.model_discovery_coordinator import _evidence_identity
+
+    first = {
+        "source": "historical",
+        "subject": "tool_calling",
+        "details": {"evidence": "record"},
+    }
+    same = {
+        "subject": "tool_calling",
+        "details": {"evidence": "record"},
+        "source": "historical",
+    }
+    changed = {
+        "source": "historical",
+        "subject": "tool_calling",
+        "details": {"evidence": "different record"},
+    }
+
+    assert _evidence_identity(first) == _evidence_identity(same)
+    assert _evidence_identity(first) != _evidence_identity(changed)
+
+
+def test_v6_observed_at_uses_historical_epoch():
+    from datetime import datetime, timezone
+    from scc_core.model_discovery_coordinator import _v6_observed_at
+
+    epoch = 1797535517.9534721
+    expected = datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+
+    assert _v6_observed_at({"generated_at_epoch": epoch}) == expected
+    assert _v6_observed_at({"probes": []}) is None
+    assert _v6_observed_at({"generated_at_epoch": True}) is None
+    assert _v6_observed_at({"generated_at_epoch": float("inf")}) is None
+
+
+def test_v5_incremental_merge_is_idempotent_and_preserves_unrelated_fields():
+    from copy import deepcopy
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    historical = Evidence(
+        subject="chat_completion",
+        status="declared",
+        method="metadata",
+        source="historical_registry",
+        observed_at="2026-01-01T00:00:00+00:00",
+        details={"origin": "historical"},
+    )
+    untouched = Evidence(
+        subject="tool_calling",
+        status="verified",
+        method="tool_call_probe",
+        source="historical_registry",
+        observed_at="2026-01-02T00:00:00+00:00",
+        details={"origin": "historical"},
+    )
+
+    report = build_capability_report(
+        "model-x", [historical, untouched]
+    )
+    report["context"] = {"status": "verified", "verified_window": 72473}
+    report["performance"] = {"status": "verified", "tokens_per_second": 23.17}
+    report["architecture"] = {
+        "type": "moe",
+        "expert_count": 8,
+        "experts_per_token": 2,
+        "evidence_source": "gguf",
+    }
+    report["artifact_status"] = {"status": "inspected", "format": "gguf"}
+    report["runtime_orchestration"] = {"status": "not_tested"}
+    report["generated_at"] = "2026-01-01T00:00:00+00:00"
+    report["custom_historical_field"] = {"preserve": [1, 2, 3]}
+
+    original = deepcopy(report)
+    artifact = {"status": "not_inspected", "architecture": {}}
+
+    observation = Evidence(
+        subject="chat_completion",
+        status="verified",
+        method="live_probe",
+        source="model_endpoint_discovery_v6",
+        observed_at="2026-12-17T00:00:00+00:00",
+        details={
+            "model_id": "model-x",
+            "discovery_generated_at_epoch": 1797535517.9534721,
+            "evidence": "completion received",
+        },
+    )
+
+    first = _merge_v5_report(
+        "model-x", report, [observation], artifact
+    )
+    second = _merge_v5_report(
+        "model-x", first, [observation], artifact
+    )
+
+    assert first == second
+    assert first["generated_at"] == original["generated_at"]
+    assert first["context"] == original["context"]
+    assert first["performance"] == original["performance"]
+    assert first["architecture"] == original["architecture"]
+    assert first["artifact_status"] == original["artifact_status"]
+    assert first["runtime_orchestration"] == original["runtime_orchestration"]
+    assert first["custom_historical_field"] == original["custom_historical_field"]
+
+    old_tool_record = original["capabilities"]["tool_calling"]
+    assert first["capabilities"]["tool_calling"] == old_tool_record
+
+    chat_records = first["capabilities"]["chat_completion"]["evidence"]
+    assert len(chat_records) == 2
+    assert chat_records[0] == historical.to_dict()
+    assert chat_records[1] == observation.to_dict()
+
+
+def test_v5_incremental_merge_records_new_execution_without_duplicate():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    report = build_capability_report("model-x", [])
+    artifact = {"status": "not_inspected", "architecture": {}}
+
+    def observation(epoch, evidence_text):
+        return Evidence(
+            subject="tool_calling",
+            status="verified",
+            method="tool_call_probe",
+            source="model_endpoint_discovery_v6",
+            observed_at="2026-12-17T00:00:00+00:00",
+            details={
+                "model_id": "model-x",
+                "discovery_generated_at_epoch": epoch,
+                "evidence": evidence_text,
+            },
+        )
+
+    first_run = observation(1000, "first run")
+    second_run = observation(2000, "second run")
+
+    first = _merge_v5_report(
+        "model-x", report, [first_run], artifact
+    )
+    repeated = _merge_v5_report(
+        "model-x", first, [first_run], artifact
+    )
+    second = _merge_v5_report(
+        "model-x", repeated, [second_run], artifact
+    )
+
+    records = second["capabilities"]["tool_calling"]["evidence"]
+    assert len(records) == 2
+    assert records[0] == first_run.to_dict()
+    assert records[1] == second_run.to_dict()
+
+
+def test_v5_incremental_merge_detects_verified_unsupported_conflict():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    verified = Evidence(
+        subject="tool_calling",
+        status="verified",
+        method="tool_call_probe",
+        source="discovery-run-a",
+        observed_at="2026-12-17T00:00:00+00:00",
+        details={"run": "a"},
+    )
+    unsupported = Evidence(
+        subject="tool_calling",
+        status="unsupported",
+        method="tool_call_probe",
+        source="discovery-run-b",
+        observed_at="2026-12-18T00:00:00+00:00",
+        details={"run": "b"},
+    )
+
+    report = build_capability_report("model-x", [verified])
+    merged = _merge_v5_report(
+        "model-x",
+        report,
+        [unsupported],
+        {"status": "not_inspected", "architecture": {}},
+    )
+
+    assert merged["capabilities"]["tool_calling"]["status"] == "conflict"
+    assert len(merged["capabilities"]["tool_calling"]["evidence"]) == 2
+
+
+def test_v5_architecture_unknown_merge_is_idempotent():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    historical_artifact = {
+        "status": "metadata_read",
+        "format": "gguf",
+        "architecture": {
+            "architecture_type": "moe",
+            "expert_count": 8,
+            "experts_per_token": 2,
+        },
+    }
+    report = build_capability_report(
+        "model-x", [], artifact=historical_artifact
+    )
+
+    unknown = Evidence(
+        subject="architecture",
+        status="unknown",
+        method="artifact_metadata",
+        source="model_artifact_discovery_v4",
+        observed_at="2026-12-22T20:00:00+00:00",
+        details={"architecture_type": "unknown"},
+    )
+    artifact = {
+        "status": "metadata_read",
+        "format": "gguf",
+        "architecture": {"architecture_type": "unknown"},
+    }
+
+    first = _merge_v5_report("model-x", report, [unknown], artifact)
+    repeated = _merge_v5_report("model-x", first, [unknown], artifact)
+
+    assert first == repeated
+    assert first["architecture"]["type"] == "moe"
+    assert len(first["architecture"]["evidence"]) == 1
+    assert first["architecture"]["evidence"][0] == unknown.to_dict()
+    assert first["evidence_count"] == 1
+
+
+def test_v5_architecture_dense_and_moe_update_summary():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    for architecture_type in ("dense", "moe"):
+        report = build_capability_report("model-x", [])
+        observation = Evidence(
+            subject="architecture",
+            status="declared",
+            method="artifact_metadata",
+            source="model_artifact_discovery_v4",
+            observed_at="2026-12-22T20:01:00+00:00",
+            details={"architecture_type": architecture_type},
+        )
+        artifact = {
+            "status": "metadata_read",
+            "format": "gguf",
+            "architecture": {
+                "architecture_type": architecture_type,
+                "expert_count": 8 if architecture_type == "moe" else None,
+                "experts_per_token": 2 if architecture_type == "moe" else None,
+            },
+        }
+
+        merged = _merge_v5_report(
+            "model-x", report, [observation], artifact
+        )
+
+        assert merged["architecture"]["type"] == architecture_type
+        assert len(merged["architecture"]["evidence"]) == 1
+        assert merged["architecture"]["evidence"][0] == observation.to_dict()
+        assert merged["evidence_count"] == 1
+
+
+def test_v5_architecture_error_status_preserves_historical_summary():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    for error_status in ("metadata_error", "config_missing"):
+        historical_artifact = {
+            "status": "metadata_read",
+            "format": "gguf",
+            "architecture": {
+                "architecture_type": "moe",
+                "expert_count": 8,
+                "experts_per_token": 2,
+            },
+        }
+        report = build_capability_report(
+            "model-x", [], artifact=historical_artifact
+        )
+
+        observation = Evidence(
+            subject="architecture",
+            status="unknown",
+            method="artifact_metadata",
+            source="model_artifact_discovery_v4",
+            observed_at="2026-12-22T20:02:00+00:00",
+            details={"artifact_status": error_status},
+        )
+        artifact = {
+            "status": error_status,
+            "format": "gguf",
+            "architecture": {},
+        }
+
+        merged = _merge_v5_report(
+            "model-x", report, [observation], artifact
+        )
+
+        assert merged["artifact_status"] == error_status
+        assert merged["architecture"]["type"] == "moe"
+        assert len(merged["architecture"]["evidence"]) == 1
+        assert merged["evidence_count"] == 1
+
+
+def test_v5_evidence_count_includes_capability_and_architecture_records():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    capability = Evidence(
+        subject="chat_completion",
+        status="verified",
+        method="live_probe",
+        source="model_endpoint_discovery_v6",
+        observed_at="2026-12-22T20:03:00+00:00",
+        details={"run": "capability"},
+    )
+    architecture = Evidence(
+        subject="architecture",
+        status="unknown",
+        method="artifact_metadata",
+        source="model_artifact_discovery_v4",
+        observed_at="2026-12-22T20:03:01+00:00",
+        details={"run": "architecture"},
+    )
+
+    report = build_capability_report("model-x", [capability])
+    merged = _merge_v5_report(
+        "model-x",
+        report,
+        [architecture],
+        {
+            "status": "metadata_read",
+            "format": "gguf",
+            "architecture": {"architecture_type": "unknown"},
+        },
+    )
+
+    capability_count = sum(
+        len(item.get("evidence", []))
+        for item in merged["capabilities"].values()
+    )
+    architecture_count = len(merged["architecture"]["evidence"])
+
+    assert merged["evidence_count"] == capability_count + architecture_count
+    assert merged["evidence_count"] == 2
+
+def test_v5_incremental_merge_preserves_custom_capability_fields():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    report = build_capability_report("model-x", [])
+    report["capabilities"]["chat_completion"]["custom_policy"] = {
+        "owner": "historical_registry",
+        "priority": 7,
+        "metadata": {"preserve": True},
+    }
+
+    observation = Evidence(
+        subject="chat_completion",
+        status="verified",
+        method="live_probe",
+        source="model_endpoint_discovery_v6",
+        observed_at="2026-12-22T00:00:00+00:00",
+        details={
+            "model_id": "model-x",
+            "discovery_generated_at_epoch": 1797535517.9534721,
+            "evidence": "completion received",
+        },
+    )
+
+    merged = _merge_v5_report(
+        "model-x",
+        report,
+        [observation],
+        {"status": "not_inspected", "architecture": {}},
+    )
+
+    capability = merged["capabilities"]["chat_completion"]
+
+    assert capability["status"] == "verified"
+    assert capability["custom_policy"] == {
+        "owner": "historical_registry",
+        "priority": 7,
+        "metadata": {"preserve": True},
+    }
+    assert len(capability["evidence"]) == 1
+    assert capability["evidence"][0] == observation.to_dict()
+
+def test_v5_architecture_identity_ignores_observed_at():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    report = build_capability_report("model-x", [])
+
+    first = Evidence(
+        subject="architecture",
+        status="declared",
+        method="artifact_metadata",
+        source="model_artifact_discovery_v4",
+        observed_at="2026-12-22T10:00:00+00:00",
+        details={
+            "artifact_path": "/models/model-x",
+            "format": "safetensors",
+            "artifact_status": "inspected",
+            "architecture_type": "dense",
+        },
+    )
+
+    repeated = Evidence(
+        subject="architecture",
+        status="declared",
+        method="artifact_metadata",
+        source="model_artifact_discovery_v4",
+        observed_at="2026-12-22T11:00:00+00:00",
+        details={
+            "artifact_path": "/models/model-x",
+            "format": "safetensors",
+            "artifact_status": "inspected",
+            "architecture_type": "dense",
+        },
+    )
+
+    artifact = {
+        "status": "not_inspected",
+        "architecture": {},
+    }
+
+    merged = _merge_v5_report(
+        "model-x", report, [first], artifact
+    )
+    merged = _merge_v5_report(
+        "model-x", merged, [repeated], artifact
+    )
+
+    records = merged["architecture"]["evidence"]
+
+    assert len(records) == 1
+    assert records[0] == first.to_dict()
+    assert merged["evidence_count"] == 1
+
+
+def test_v5_architecture_identity_changes_with_artifact_semantics():
+    from scc_core.model_capability_reconciliation_v5 import Evidence
+    from scc_core.model_discovery_coordinator import _evidence_identity
+
+    base = Evidence(
+        subject="architecture",
+        status="declared",
+        method="artifact_metadata",
+        source="model_artifact_discovery_v4",
+        observed_at="2026-12-22T10:00:00+00:00",
+        details={
+            "artifact_path": "/models/model-x",
+            "format": "safetensors",
+            "artifact_status": "inspected",
+            "architecture_type": "dense",
+        },
+    ).to_dict()
+
+    base_identity = _evidence_identity(base)
+
+    for field, changed_value in (
+        ("architecture_type", "moe"),
+        ("artifact_status", "inspection_error"),
+        ("artifact_path", "/models/model-y"),
+        ("format", "gguf"),
+    ):
+        changed = {
+            **base,
+            "details": {
+                **base["details"],
+                field: changed_value,
+            },
+        }
+        assert _evidence_identity(changed) != base_identity, field
+
+
+def test_v6_identity_remains_execution_based():
+    from scc_core.model_discovery_coordinator import _evidence_identity
+
+    first = {
+        "source": "model_endpoint_discovery_v6",
+        "subject": "chat_completion",
+        "observed_at": "2026-12-22T10:00:00+00:00",
+        "details": {
+            "discovery_generated_at_epoch": 1797933600.0,
+            "raw_probe": {"latency_ms": 100},
+        },
+    }
+
+    same_execution = {
+        **first,
+        "observed_at": "2026-12-22T10:05:00+00:00",
+        "details": {
+            "discovery_generated_at_epoch": 1797933600.0,
+            "raw_probe": {"latency_ms": 250},
+        },
+    }
+
+    different_execution = {
+        **first,
+        "details": {
+            "discovery_generated_at_epoch": 1797933660.0,
+            "raw_probe": {"latency_ms": 100},
+        },
+    }
+
+    assert _evidence_identity(first) == _evidence_identity(same_execution)
+    assert _evidence_identity(first) != _evidence_identity(different_execution)
+
+
+def test_v5_evidence_rejects_invalid_field_types():
+    import pytest
+    from scc_core.model_capability_reconciliation_v5 import Evidence
+
+    valid = {
+        "subject": "chat_completion",
+        "status": "verified",
+        "method": "live_probe",
+        "source": "test",
+    }
+
+    for field, value in (
+        ("subject", None),
+        ("method", 123),
+        ("source", None),
+        ("status", None),
+        ("details", []),
+        ("observed_at", 123),
+    ):
+        payload = dict(valid)
+        payload[field] = value
+
+        with pytest.raises((TypeError, ValueError)):
+            Evidence(**payload)
+
+
+def test_v5_evidence_loader_rejects_malformed_records():
+    import pytest
+    from scc_core.model_capability_reconciliation_v5 import evidence_from_dicts
+
+    with pytest.raises(TypeError):
+        evidence_from_dicts([None])
+
+    with pytest.raises(ValueError):
+        evidence_from_dicts([{"subject": "chat_completion"}])
+
+    with pytest.raises(TypeError):
+        evidence_from_dicts([{
+            "subject": "chat_completion",
+            "status": "verified",
+            "method": "live_probe",
+            "source": "test",
+            "details": [],
+        }])
+
+
+def test_v5_merge_validates_historical_evidence_before_duplicate_skip():
+    import pytest
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    epoch = 1797535517.9534721
+
+    report = build_capability_report("model-x", [])
+    report["capabilities"]["chat_completion"]["evidence"] = [{
+        "subject": "chat_completion",
+        "status": None,
+        "method": "live_probe",
+        "source": "model_endpoint_discovery_v6",
+        "observed_at": None,
+        "details": {"discovery_generated_at_epoch": epoch},
+    }]
+
+    observation = Evidence(
+        subject="chat_completion",
+        status="verified",
+        method="live_probe",
+        source="model_endpoint_discovery_v6",
+        details={"discovery_generated_at_epoch": epoch},
+    )
+
+    with pytest.raises(TypeError, match="status"):
+        _merge_v5_report(
+            "model-x", report, [observation],
+            {"status": "not_inspected"},
+        )
+
+
+def test_v5_merge_preserves_historical_extension_fields():
+    from scc_core.model_capability_reconciliation_v5 import (
+        Evidence, build_capability_report,
+    )
+    from scc_core.model_discovery_coordinator import _merge_v5_report
+
+    report = build_capability_report("model-x", [])
+
+    old_capability = {
+        "subject": "chat_completion",
+        "status": "verified",
+        "method": "live_probe",
+        "source": "historical_source",
+        "observed_at": "2026-12-22T00:00:00+00:00",
+        "details": {"historical": True},
+        "legacy_extension": {"owner": "historical_registry"},
+    }
+
+    old_architecture = {
+        "subject": "architecture",
+        "status": "declared",
+        "method": "artifact_metadata",
+        "source": "model_artifact_discovery_v4",
+        "observed_at": "2026-12-22T00:00:00+00:00",
+        "details": {
+            "artifact_path": "/models/old.gguf",
+            "format": "gguf",
+            "artifact_status": "inspected",
+            "architecture_type": "dense",
+        },
+        "legacy_architecture_extension": "preserve-me",
+    }
+
+    report["capabilities"]["chat_completion"]["evidence"] = [old_capability]
+    report["architecture"]["evidence"] = [old_architecture]
+
+    new_capability = Evidence(
+        subject="chat_completion",
+        status="verified",
+        method="live_probe",
+        source="model_endpoint_discovery_v6",
+        details={"discovery_generated_at_epoch": 1797535517.0},
+    )
+
+    new_architecture = Evidence(
+        subject="architecture",
+        status="unknown",
+        method="artifact_metadata",
+        source="model_artifact_discovery_v4",
+        details={
+            "artifact_path": "/models/new.gguf",
+            "format": "gguf",
+            "artifact_status": "inspected",
+            "architecture_type": "unknown",
+        },
+    )
+
+    merged = _merge_v5_report(
+        "model-x",
+        report,
+        [new_capability, new_architecture],
+        {"status": "not_inspected"},
+    )
+
+    capability_records = merged["capabilities"]["chat_completion"]["evidence"]
+    architecture_records = merged["architecture"]["evidence"]
+
+    assert capability_records[0] == old_capability
+    assert architecture_records[0] == old_architecture
+    assert capability_records[0]["legacy_extension"] == {
+        "owner": "historical_registry"
+    }
+    assert architecture_records[0]["legacy_architecture_extension"] == "preserve-me"
+    assert merged["evidence_count"] == 4

@@ -32,10 +32,23 @@ class Evidence:
     details: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        for name in ("subject", "method", "source"):
+            value = getattr(self, name)
+            if not isinstance(value, str):
+                raise TypeError(f"{name} must be a string")
+            if not value.strip():
+                raise ValueError(f"{name} is required")
+
+        if not isinstance(self.status, str):
+            raise TypeError("status must be a string")
         if self.status not in VALID_STATUSES:
             raise ValueError(f"invalid evidence status: {self.status}")
-        if not (self.subject.strip() and self.method.strip() and self.source.strip()):
-            raise ValueError("subject, method and source are required")
+
+        if self.observed_at is not None and not isinstance(self.observed_at, str):
+            raise TypeError("observed_at must be a string or None")
+
+        if not isinstance(self.details, dict):
+            raise TypeError("details must be a dictionary")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -89,53 +102,96 @@ def build_capability_report(
 ) -> dict[str, Any]:
     if not model_id.strip():
         raise ValueError("model_id is required")
+
     all_evidence = list(observations)
-    capabilities = {name: reconcile_subject(name, all_evidence) for name in CAPABILITIES}
-    architecture = (artifact or {}).get("architecture", {})
+    capability_evidence = [
+        item for item in all_evidence if item.subject in CAPABILITIES
+    ]
+    architecture_evidence = [
+        item for item in all_evidence if item.subject == "architecture"
+    ]
+
+    capabilities = {
+        name: reconcile_subject(name, capability_evidence)
+        for name in CAPABILITIES
+    }
+
+    artifact_data = artifact or {}
+    architecture = artifact_data.get("architecture", {})
+    if not isinstance(architecture, dict):
+        architecture = {}
+
     architecture_type = architecture.get("architecture_type", "unknown")
     if architecture_type not in {"dense", "moe", "unknown"}:
         architecture_type = "unknown"
+
     orch = orchestration or {"status": "not_tested", "evidence": []}
     if orch.get("status") not in VALID_STATUSES:
         raise ValueError("invalid orchestration status")
+
+    architecture_report = {
+        "type": architecture_type,
+        "expert_count": architecture.get("expert_count"),
+        "experts_per_token": architecture.get("experts_per_token"),
+        "evidence_source": artifact_data.get("format", "unknown"),
+        "evidence": [item.to_dict() for item in architecture_evidence],
+    }
+
+    persisted_evidence_count = sum(
+        len(record["evidence"]) for record in capabilities.values()
+    ) + len(architecture_report["evidence"])
 
     return {
         "schema_version": "5.0",
         "model_id": model_id,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "capabilities": capabilities,
-        "architecture": {
-            "type": architecture_type,
-            "expert_count": architecture.get("expert_count"),
-            "experts_per_token": architecture.get("experts_per_token"),
-            "evidence_source": (artifact or {}).get("format", "unknown"),
-        },
+        "architecture": architecture_report,
         "context": context or {
-            "advertised_window": None, "verified_window": None,
+            "advertised_window": None,
+            "verified_window": None,
             "status": "not_tested",
         },
         "performance": performance or {
-            "tokens_per_second": None, "time_to_first_token_ms": None,
+            "tokens_per_second": None,
+            "time_to_first_token_ms": None,
             "status": "not_tested",
         },
         "runtime_orchestration": {
             "multi_agent": orch,
             "note": "Runtime property; not inferred from model metadata or MoE architecture.",
         },
-        "artifact_status": (artifact or {}).get("status", "not_inspected"),
-        "evidence_count": len(all_evidence),
+        "artifact_status": artifact_data.get("status", "not_inspected"),
+        "evidence_count": persisted_evidence_count,
     }
+
 
 
 def evidence_from_dicts(records: Iterable[dict[str, Any]]) -> list[Evidence]:
     result: list[Evidence] = []
-    for record in records:
+
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise TypeError(
+                f"evidence record at index {index} must be a dictionary"
+            )
+
+        required = {"subject", "status", "method", "source"}
+        missing = required - record.keys()
+
+        if missing:
+            raise ValueError(
+                f"evidence record at index {index} is missing: "
+                + ", ".join(sorted(missing))
+            )
+
         result.append(Evidence(
-            subject=str(record["subject"]),
-            status=str(record["status"]),
-            method=str(record["method"]),
-            source=str(record["source"]),
+            subject=record["subject"],
+            status=record["status"],
+            method=record["method"],
+            source=record["source"],
             observed_at=record.get("observed_at"),
-            details=dict(record.get("details", {})),
+            details=record.get("details", {}),
         ))
+
     return result
