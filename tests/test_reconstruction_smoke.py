@@ -175,10 +175,10 @@ def test_v6_sse_requires_content_and_done_marker(monkeypatch):
         b'data: {"choices":[{"delta":{"content":"OK"}}]}\n',
         b'data: [DONE]\n',
     ])
-    monkeypatch.setattr(v6.request, 'urlopen', lambda *a, **k: good)
+    monkeypatch.setattr(v6, '_open_no_redirect', lambda *a, **k: good)
     assert v6._stream_probe('http://localhost/v1', 'm', None, 2, 4).status == 'verified'
     incomplete = FakeResponse([b'data: {"choices":[{"delta":{"content":"OK"}}]}\n'])
-    monkeypatch.setattr(v6.request, 'urlopen', lambda *a, **k: incomplete)
+    monkeypatch.setattr(v6, '_open_no_redirect', lambda *a, **k: incomplete)
     assert v6._stream_probe('http://localhost/v1', 'm', None, 2, 4).status == 'failed'
 
 
