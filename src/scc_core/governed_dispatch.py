@@ -567,8 +567,11 @@ class GovernedDispatchCoordinator:
             # approved-request digest. Neither value changes the approved content.
             runtime_payload["dispatch_intent_ref"] = intent.intent_id
             runtime_payload["request_digest"] = authorization_request_digest
+        operation_id = new_id("op")
+        if authorization_id is not None:
+            runtime_payload["operation_id"] = operation_id
         request = OperationRequest(
-            operation_id=new_id("op"),
+            operation_id=operation_id,
             idempotency_key=idempotency_key,
             project_id=project_id,
             task_id=task_id,
