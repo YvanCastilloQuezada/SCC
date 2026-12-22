@@ -402,6 +402,8 @@ class GovernedDispatchCoordinator:
         action: str,
         payload: dict[str, Any],
         idempotency_key: str,
+        authorization_id: str | None = None,
+        authorization_request_digest: str | None = None,
     ):
         if not self.execution_enabled:
             raise AuthorizationError(
@@ -451,50 +453,76 @@ class GovernedDispatchCoordinator:
                 or existing_operation.operation_id != existing_link["operation_id"]
             ):
                 raise ConflictError("Operation and dispatch intent correlation mismatch")
+            authorization = self.governance.get_authorization(intent.authorization_id)
+            if authorization_id is not None and authorization.authorization_id != authorization_id:
+                raise ConflictError("Retry attempted to substitute the approved authorization")
             if intent.runtime_execution_id is None and intent.state in {
                 "SUBMISSION_STARTED", "UNKNOWN"
             }:
-                self._evaluate_policy(
-                    principal_id=principal_id,
-                    project_id=project_id,
-                    plan_id=plan_id,
-                    task_id=task_id,
-                    action=action,
-                    payload=payload,
-                    digest=digest,
-                )
+                # Recovery reuses the original authorization. It never creates a
+                # second policy decision or authorization record.
                 return self._recover_ambiguous_submission(
                     intent=intent,
                     operation=existing_operation,
                 )
             return existing_operation
 
-        policy_decision = self._evaluate_policy(
-            principal_id=principal_id,
-            project_id=project_id,
-            plan_id=plan_id,
-            task_id=task_id,
-            action=action,
-            payload=payload,
-            digest=digest,
-        )
-
-        authorization = self.governance.authorize(
-            project_id=project_id,
-            plan_id=plan_id,
-            task_id=task_id,
-            principal_id=principal_id,
-            decision=policy_decision.decision,
-            policy_version=policy_decision.policy_version,
-            limits=policy_decision.limits,
-            expires_at=policy_decision.expires_at,
-            request_digest=digest,
-        )
+        if authorization_id is not None:
+            if not isinstance(authorization_request_digest, str) or not authorization_request_digest.strip():
+                raise AuthorizationError("The exact approved Snapshot request digest is required")
+            authorization = self.governance.get_authorization(authorization_id)
+            if (
+                authorization.project_id != project_id
+                or authorization.plan_id != plan_id
+                or authorization.task_id != task_id
+                or authorization.principal_id != principal_id
+                or authorization.decision != "ALLOW"
+                or authorization.revoked_at is not None
+                or authorization.request_digest != authorization_request_digest
+            ):
+                raise AuthorizationError("Persisted authorization does not match this Snapshot dispatch")
+            if action not in authorization.limits.get("allowed_actions", []):
+                raise AuthorizationError("Persisted authorization does not allow this action")
+            policy_decision = DispatchPolicyDecision(
+                decision=authorization.decision,
+                policy_version=authorization.policy_version,
+                limits=authorization.limits,
+                expires_at=authorization.expires_at,
+                reserved_tokens=authorization.limits.get("max_tokens"),
+                reserved_cost_microunits=authorization.limits.get("max_cost_microunits"),
+            )
+            self._validate_policy_decision(policy_decision)
+        else:
+            if authorization_request_digest is not None:
+                raise ValidationError("authorization_request_digest requires authorization_id")
+            policy_decision = self._evaluate_policy(
+                principal_id=principal_id,
+                project_id=project_id,
+                plan_id=plan_id,
+                task_id=task_id,
+                action=action,
+                payload=payload,
+                digest=digest,
+            )
+            authorization = self.governance.authorize(
+                project_id=project_id,
+                plan_id=plan_id,
+                task_id=task_id,
+                principal_id=principal_id,
+                decision=policy_decision.decision,
+                policy_version=policy_decision.policy_version,
+                limits=policy_decision.limits,
+                expires_at=policy_decision.expires_at,
+                request_digest=digest,
+            )
 
         intent, created = self.governance.create_intent(
             authorization.authorization_id,
             idempotency_key=idempotency_key,
             request_digest=digest,
+            authorization_request_digest=(
+                authorization_request_digest if authorization_id is not None else digest
+            ),
         )
 
         existing_link = self._existing_link(
