@@ -278,6 +278,17 @@ def verify_cayu_opportunity_evidence(
         or request_text("execution_principal") != identity["actor_id"]
     ):
         raise CayuEvidenceError("persisted SCC authorization identity is inconsistent")
+    from .execution_governance import opportunity_request_digest
+    approved_digest = opportunity_request_digest(
+        project_id=identity["project_id"],
+        plan_id=request_text("plan_id"),
+        scc_task_id=identity["task_id"],
+        request_id=request_text("request_id"),
+        idea=request_text("idea"),
+        context=request_payload.get("context"),
+    )
+    if request_text("request_digest") != approved_digest:
+        raise CayuEvidenceError("persisted SCC approved-request digest does not match its canonical content")
     snapshot = request_payload.get("project_context_snapshot")
     snapshot_identity = None
     if snapshot is not None:
@@ -363,6 +374,7 @@ def verify_cayu_opportunity_evidence(
         ("request_digest", request_text("request_digest")),
         ("snapshot_id", snapshot_identity["snapshot_id"] if snapshot_identity else None),
         ("snapshot_digest", snapshot_identity["snapshot_digest"] if snapshot_identity else None),
+        ("contract_version", snapshot_identity["contract_version"] if snapshot_identity else None),
     ):
         if expected is not None and (result.get(field) != expected or receipt.get(field) != expected):
             raise CayuEvidenceError(f"CAYU result/receipt governance correlation mismatch: {field}")
