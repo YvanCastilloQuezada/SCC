@@ -54,17 +54,24 @@ def _gguf_string(stream: BinaryIO, max_bytes: int = 16 * 1024 * 1024) -> str:
     except UnicodeDecodeError as exc:
         raise GGUFParseError('invalid UTF-8 in GGUF string') from exc
 
-def _gguf_value(stream: BinaryIO, value_type: int, depth: int = 0) -> Any:
+def _gguf_value(stream: BinaryIO, value_type: int, depth: int = 0,
+                budget: dict[str, int] | None = None) -> Any:
     if depth > 8:
         raise GGUFParseError('GGUF array nesting exceeds limit')
+    if budget is None:
+        budget = {'items': 0}
     if value_type == 8:
-        return _gguf_string(stream)
+        budget['items'] += 1
+        if budget['items'] > 250_000:
+            raise GGUFParseError('GGUF total metadata item budget exceeded')
+        return _gguf_string(stream, 1 * 1024 * 1024)
     if value_type == 9:
         item_type = _u32(stream)
         count = _u64(stream)
-        if count > 1_000_000:
-            raise GGUFParseError('GGUF array exceeds limit')
-        return [_gguf_value(stream, item_type, depth + 1) for _ in range(count)]
+        budget['items'] += count
+        if count > 100_000 or budget['items'] > 250_000:
+            raise GGUFParseError('GGUF array or total metadata item budget exceeded')
+        return [_gguf_value(stream, item_type, depth + 1, budget) for _ in range(count)]
     spec = GGUF_VALUE_TYPES.get(value_type)
     if spec is None:
         raise GGUFParseError(f'unsupported GGUF value type: {value_type}')
@@ -87,11 +94,19 @@ def read_gguf_metadata(path: str | Path, *, max_file_bytes: int = 1 << 40) -> di
         tensor_count, kv_count = _u64(stream), _u64(stream)
         if kv_count > 1_000_000:
             raise GGUFParseError('GGUF metadata entry count exceeds limit')
+        if kv_count > 100_000:
+            raise GGUFParseError('GGUF metadata entry count exceeds aggregate budget')
         metadata: dict[str, Any] = {}
+        budget = {'items': 0}
+        metadata_start = stream.tell()
         for _ in range(kv_count):
-            key = _gguf_string(stream, 1_000_000)
+            if stream.tell() - metadata_start > 64 * 1024 * 1024:
+                raise GGUFParseError('GGUF aggregate metadata byte budget exceeded')
+            key = _gguf_string(stream, 1 * 1024 * 1024)
             value_type = _u32(stream)
-            metadata[key] = _gguf_value(stream, value_type)
+            metadata[key] = _gguf_value(stream, value_type, budget=budget)
+            if stream.tell() - metadata_start > 64 * 1024 * 1024:
+                raise GGUFParseError('GGUF aggregate metadata byte budget exceeded')
     metadata['_gguf_version'] = version
     metadata['_gguf_tensor_count'] = tensor_count
     return metadata
