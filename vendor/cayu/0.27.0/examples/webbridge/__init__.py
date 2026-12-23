@@ -1,1 +1,0 @@
-"""Complete WebBridge application recipes."""
