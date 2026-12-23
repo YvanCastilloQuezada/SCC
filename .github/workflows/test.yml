@@ -39,7 +39,7 @@ jobs:
             tests/test_execution_policy_motor_scope.py \
             tests/test_scc_opportunity_reconciliation.py \
             tests/test_scc_reconciliation_runner.py \
-            tests/test_cayu_opportunity_http_transport.py \
+            tests/test_cayu_opportunity_http_transport.py
       - name: Run authority and native CAYU integration tests
         env:
           CAYU_DB_PATH: ${{ github.workspace }}/.ci/cayu.sqlite3
