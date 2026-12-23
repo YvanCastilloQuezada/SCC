@@ -121,7 +121,7 @@ class ExecutionGovernanceStore:
     ALLOWED_LIMITS = {
         "max_concurrency", "max_task_count", "deadline_at",
         "max_wall_seconds", "max_tokens", "max_cost_microunits",
-        "allowed_actions",
+        "allowed_actions", "allowed_motor_ids",
     }
 
     def __init__(self, database: str | Path) -> None:
@@ -320,6 +320,13 @@ class ExecutionGovernanceStore:
             ):
                 raise ValidationError("allowed_actions must be a non-empty string array")
             normalized["allowed_actions"] = sorted(set(actions))
+        if "allowed_motor_ids" in normalized:
+            motors = normalized["allowed_motor_ids"]
+            if not isinstance(motors, list) or not motors or any(
+                not isinstance(item, str) or not item.strip() for item in motors
+            ):
+                raise ValidationError("allowed_motor_ids must be a non-empty string array")
+            normalized["allowed_motor_ids"] = sorted(set(item.strip() for item in motors))
         return normalized
 
     def authorize(
