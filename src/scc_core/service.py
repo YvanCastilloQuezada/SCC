@@ -54,6 +54,7 @@ class SCCService:
         idempotency_key: str,
         authorization_id: str | None = None,
         authorization_request_digest: str | None = None,
+        motor_id: str | None = None,
     ):
         if self.governed_dispatch is None:
             raise AuthorizationError(
@@ -69,4 +70,5 @@ class SCCService:
             idempotency_key=idempotency_key,
             authorization_id=authorization_id,
             authorization_request_digest=authorization_request_digest,
+            motor_id=motor_id,
         )
