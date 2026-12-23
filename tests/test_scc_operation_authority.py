@@ -37,7 +37,7 @@ def _future(hours: int = 1) -> str:
 
 class _AllowAllPolicy:
     def evaluate(self, *, principal_id, project_id, plan_id, task_id, action,
-                 payload, request_digest):
+                 payload, request_digest, motor_id=None):
         from scc_core.execution_policy import DispatchPolicyDecision
 
         return DispatchPolicyDecision(
