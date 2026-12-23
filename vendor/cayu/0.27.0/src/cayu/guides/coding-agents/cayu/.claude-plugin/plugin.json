@@ -1,9 +1,0 @@
-{
-  "name": "cayu",
-  "description": "Skills for working with Cayu: operating Agents on Cayu Cloud with the cayu CLI.",
-  "author": {
-    "name": "Cayu"
-  },
-  "homepage": "https://cloud.cayu.ai",
-  "license": "Apache-2.0"
-}
