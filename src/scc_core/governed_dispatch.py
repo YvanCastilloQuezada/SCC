@@ -46,6 +46,7 @@ class ExecutionPolicy(Protocol):
         action: str,
         payload: dict[str, Any],
         request_digest: str,
+        motor_id: str | None = None,
     ) -> DispatchPolicyDecision:
         ...
 
@@ -324,10 +325,12 @@ class GovernedDispatchCoordinator:
     def _evaluate_policy(
         self, *, principal_id: str, project_id: str, plan_id: str,
         task_id: str, action: str, payload: dict[str, Any], digest: str,
+        motor_id: str | None = None,
     ) -> DispatchPolicyDecision:
         decision = self.policy.evaluate(
             principal_id=principal_id,
             project_id=project_id,
+            motor_id=motor_id,
             plan_id=plan_id,
             task_id=task_id,
             action=action,
@@ -404,6 +407,7 @@ class GovernedDispatchCoordinator:
         idempotency_key: str,
         authorization_id: str | None = None,
         authorization_request_digest: str | None = None,
+        motor_id: str | None = None,
     ):
         if not self.execution_enabled:
             raise AuthorizationError(
@@ -474,6 +478,7 @@ class GovernedDispatchCoordinator:
                         action=action,
                         payload=payload,
                         digest=digest,
+                        motor_id=motor_id,
                     )
                 return self._recover_ambiguous_submission(
                     intent=intent,
@@ -517,6 +522,7 @@ class GovernedDispatchCoordinator:
                 action=action,
                 payload=payload,
                 digest=digest,
+                motor_id=motor_id,
             )
             authorization = self.governance.authorize(
                 project_id=project_id,
