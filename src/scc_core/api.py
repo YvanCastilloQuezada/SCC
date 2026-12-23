@@ -147,7 +147,7 @@ def create_app(
                     snapshot_id = parts[3]
                     project_id = _require_project_id(body.get("project_id"))
                     access.require_access(project_id=project_id, principal_id=principal.principal_id, minimum_role="OWNER")
-                    if set(body) - {"project_id", "decision", "policy_version"}:
+                    if set(body) - {"project_id", "decision", "policy_version", "motor_id"}:
                         raise ValidationError("unsupported authorization fields")
                     if body.get("decision") != "ALLOW":
                         raise ValidationError("explicit ALLOW decision is required for this endpoint")
@@ -177,6 +177,10 @@ def create_app(
                     policy_version = body.get("policy_version")
                     if not isinstance(policy_version, str) or not policy_version.strip():
                         raise ValidationError("policy_version is required")
+                    approved_motor_id = body.get("motor_id")
+                    if not isinstance(motor_registry, MotorRegistry):
+                        raise RuntimeUnavailableError("SCC workload-to-motor registry is not configured")
+                    motor_registry.require_active_motor(approved_motor_id)
                     authorization = governance.authorize(
                         project_id=project_id, plan_id=snapshot["project"]["plan_id"],
                         task_id=snapshot["request"]["task_id"], principal_id=execution_principal_id,
@@ -187,6 +191,7 @@ def create_app(
                             "max_cost_microunits": snapshot["budget"]["max_cost_microunits"],
                             "deadline_at": snapshot["budget"]["deadline"],
                             "allowed_actions": [snapshot["request"]["action"]],
+                            "allowed_motor_ids": [approved_motor_id],
                         }, expires_at=snapshot["expires_at"], request_digest=digest,
                     )
                     result, status = authorization, "201 Created"
