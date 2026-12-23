@@ -36,6 +36,7 @@ jobs:
             tests/test_scc_copilot_http.py \
             tests/test_scc_api.py \
             tests/test_motor_registry.py \
+            tests/test_execution_policy_motor_scope.py \
             tests/test_scc_opportunity_reconciliation.py \
             tests/test_scc_reconciliation_runner.py \
             tests/test_cayu_opportunity_http_transport.py \
