@@ -2,7 +2,7 @@ name: Tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/copilot-http-integration-hardening]
   push:
     branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening]
 
@@ -20,7 +20,7 @@ jobs:
       - run: uv pip install --python .venv/bin/python pytest
       - run: uv pip install --python .venv/bin/python -e .
       - name: Compile SCC integration and dual-GPU demo
-        run: .venv/bin/python -m compileall -q src/scc_core examples/run_dual_gpu_opportunity.py
+        run: .venv/bin/python -m compileall -q src/scc_core integration/cayu examples/run_dual_gpu_opportunity.py
       - name: Run Copilot and project ACL tests
         run: |
           .venv/bin/python -m pytest -q \
@@ -34,7 +34,12 @@ jobs:
             tests/test_scc_copilot.py \
             tests/test_scc_copilot_memory.py \
             tests/test_scc_copilot_http.py \
-            tests/test_scc_api.py
+            tests/test_scc_api.py \
+            tests/test_motor_registry.py \
+            tests/test_scc_opportunity_reconciliation.py \
+            tests/test_scc_reconciliation_runner.py \
+            tests/test_cayu_opportunity_http_transport.py \
+            tests/test_scc_cayu_bootstrap.py
       - name: Run authority and native CAYU integration tests
         env:
           CAYU_DB_PATH: ${{ github.workspace }}/.ci/cayu.sqlite3
