@@ -463,6 +463,10 @@ class GovernedDispatchCoordinator:
             authorization = self.governance.get_authorization(intent.authorization_id)
             if authorization_id is not None and authorization.authorization_id != authorization_id:
                 raise ConflictError("Retry attempted to substitute the approved authorization")
+            if authorization_id is not None:
+                allowed_motor_ids = authorization.limits.get("allowed_motor_ids", [])
+                if not isinstance(motor_id, str) or motor_id not in allowed_motor_ids:
+                    raise AuthorizationError("Persisted authorization does not allow this execution motor")
             if intent.runtime_execution_id is None and intent.state in {
                 "SUBMISSION_STARTED", "UNKNOWN"
             }:
