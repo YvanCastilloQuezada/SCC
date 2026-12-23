@@ -237,6 +237,17 @@ class ExecutionGovernanceTests(unittest.TestCase):
                 intent.intent_id, worker_id="worker-a", fencing_token=first.fencing_token
             )
 
+    def test_allowed_motor_ids_are_validated_and_persisted(self):
+        with self.assertRaises(ValidationError):
+            self._authorize(limits={"allowed_motor_ids": []})
+        with self.assertRaises(ValidationError):
+            self._authorize(limits={"allowed_motor_ids": ["motor-a", 7]})
+        authorization = self._authorize(
+            limits={"allowed_motor_ids": ["motor-b", "motor-a", "motor-a"]}
+        )
+        loaded = self.governance.get_authorization(authorization.authorization_id)
+        self.assertEqual(loaded.limits["allowed_motor_ids"], ["motor-a", "motor-b"])
+
     def test_limits_and_expiry_are_validated(self):
         with self.assertRaises(ValidationError):
             self._authorize(limits={"max_concurrency": 0})
