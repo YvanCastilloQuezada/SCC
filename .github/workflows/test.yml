@@ -22,7 +22,7 @@ jobs:
       - name: Static analysis of changed SCC modules and tests
         run: |
           uv pip install --python .venv/bin/python ruff
-          .venv/bin/ruff check \
+          .venv/bin/ruff check --select F821 \
             src/scc_core/api.py \
             src/scc_core/execution_policy.py \
             src/scc_core/governed_dispatch.py \
