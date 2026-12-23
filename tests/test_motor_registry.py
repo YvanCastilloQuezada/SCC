@@ -35,7 +35,7 @@ class MotorRegistryTests(unittest.TestCase):
 
     def test_verified_identity_resolves_only_to_persisted_motor(self):
         self.registry.bind_principal(
-            "workload-issuer", "cayu-worker-1", "motor-cayu-1", created_by="scc-admin"
+            "workload-issuer", "cayu-worker-1", created_by="scc-admin"
         )
         principal = AuthenticatedPrincipal(
             "cayu-worker-1", frozenset({"execution:worker"}),
