@@ -256,7 +256,7 @@ class GovernedDispatchSafetyTests(unittest.TestCase):
             decision="ALLOW",
             policy_version="snapshot-policy-v1",
             approved_by="project-owner",
-            limits={"allowed_actions": ["code.change"], "max_tokens": 100},
+            limits={"allowed_actions": ["code.change"], "allowed_motor_ids": ["motor-approved"], "max_tokens": 100},
             expires_at=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
             request_digest=approved_digest,
         )
@@ -275,6 +275,7 @@ class GovernedDispatchSafetyTests(unittest.TestCase):
             idempotency_key="snapshot-preapproved-001",
             authorization_id=authorization.authorization_id,
             authorization_request_digest=approved_digest,
+            motor_id="motor-approved",
         )
         intent = coordinator.get_intent_for_operation(operation.operation_id)
         self.assertEqual(intent.authorization_id, authorization.authorization_id)
@@ -287,6 +288,34 @@ class GovernedDispatchSafetyTests(unittest.TestCase):
         self.assertEqual(count, 1)
         persisted = governance.get_authorization(authorization.authorization_id)
         self.assertEqual(persisted.approved_by, "project-owner")
+
+    def test_snapshot_dispatch_rejects_unapproved_motor_before_runtime(self):
+        project, task, plan = self._ready_project_plan()
+        from scc_core.execution_governance import ExecutionGovernanceStore
+        governance = ExecutionGovernanceStore(self.database)
+        authorization = governance.authorize(
+            project_id=project.project_id, plan_id=plan.plan_id,
+            task_id=task.task_id, principal_id="test-principal",
+            decision="ALLOW", policy_version="snapshot-policy-v1",
+            approved_by="project-owner",
+            limits={"allowed_actions": ["code.change"], "allowed_motor_ids": ["motor-a"]},
+            expires_at=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+            request_digest="snapshot-approved-digest",
+        )
+        coordinator = GovernedDispatchCoordinator(
+            store=self.store, runtime=self.runtime, governance=governance,
+            policy=DenyPolicy(), execution_enabled=True,
+        )
+        with self.assertRaisesRegex(AuthorizationError, "does not allow this execution motor"):
+            coordinator.dispatch(
+                principal_id="test-principal", project_id=project.project_id,
+                plan_id=plan.plan_id, task_id=task.task_id, action="code.change",
+                payload={"value": "approved payload"}, idempotency_key="snapshot-motor-mismatch",
+                authorization_id=authorization.authorization_id,
+                authorization_request_digest="snapshot-approved-digest",
+                motor_id="motor-b",
+            )
+        self.assertEqual(self.runtime.submit_calls, 0)
 
     def test_dispatch_rejects_preapproval_for_another_snapshot_without_runtime(self):
         project, task, plan = self._ready_project_plan()
@@ -315,6 +344,7 @@ class GovernedDispatchSafetyTests(unittest.TestCase):
                 payload={"value": "payload"}, idempotency_key="snapshot-preapproved-002",
                 authorization_id=authorization.authorization_id,
                 authorization_request_digest="snapshot-B-digest",
+                motor_id="motor-approved",
             )
         self.assertEqual(self.runtime.submit_calls, 0)
 
