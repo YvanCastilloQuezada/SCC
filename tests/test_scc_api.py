@@ -1105,5 +1105,57 @@ class SCCAPITests(unittest.TestCase):
             self.assertEqual(json.loads(replay_body)["error"], "forbidden")
 
 
+    def test_builtin_workload_verifier_rejects_missing_identity_on_every_worker_mutation(self):
+        import os
+        from unittest.mock import patch
+
+        secret = "unit-test-workload-secret-with-at-least-32-bytes"
+        key_config = {
+            "cayu-test-key": {
+                "secret": secret,
+                "issuer": "test-workload-issuer",
+                "principal_id": "cayu-worker-1",
+                "motor_id": "motor-cayu-1",
+                "permissions": ["execution:worker"],
+            }
+        }
+        cases = (
+            ("/v1/execution-dispatch-intents/untrusted-intent/claim",
+             {"worker_id": "cayu-worker-1", "lease_seconds": 60}),
+            ("/v1/execution-dispatch-intents/untrusted-intent/claim-submission-recovery",
+             {"worker_id": "cayu-worker-1", "lease_seconds": 60}),
+            ("/v1/execution-dispatch-intents/untrusted-intent/submission-started",
+             {"worker_id": "cayu-worker-1", "fencing_token": 1}),
+            ("/v1/execution-dispatch-intents/untrusted-intent/runtime-submission", {
+                "worker_id": "cayu-worker-1", "fencing_token": 1,
+                "runtime_name": "cayu", "runtime_execution_id": "task-1",
+                "status": "SUBMITTED",
+            }),
+            ("/v1/motor-dispatch-permits/untrusted-permit/consume", {}),
+        )
+        with patch.dict(os.environ, {
+            "SCC_WORKLOAD_TOKEN_KEYS": json.dumps(key_config),
+            "SCC_WORKLOAD_TOKEN_AUDIENCE": "scc-workload-api",
+        }, clear=False):
+            app = create_app(self.service, "unit-test-token")
+            for path, payload in cases:
+                with self.subTest(path=path):
+                    raw = json.dumps(payload).encode("utf-8")
+                    environ = {
+                        "REQUEST_METHOD": "POST",
+                        "PATH_INFO": path,
+                        "QUERY_STRING": "",
+                        "CONTENT_LENGTH": str(len(raw)),
+                        "wsgi.input": io.BytesIO(raw),
+                        "HTTP_AUTHORIZATION": "Bearer unit-test-token",
+                    }
+                    captured = {}
+                    def start_response(status, headers):
+                        captured["status"] = status
+                    response = b"".join(app(environ, start_response))
+                    self.assertEqual(captured["status"], "403 Forbidden")
+                    self.assertEqual(json.loads(response)["error"], "forbidden")
+
+
 if __name__ == "__main__":
     unittest.main()
