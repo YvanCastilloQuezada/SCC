@@ -317,6 +317,35 @@ class GovernedDispatchSafetyTests(unittest.TestCase):
             )
         self.assertEqual(self.runtime.submit_calls, 0)
 
+    def test_snapshot_retry_rejects_motor_changed_after_approval(self):
+        project, task, plan = self._ready_project_plan()
+        from scc_core.execution_governance import ExecutionGovernanceStore
+        governance = ExecutionGovernanceStore(self.database)
+        authorization = governance.authorize(
+            project_id=project.project_id, plan_id=plan.plan_id,
+            task_id=task.task_id, principal_id="test-principal",
+            decision="ALLOW", policy_version="snapshot-policy-v1",
+            approved_by="project-owner",
+            limits={"allowed_actions": ["code.change"], "allowed_motor_ids": ["motor-a"]},
+            expires_at=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+            request_digest="snapshot-retry-digest",
+        )
+        coordinator = GovernedDispatchCoordinator(
+            store=self.store, runtime=self.runtime, governance=governance,
+            policy=DenyPolicy(), execution_enabled=True,
+        )
+        kwargs = dict(
+            principal_id="test-principal", project_id=project.project_id,
+            plan_id=plan.plan_id, task_id=task.task_id, action="code.change",
+            payload={"value": "same payload"}, idempotency_key="snapshot-retry-motor",
+            authorization_id=authorization.authorization_id,
+            authorization_request_digest="snapshot-retry-digest",
+        )
+        coordinator.dispatch(**kwargs, motor_id="motor-a")
+        with self.assertRaisesRegex(AuthorizationError, "does not allow this execution motor"):
+            coordinator.dispatch(**kwargs, motor_id="motor-b")
+        self.assertEqual(self.runtime.submit_calls, 1)
+
     def test_dispatch_rejects_preapproval_for_another_snapshot_without_runtime(self):
         project, task, plan = self._ready_project_plan()
         from scc_core.execution_governance import ExecutionGovernanceStore
