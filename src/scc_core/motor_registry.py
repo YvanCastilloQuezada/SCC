@@ -384,11 +384,18 @@ class MotorRegistry:
         return self._binding(row)
 
     def assert_principal_binding(self, principal) -> MotorBinding:
-        """Verify resolver output against SCC's persisted mapping; never trust its motor_id alone."""
-        binding = self.resolve(principal.issuer, principal.principal_id)
-        if not principal.motor_id or principal.motor_id != binding.motor_id:
-            raise AuthorizationError("authenticated principal motor does not match SCC registry")
-        return binding
+        """Resolve a verified principal exclusively through SCC's persisted workload mapping.
+
+        AuthenticatedPrincipal intentionally carries no motor_id: the trusted issuer
+        authenticates the workload subject, while SCC governance owns its motor
+        assignment. A client-supplied motor claim is therefore neither required nor
+        accepted as authority at this boundary.
+        """
+        issuer = getattr(principal, "issuer", None)
+        principal_id = getattr(principal, "principal_id", None)
+        if not isinstance(issuer, str) or not isinstance(principal_id, str):
+            raise AuthorizationError("authenticated workload identity is incomplete")
+        return self.resolve(issuer, principal_id)
 
     def revoke_binding(self, issuer: str, principal_id: str, *, revoked_by: str,
                        reason: str) -> MotorBinding:
