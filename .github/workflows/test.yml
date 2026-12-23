@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, feat/copilot-http-integration-hardening]
   push:
-    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening]
+    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening, integration/snapshot-governed-dispatch-reconciliation-20261223]
 
 jobs:
   authority-gate:
