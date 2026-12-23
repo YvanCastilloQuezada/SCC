@@ -15,6 +15,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs
 
 from .identity import AuthenticatedPrincipal
+from .motor_registry import MotorRegistry
 from .errors import (
     AuthorizationError, ConflictError, InvalidTransitionError, NotFoundError,
     RuntimeUnavailableError, ValidationError,
@@ -46,6 +47,7 @@ def create_app(
     copilot_sessions=None,
     principal_resolver: Callable[[dict[str, Any]], AuthenticatedPrincipal | None] | None = None,
     execution_authorization_ref_resolver: Callable[[dict[str, Any]], str | None] | None = None,
+    motor_registry: MotorRegistry | None = None,
 ) -> Callable:
     """Create an authenticated SCC WSGI API with project-scoped authorization."""
     if not bearer_token or not bearer_token.strip():
@@ -240,7 +242,8 @@ def create_app(
                                       principal_id=principal.principal_id,
                                       minimum_role="EDITOR")
                 result, status = _route(
-                    service, director, method, path, query, body, principal=principal
+                    service, director, method, path, query, body, principal=principal,
+                    motor_registry=motor_registry,
                 )
             elif _is_project_scoped_route(method, path, query, body):
                 if principal_resolver is None:
@@ -496,7 +499,8 @@ def _int_query(query: dict[str, list[str]], name: str, default: int) -> int:
 
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
            query: dict[str, list[str]], body: dict[str, Any],
-           *, principal: AuthenticatedPrincipal | None = None):
+           *, principal: AuthenticatedPrincipal | None = None,
+           motor_registry: MotorRegistry | None = None):
 
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
@@ -662,6 +666,10 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
     if method == "POST" and path == "/v1/operations/dispatch":
         if not isinstance(principal, AuthenticatedPrincipal):
             raise AuthorizationError("trusted execution principal is required")
+        if not isinstance(motor_registry, MotorRegistry):
+            raise RuntimeUnavailableError("SCC workload-to-motor registry is not configured")
+        motor_binding = motor_registry.assert_principal_binding(principal)
+        motor_registry.require_active_motor(motor_binding.motor_id)
         required = ("project_id", "plan_id", "task_id", "action", "idempotency_key", "snapshot_id")
         missing = [key for key in required if not body.get(key)]
         if missing:
@@ -761,6 +769,7 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
             idempotency_key=body["idempotency_key"],
             authorization_id=authorization.authorization_id,
             authorization_request_digest=request_digest,
+            motor_id=motor_binding.motor_id,
         )
         return operation, "202 Accepted"
 
