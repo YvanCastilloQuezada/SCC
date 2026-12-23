@@ -576,6 +576,10 @@ class SCCAPITests(unittest.TestCase):
             "POST", f"/v1/plan-revisions/{plan['plan_id']}/publish", {}
         )
         self.assertEqual(published["status"], "200 OK")
+        motor_registry = MotorRegistry(self.service.store.database)
+        motor_registry.register_motor(
+            "motor-cayu-1", "cayu-opencode-ecc", created_by="test-bootstrap"
+        )
         governance = ExecutionGovernanceStore(self.service.store.database)
         authorization = governance.authorize(
             project_id=project["project_id"],
