@@ -35,19 +35,17 @@ class MotorRegistryTests(unittest.TestCase):
 
     def test_verified_identity_resolves_only_to_persisted_motor(self):
         self.registry.bind_principal(
-            "workload-issuer", "cayu-worker-1", created_by="scc-admin"
+            "workload-issuer", "cayu-worker-1", "motor-cayu-1", created_by="scc-admin"
         )
         principal = AuthenticatedPrincipal(
-            "cayu-worker-1", frozenset({"execution:worker"}),
-            "workload-issuer", "motor-cayu-1",
+            "cayu-worker-1", frozenset({"execution:worker"}), "workload-issuer"
         )
         binding = self.registry.assert_principal_binding(principal)
         self.assertEqual(binding.motor_id, "motor-cayu-1")
 
     def test_rejects_unregistered_or_client_asserted_motor(self):
         principal = AuthenticatedPrincipal(
-            "unknown-worker", frozenset({"execution:worker"}),
-            "workload-issuer", "motor-cayu-1",
+            "unknown-worker", frozenset({"execution:worker"}), "workload-issuer"
         )
         with self.assertRaises(AuthorizationError):
             self.registry.assert_principal_binding(principal)
