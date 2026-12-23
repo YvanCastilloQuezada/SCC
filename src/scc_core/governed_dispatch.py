@@ -502,6 +502,11 @@ class GovernedDispatchCoordinator:
                 raise AuthorizationError("Persisted authorization does not match this Snapshot dispatch")
             if action not in authorization.limits.get("allowed_actions", []):
                 raise AuthorizationError("Persisted authorization does not allow this action")
+            allowed_motor_ids = authorization.limits.get("allowed_motor_ids", [])
+            if not isinstance(motor_id, str) or not motor_id.strip():
+                raise AuthorizationError("Snapshot dispatch requires an authenticated execution motor")
+            if motor_id not in allowed_motor_ids:
+                raise AuthorizationError("Persisted authorization does not allow this execution motor")
             policy_decision = DispatchPolicyDecision(
                 decision=authorization.decision,
                 policy_version=authorization.policy_version,
