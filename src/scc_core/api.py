@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import json
 from dataclasses import asdict, is_dataclass
+from pathlib import Path
 from enum import Enum
 from typing import Any, Callable
 from urllib.parse import parse_qs
@@ -54,6 +55,11 @@ def create_app(
         raise ValidationError("SCC API bearer token cannot be empty")
     director = ProjectDirectorStore(service.store.database)
     access = ProjectAccessStore(service.store.database)
+    if motor_registry is not None:
+        if not isinstance(motor_registry, MotorRegistry):
+            raise ValidationError("motor_registry must be an SCC MotorRegistry")
+        if Path(motor_registry.database).resolve() != Path(service.store.database).resolve():
+            raise ValidationError("MotorRegistry must share SCC's canonical governance database")
     if principal_resolver is not None and not callable(principal_resolver):
         raise ValidationError("principal_resolver must be callable")
     if (execution_authorization_ref_resolver is not None
