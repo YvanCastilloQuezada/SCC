@@ -250,6 +250,7 @@ def create_app(
                 result, status = _route(
                     service, director, method, path, query, body, principal=principal,
                     motor_registry=motor_registry,
+                    execution_authorization_ref_resolver=execution_authorization_ref_resolver,
                 )
             elif _is_project_scoped_route(method, path, query, body):
                 if principal_resolver is None:
@@ -506,7 +507,8 @@ def _int_query(query: dict[str, list[str]], name: str, default: int) -> int:
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
            query: dict[str, list[str]], body: dict[str, Any],
            *, principal: AuthenticatedPrincipal | None = None,
-           motor_registry: MotorRegistry | None = None):
+           motor_registry: MotorRegistry | None = None,
+           execution_authorization_ref_resolver: Callable[[dict[str, Any]], str | None] | None = None):
 
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
