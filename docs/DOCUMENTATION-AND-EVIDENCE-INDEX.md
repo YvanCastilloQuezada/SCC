@@ -129,3 +129,46 @@ For each material audit:
 - mark superseded content with a replacement link rather than deleting history;
 - do not infer completion from PR descriptions or test-file existence;
 - preserve local-only work, backups and branches until their contents and dependencies are understood.
+
+
+## 9. Two transversal functions across all nine lifecycle stages
+
+The lifecycle architecture has two transversal functions. They operate throughout all nine stages; neither is a stage or a phase-specific module.
+
+### 9.1 SCC Copilot — transversal coordination and continuity
+
+Copilot accompanies the lifecycle end to end. It understands and clarifies requests, retrieves project context and memory, explains authoritative project state, coordinates permitted SCC services and CAYU execution paths, communicates progress and blockers, and preserves continuity through handoffs and replanning.
+
+Copilot does not become a second runtime, grant its own permissions, approve business decisions, or bypass SCC governance. It invokes only capabilities allowed by the authenticated principal, project scope and current policy.
+
+### 9.2 Total Quality and Continuous Improvement (QCID) — transversal quality governance
+
+QCID operates throughout the lifecycle by evaluating process and deliverable quality against explicit criteria; checking evidence provenance and artifact digests; recording findings and severity; requiring independent verification of assessments and mitigations; identifying recurring causes; and proposing measurable improvement actions.
+
+QCID emits quality evidence, findings and recommendations. It does not authorize dispatch, change policy, approve budgets, deploy changes or accept business deliverables. Those authorities remain with SCC and the designated human/governance decision-makers.
+
+### 9.3 Coverage matrix
+
+| Lifecycle stage | Copilot contribution | QCID contribution |
+|---|---|---|
+| 1. Reception and continuity | Understand request, recover context, identify project and preserve handoff | Check request completeness, traceability and initial quality risks |
+| 2. Investigation and classification | Retrieve sources, explain findings and coordinate classification | Evaluate source quality, provenance, contradictions and confidence |
+| 3. Definition | Clarify objectives, constraints and expected outcomes | Review requirement clarity, testability, consistency and acceptance criteria |
+| 4. Planning | Coordinate Project Director, planning and agent selection | Review plan coherence, dependencies, risk controls and measurable quality gates |
+| 5. Assignment preparation | Explain assignment, prompts, boundaries and authorized scope | Check task definition, evidence expectations, quality criteria and readiness |
+| 6. Execution | Maintain context, coordinate permitted agents/tools and report progress | Monitor quality signals, evidence completeness, deviations and findings |
+| 7. Supervision and verification | Explain execution state, coordinate review and resolve information gaps | Verify artifacts/evidence, assess findings and independently validate mitigations |
+| 8. Acceptance and delivery | Assemble traceable status and communicate decision inputs | Provide quality assessment and verified evidence; SCC retains acceptance authority |
+| 9. Replanning and continuity | Carry forward decisions, memory, unresolved work and next authorized steps | Feed lessons learned and measurable improvement proposals into the next cycle |
+
+### 9.4 Architectural placement
+
+- Copilot is an SCC transversal coordination capability exposed through the Cockpit/API/conversational interfaces. It uses SCC project context and calls governed services; it does not own a separate task engine.
+- QCID is an SCC transversal quality-governance capability. Its append-only assessments, findings, verification and improvement proposals are bound to project, lifecycle stage, artifact reference and evidence digest.
+- Project Director, Memory Manager, Agent Selector and Prompt Director are existing lifecycle capabilities coordinated within the SCC architecture. Do not recreate them as parallel systems.
+- CAYU remains the operational execution engine. It supplies execution results and artifacts; QCID assesses quality and SCC decides governance/acceptance.
+- Every lifecycle stage must be able to reference Copilot context/coordination and QCID evidence where applicable. A stage cannot be marked complete merely because an agent or runtime reports success.
+
+### 9.5 Documentation maintenance rule
+
+Preserve these two transversal functions in the system-context diagram, lifecycle diagram, responsibility matrix and acceptance/evidence index. If a diagram or table depicts them as single-stage components, the architecture representation is incomplete.
