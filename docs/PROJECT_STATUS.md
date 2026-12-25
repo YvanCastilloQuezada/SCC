@@ -54,6 +54,7 @@ La existencia de código en esta rama no implica que esté desplegado ni activo 
 - Se añadieron pruebas para persistencia de ID canónico, evaluación QCID por etapa canónica, rechazo de IDs desconocidos y migración de una base QCID v1 preservando la etiqueta histórica. Los tests Python no se han ejecutado en este entorno; la prueba de migración está escrita, pero su resultado todavía no está acreditado.
 - Las etiquetas QCID históricas (`DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE`, `RELEASE`) permanecen intactas. No se ha definido un mapeo semántico automático entre ellas y las nueve etapas generales.
 - QCID sigue siendo consultivo: aporta evidencia y recomendaciones; no autoriza ejecución ni acepta entregables.
+
 ## Capacidades administrativas SCC y límites
 
 El catálogo OPC de SCC-CAYU contiene perfiles de CEO, Chief of Staff, COO, CFO, Contabilidad/Controller y Administración. Esto acredita perfiles declarados en el catálogo, no que estén conectados como workflows administrativos operativos dentro de SCC.
@@ -82,8 +83,8 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 | Admisión nativa CAYU 0.28.0 | Brecha identificada | Contrato host soportado pendiente |
 | Worker CAYU y recibo durable | No acreditado por el E2E actual | Ejecutar E2E real |
 | Project Director como monitor transversal de hitos/plazos | Parcial | Faltan contrato/eventos/alertas y pruebas explícitas |
-| Fuente normativa y catálogo técnico de nueve etapas | Localizados | `00-SCC-CAYU-REFINAL.md` y `LIFECYCLE_STAGE_IDS` en lifecycle context SCC-CAYU |\n| Consumo del catálogo canónico por QCID/Project Director SCC | No acreditado | La rama QCID no importa ni valida `LIFECYCLE_STAGE_IDS`; falta mapper y compatibilidad histórica |
-| Perfiles administrativos OPC conectados a SCC | Catálogo presente | Enlace runtime y workflows administrativos no acreditados |
+| Fuente normativa y catálogo técnico de nueve etapas | Integrados en código | `lifecycle_stages.py` en SCC y SCC-CAYU; IDs compartidos y validados |
+| QCID/Project Director con ID canónico | Implementado en rama | Campo nullable y validación; migración v1→v2 y pruebas nuevas aún no ejecutadas |
 
 ## Próximas integraciones, sin duplicar componentes
 
