@@ -98,6 +98,49 @@ class QCIDCopilotIntegrationTests(unittest.TestCase):
             self.assertEqual(response.tool_results[0]["result"]["status"], "REVIEW_REQUIRED")
             self.assertIn("revisión", response.content)
 
+    def test_project_scoped_copilot_reads_qcid_by_canonical_lifecycle_stage_id(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "scc.sqlite3"
+            core = SQLiteStore(database)
+            project = core.create_project("Canonical lifecycle QCID")
+            quality = QualityDirectorStore(database)
+            assessment = quality.record_assessment(
+                project_id=project.project_id,
+                lifecycle_stage="legacy-label",
+                lifecycle_stage_id="DEFINICION",
+                artifact_ref="commit:canonical",
+                evidence={"checks": ["unit", "integration"]},
+                assessor_id="builder",
+            )
+            quality.record_independent_verification(
+                assessment_id=assessment.assessment_id,
+                verifier_id="reviewer",
+                artifact_digest=assessment.artifact_digest,
+                result="PASS",
+                rationale="Verified canonical stage evidence",
+            )
+            service = Mock()
+            service.store = core
+            model = FakeModel()
+            model.turns[0] = ModelTurn(tool_calls=(CopilotToolCall(
+                "qcid-canonical", "scc.qcid_assess_gate",
+                {"project_id": project.project_id, "gate": "DEFINICION"},
+            ),))
+            copilot = SCCCopilot(
+                service=service, model=model,
+                quality_director_store=quality,
+            )
+            response = copilot.respond(
+                "Consulta QCID en la etapa de definición",
+                project_id=project.project_id,
+            )
+            self.assertEqual(
+                response.tool_results[0]["result"]["status"], "QUALITY_EVIDENCE_PASS"
+            )
+            self.assertEqual(
+                response.tool_results[0]["result"]["gate"], "DEFINICION"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -234,7 +234,7 @@ class SCCCopilot:
             **({
                 "scc.qcid_assess_gate": _Tool(
                     "scc.qcid_assess_gate",
-                    "Read the QCID evidence-based quality gate recommendation. This is not an SCC authorization or acceptance decision.",
+                    "Read the QCID evidence-based quality gate recommendation for one project. Use one of the nine canonical lifecycle stage IDs when available; otherwise use the exact legacy QCID label. This is not an SCC authorization or acceptance decision.",
                     {"type": "object", "properties": {
                         "project_id": {"type": "string"},
                         "gate": {"type": "string"},
