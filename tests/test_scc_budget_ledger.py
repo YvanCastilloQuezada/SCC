@@ -237,6 +237,51 @@ class BudgetLedgerTests(unittest.TestCase):
         )
         self.assertEqual(repeated.reservation_id, settled.reservation_id)
 
+    def test_joint_reconciliation_rolls_back_both_ledgers_if_budget_event_insert_fails(self):
+        governance = ExecutionGovernanceStore(self.database)
+        self.ledger.reserve(
+            self.intent.intent_id, reserved_tokens=600, reserved_cost_microunits=3000
+        )
+        submit_claim = governance.claim_intent(self.intent.intent_id, worker_id="submitter")
+        governance.mark_submission_started(
+            self.intent.intent_id, worker_id="submitter",
+            fencing_token=submit_claim.fencing_token,
+        )
+        governance.record_runtime_submission(
+            self.intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-rollback", status="UNKNOWN",
+        )
+        self.ledger.mark_unknown(self.intent.intent_id, reason="awaiting evidence")
+        claim = governance.claim_reconciliation(
+            self.intent.intent_id, worker_id="reconciler"
+        )
+        with sqlite3.connect(self.database) as conn:
+            conn.execute("""
+                CREATE TRIGGER fail_joint_budget_event
+                BEFORE INSERT ON budget_events
+                WHEN NEW.event_type = 'budget.unknown_reconciled_atomically'
+                BEGIN SELECT RAISE(ABORT, 'injected budget event failure'); END
+            """)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "injected budget event failure"):
+            self.ledger.reconcile_execution(
+                self.intent.intent_id, worker_id="reconciler",
+                fencing_token=claim.fencing_token, runtime_name="cayu",
+                runtime_execution_id="cayu-task-rollback",
+                terminal_status="SUCCEEDED", actual_tokens=400,
+                actual_cost_microunits=2000,
+                usage_digest="sha256:usage-rollback",
+                evidence_digest="sha256:evidence-rollback",
+            )
+        self.assertEqual(governance.get_intent(self.intent.intent_id).state, "RECONCILING")
+        self.assertEqual(self.ledger.get(self.intent.intent_id).state, "UNKNOWN")
+        with sqlite3.connect(self.database) as conn:
+            event = conn.execute(
+                "SELECT 1 FROM governance_events WHERE entity_id=? "
+                "AND event_type='execution.reconciliation_and_budget_settled'",
+                (self.intent.intent_id,),
+            ).fetchone()
+        self.assertIsNone(event)
+
     def test_budget_reservation_requires_at_least_one_dimension(self):
         with self.assertRaises(ValidationError):
             self.ledger.reserve(self.intent.intent_id)
