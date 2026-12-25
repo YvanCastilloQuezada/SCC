@@ -276,8 +276,6 @@ def verify_cayu_opportunity_evidence(
         "artifact_id": result.get("artifact_id"),
         "artifact_store_id": result.get("artifact_store_id"),
         "dossier_digest_sha256": result.get("dossier_digest"),
-        "snapshot_id": snapshot_id,
-        "snapshot_digest": snapshot_digest,
         "readback_verified": True,
         "verification_status": "VERIFIED",
         "delivery_status": "PUBLISHED",
