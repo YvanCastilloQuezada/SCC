@@ -343,6 +343,84 @@ class ExecutionGovernanceTests(unittest.TestCase):
         self.assertEqual(recorded.runtime_name, "cayu")
         self.assertEqual(recorded.runtime_execution_id, "cayu-task-123")
 
+
+    def test_submitted_runtime_identity_can_be_claimed_for_readback_reconciliation(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id,
+            idempotency_key="reconcile-submitted-1",
+            request_digest="auth-request-digest",
+        )
+        submit_claim = self.governance.claim_intent(
+            intent.intent_id, worker_id="submitter"
+        )
+        self.governance.mark_submission_started(
+            intent.intent_id,
+            worker_id="submitter",
+            fencing_token=submit_claim.fencing_token,
+        )
+        submitted = self.governance.record_runtime_submission(
+            intent.intent_id,
+            runtime_name="cayu",
+            runtime_execution_id="cayu-task-submitted",
+            status="RUNNING",
+        )
+        self.assertEqual(submitted.state, "SUBMITTED")
+        reconciliation_claim = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="readback-worker"
+        )
+        self.assertEqual(reconciliation_claim.state, "RECONCILING")
+        self.assertEqual(reconciliation_claim.runtime_execution_id, "cayu-task-submitted")
+        self.assertGreater(
+            reconciliation_claim.fencing_token, submit_claim.fencing_token
+        )
+        with self.assertRaisesRegex(ConflictError, "already claimed"):
+            self.governance.claim_reconciliation(
+                intent.intent_id, worker_id="second-readback-worker"
+            )
+
+
+    def test_reconciliation_lease_renewal_requires_live_current_fence(self):
+        auth = self._authorize(limits={})
+        intent, _ = self.governance.create_intent(
+            auth.authorization_id, idempotency_key="reconcile-renew-1",
+            request_digest="auth-request-digest",
+        )
+        submit_claim = self.governance.claim_intent(intent.intent_id, worker_id="submitter")
+        self.governance.mark_submission_started(
+            intent.intent_id, worker_id="submitter",
+            fencing_token=submit_claim.fencing_token,
+        )
+        self.governance.record_runtime_submission(
+            intent.intent_id, runtime_name="cayu",
+            runtime_execution_id="cayu-task-renew", status="RUNNING",
+        )
+        claim = self.governance.claim_reconciliation(
+            intent.intent_id, worker_id="reconciler", lease_seconds=30,
+        )
+        renewed = self.governance.renew_reconciliation_claim(
+            intent.intent_id, worker_id="reconciler",
+            fencing_token=claim.fencing_token, lease_seconds=90,
+        )
+        self.assertEqual(renewed.fencing_token, claim.fencing_token)
+        self.assertEqual(renewed.claim_owner, "reconciler")
+        with self.assertRaises(ConflictError):
+            self.governance.renew_reconciliation_claim(
+                intent.intent_id, worker_id="stale-worker",
+                fencing_token=claim.fencing_token, lease_seconds=90,
+            )
+        with sqlite3.connect(self.database) as conn:
+            expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            conn.execute(
+                "UPDATE dispatch_intents SET claim_expires_at=? WHERE intent_id=?",
+                (expired, intent.intent_id),
+            )
+        with self.assertRaisesRegex(ConflictError, "Expired reconciliation lease"):
+            self.governance.renew_reconciliation_claim(
+                intent.intent_id, worker_id="reconciler",
+                fencing_token=claim.fencing_token, lease_seconds=90,
+            )
+
     def test_unknown_reconciliation_requires_terminal_evidence_and_current_fence(self):
         auth = self._authorize(limits={})
         intent, _ = self.governance.create_intent(

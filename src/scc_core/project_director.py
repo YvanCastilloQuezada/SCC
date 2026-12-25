@@ -17,6 +17,7 @@ from typing import Iterable
 from .errors import ConflictError, NotFoundError, ValidationError
 from .models import new_id, utc_now
 from .planning import DependencyPlanner, PlannedTask
+from .lifecycle_stages import require_lifecycle_stage_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +263,8 @@ class ProjectDirectorStore:
             raise ValidationError("created_by must be a verified principal ID")
         if not isinstance(content, dict):
             raise ValidationError("baseline content must be a JSON object")
+        if "lifecycle_stage_id" in content:
+            require_lifecycle_stage_id(content["lifecycle_stage_id"], "lifecycle_stage_id")
         required = {
             "route", "stage_id", "goal", "requirements", "constraints",
             "assumptions", "unknowns", "risks", "dependencies", "scope",

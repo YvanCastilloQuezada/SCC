@@ -18,6 +18,7 @@ from .models import OperationStatus, TaskStatus
 from .service import SCCService
 from .project_director import ProjectDirectorStore
 from .project_memory import ProjectMemoryStore
+from .quality_director import QualityDirectorStore
 
 _MAX_HISTORY_MESSAGES = 20
 _MAX_MESSAGE_CHARS = 12_000
@@ -112,6 +113,7 @@ class SCCCopilot:
         model: CopilotModel,
         director_store: ProjectDirectorStore | None = None,
         project_memory_store: ProjectMemoryStore | None = None,
+        quality_director_store: QualityDirectorStore | None = None,
         max_tool_calls: int = _MAX_TOOL_CALLS,
     ) -> None:
         if not isinstance(max_tool_calls, int) or isinstance(max_tool_calls, bool):
@@ -135,6 +137,13 @@ class SCCCopilot:
         if project_memory_store is not None and not isinstance(project_memory_store, ProjectMemoryStore):
             raise ValidationError("project_memory_store must be a ProjectMemoryStore")
         self._project_memory = project_memory_store
+        if quality_director_store is None:
+            database = getattr(service.store, "database", None)
+            if isinstance(database, (str, Path)):
+                quality_director_store = QualityDirectorStore(database)
+        if quality_director_store is not None and not isinstance(quality_director_store, QualityDirectorStore):
+            raise ValidationError("quality_director_store must be a QualityDirectorStore")
+        self._quality_director = quality_director_store
         self._tools = self._build_tools()
 
     def _build_tools(self) -> dict[str, _Tool]:
@@ -222,6 +231,19 @@ class SCCCopilot:
                     lambda args: self._director.get_plan_tasks(args["plan_id"]),
                 ),
             } if self._director is not None else {}),
+            **({
+                "scc.qcid_assess_gate": _Tool(
+                    "scc.qcid_assess_gate",
+                    "Read the QCID evidence-based quality gate recommendation for one project. Use one of the nine canonical lifecycle stage IDs when available; otherwise use the exact legacy QCID label. This is not an SCC authorization or acceptance decision.",
+                    {"type": "object", "properties": {
+                        "project_id": {"type": "string"},
+                        "gate": {"type": "string"},
+                    }, "required": ["project_id", "gate"], "additionalProperties": False},
+                    lambda args: self._quality_director.assess_gate(
+                        project_id=args["project_id"], gate=args["gate"]
+                    ),
+                ),
+            } if self._quality_director is not None else {}),
         }
 
     def _tool_specs(self, project_id: str | None = None) -> tuple[dict[str, Any], ...]:
@@ -232,9 +254,12 @@ class SCCCopilot:
                 tool for tool in tools
                 if tool.name in {
                     "scc.list_tasks", "scc.list_operations", "scc.list_objectives",
-                    "scc.list_plan_revisions", "scc.get_plan_tasks",
+                    "scc.list_plan_revisions", "scc.get_plan_tasks", "scc.qcid_assess_gate",
                 }
             )
+        else:
+            # QCID evidence is never exposed to an unbound Copilot session.
+            tools = (tool for tool in tools if tool.name != "scc.qcid_assess_gate")
         return tuple({
             "name": tool.name,
             "description": tool.description,
@@ -274,6 +299,8 @@ class SCCCopilot:
         if set(call.arguments) - allowed:
             return {"call_id": call.call_id, "name": call.name, "error": "unknown_arguments"}
         arguments = dict(call.arguments)
+        if tool.name == "scc.qcid_assess_gate" and project_id is None:
+            return {"call_id": call.call_id, "name": call.name, "error": "project_scope_required"}
         if project_id is not None:
             if "project_id" in allowed:
                 supplied_project = arguments.get("project_id", project_id)
