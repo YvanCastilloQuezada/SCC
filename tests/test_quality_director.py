@@ -110,6 +110,18 @@ class QualityDirectorStoreTests(unittest.TestCase):
             project_id=self.project.project_id, gate="TESTING"
         )
         self.assertEqual(blocked.status, "BLOCKED_RECOMMENDATION")
+        with self.assertRaisesRegex(ValidationError, "recorded PASS"):
+            self.qcid.record_finding_mitigation(
+                finding_id=finding.finding_id, verifier_id="independent-reviewer",
+                mitigation_evidence_ref="security-test:rerun-passed",
+            )
+        self.qcid.record_independent_verification(
+            assessment_id=assessment.assessment_id,
+            verifier_id="independent-reviewer",
+            artifact_digest=assessment.artifact_digest,
+            result="PASS",
+            rationale="Mitigation artifact independently rechecked",
+        )
         self.qcid.record_finding_mitigation(
             finding_id=finding.finding_id, verifier_id="independent-reviewer",
             mitigation_evidence_ref="security-test:rerun-passed",
@@ -154,6 +166,27 @@ class QualityDirectorStoreTests(unittest.TestCase):
             project_id=self.project.project_id, gate="RELEASE"
         )
         self.assertEqual(gate.status, "QUALITY_EVIDENCE_PASS")
+
+    def test_any_independent_failure_blocks_gate_even_when_another_reviewer_passes(self):
+        assessment = self.qcid.record_assessment(
+            project_id=self.project.project_id, lifecycle_stage="RELEASE",
+            artifact_ref="commit:conflicting-review", evidence={"revision": 3},
+            assessor_id="builder",
+        )
+        self.qcid.record_independent_verification(
+            assessment_id=assessment.assessment_id, verifier_id="reviewer-pass",
+            artifact_digest=assessment.artifact_digest, result="PASS",
+            rationale="Reviewer pass",
+        )
+        self.qcid.record_independent_verification(
+            assessment_id=assessment.assessment_id, verifier_id="reviewer-fail",
+            artifact_digest=assessment.artifact_digest, result="FAIL",
+            rationale="Reviewer found unresolved defects",
+        )
+        gate = self.qcid.assess_gate(
+            project_id=self.project.project_id, gate="RELEASE"
+        )
+        self.assertEqual(gate.status, "BLOCKED_RECOMMENDATION")
 
     def test_improvement_proposals_are_persisted_and_append_only(self):
         proposal = self.qcid.propose_improvement(

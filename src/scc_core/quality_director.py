@@ -294,6 +294,16 @@ class QualityDirectorStore:
                 raise NotFoundError("Finding not found")
             if verifier == row["assessor_id"]:
                 raise ValidationError("Finding mitigation requires an independent verifier")
+            verification = conn.execute("""
+                SELECT 1 FROM qcid_verifications
+                WHERE assessment_id=(
+                    SELECT assessment_id FROM qcid_findings WHERE finding_id=?
+                ) AND verifier_id=? AND result='PASS'
+            """, (finding_id, verifier)).fetchone()
+            if verification is None:
+                raise ValidationError(
+                    "Finding mitigation requires a recorded PASS from the independent verifier"
+                )
             disposition_id = new_id("qcd")
             conn.execute("INSERT INTO qcid_finding_dispositions VALUES(?,?,?,?,?,?)",
                          (disposition_id, finding_id, verifier, "MITIGATED",
@@ -347,16 +357,21 @@ class QualityDirectorStore:
                 JOIN qcid_assessments a ON a.assessment_id=v.assessment_id
                 WHERE a.project_id=? AND a.lifecycle_stage=?
             """, (project_id, gate_name)).fetchall()
-            verification_by_assessment = {
-                row["assessment_id"]: row["result"] for row in verification_rows
-            }
+            verification_by_assessment: dict[str, list[str]] = {}
+            for row in verification_rows:
+                verification_by_assessment.setdefault(row["assessment_id"], []).append(
+                    row["result"]
+                )
             results = [
-                verification_by_assessment.get(row["assessment_id"])
+                verification_by_assessment.get(row["assessment_id"], [])
                 for row in assessments
             ]
-            has_failure = any(result == "FAIL" for result in results)
+            # A FAIL from any independent reviewer is authoritative. Never let
+            # an unordered row overwrite it with a later PASS in a dict.
+            has_failure = any("FAIL" in assessment_results for assessment_results in results)
             all_independently_verified = bool(results) and all(
-                result == "PASS" for result in results
+                "PASS" in assessment_results and "FAIL" not in assessment_results
+                for assessment_results in results
             )
             if blocking or has_failure:
                 status = "BLOCKED_RECOMMENDATION"
