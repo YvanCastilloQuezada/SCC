@@ -240,7 +240,7 @@ def _fixture():
 def test_verifier_binds_task_receipt_artifact_and_measured_usage():
     auth, intent, raw, artifact, snapshot = _fixture()
     verified = verify_cayu_opportunity_evidence(
-        raw, authorization=auth, intent=intent,
+        raw, authorization=auth, intent=intent, snapshot=snapshot,
         artifact_reader=lambda task_id, artifact_id: artifact,
     )
     assert verified.actual_tokens == 15
