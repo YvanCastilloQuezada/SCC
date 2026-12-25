@@ -422,7 +422,7 @@ class QualityDirectorStore:
                 SELECT v.assessment_id, v.result
                 FROM qcid_verifications v
                 JOIN qcid_assessments a ON a.assessment_id=v.assessment_id
-                WHERE a.project_id=? AND a.lifecycle_stage=?
+                WHERE a.project_id=? AND a.{stage_column}=?
             """, (project_id, gate_name)).fetchall()
             verification_by_assessment: dict[str, list[str]] = {}
             for row in verification_rows:
