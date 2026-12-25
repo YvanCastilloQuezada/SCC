@@ -24,7 +24,10 @@ from pathlib import Path
 
 from scc_core.budget_ledger import BudgetLedger
 from scc_core.execution_governance import ExecutionGovernanceStore
-from scc_core.opportunity_reconciliation import SCCOpportunityReconciliationAdapter
+from scc_core.opportunity_reconciliation import (
+    PersistedSnapshotResolver,
+    SCCOpportunityReconciliationAdapter,
+)
 from scc_core.reconciliation_runner import SCCOpportunityReconciliationRunner
 from scc_core.runtime import CayuOpportunityHTTPTransport
 
@@ -88,6 +91,7 @@ def main() -> None:
         budget=budget,
         worker_id=worker_id,
         lease_seconds=lease_seconds,
+        snapshot_resolver=PersistedSnapshotResolver(database_path),
     )
     runner = SCCOpportunityReconciliationRunner(
         governance=governance,

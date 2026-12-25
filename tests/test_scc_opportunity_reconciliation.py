@@ -46,6 +46,12 @@ def _fixture():
         fencing_token=7,
         updated_at="2026-12-19T12:25:00+00:00",
     )
+    snapshot = {
+        "snapshot_id": "pcs-1",
+        "project": {"project_id": "project-1", "plan_id": "plan-1"},
+        "request": {"principal_id": "principal-1", "task_id": "scc-task-1", "idempotency_key": "request-1"},
+    }
+    snapshot["snapshot_digest"] = "sha256:" + _sha(_canonical(snapshot))
     task_input = {
         "project_id": "project-1",
         "plan_id": "plan-1",
@@ -55,7 +61,7 @@ def _fixture():
         "dispatch_intent_ref": "intent-1",
         "request_digest": "a" * 64,
         "idea": "Evaluate a service",
-        "context": {},
+        "context": {"snapshot_id": snapshot["snapshot_id"], "snapshot_digest": snapshot["snapshot_digest"]},
     }
     task_metadata = {
         "scc_dispatch_intent_id": "intent-1",
@@ -140,6 +146,8 @@ def _fixture():
         "scc_task_id": "scc-task-1",
         "request_id": "request-1",
         "authorization_ref": "auth-1",
+        "snapshot_id": snapshot["snapshot_id"],
+        "snapshot_digest": snapshot["snapshot_digest"],
         "idea": "Evaluate a service",
         "opinions": opinions,
         "red_team": red_team,
@@ -166,10 +174,14 @@ def _fixture():
         "scc_task_id": "scc-task-1",
         "request_id": "request-1",
         "authorization_ref": "auth-1",
+        "snapshot_id": snapshot["snapshot_id"],
+        "snapshot_digest": snapshot["snapshot_digest"],
         "task_id": "cayu-task-1",
         "artifact_id": "artifact-1",
         "artifact_store_id": "store-1",
         "dossier_digest_sha256": dossier["digest_sha256"],
+        "snapshot_id": snapshot["snapshot_id"],
+        "snapshot_digest": snapshot["snapshot_digest"],
         "content_digest_sha256": content_digest,
         "readback_verified": True,
         "verification_status": "VERIFIED",
@@ -195,6 +207,8 @@ def _fixture():
         "artifact_id": "artifact-1",
         "artifact_store_id": "store-1",
         "dossier_digest": dossier["digest_sha256"],
+        "snapshot_id": snapshot["snapshot_id"],
+        "snapshot_digest": snapshot["snapshot_digest"],
         "receipt": receipt,
         "usage": usage,
     }
@@ -215,14 +229,16 @@ def _fixture():
         "size_bytes": len(content),
         "content_digest_sha256": content_digest,
         "dossier_digest_sha256": dossier["digest_sha256"],
+        "snapshot_id": snapshot["snapshot_id"],
+        "snapshot_digest": snapshot["snapshot_digest"],
         "receipt": receipt,
         "content_bytes": content,
     }
-    return auth, intent, raw, artifact
+    return auth, intent, raw, artifact, snapshot
 
 
 def test_verifier_binds_task_receipt_artifact_and_measured_usage():
-    auth, intent, raw, artifact = _fixture()
+    auth, intent, raw, artifact, snapshot = _fixture()
     verified = verify_cayu_opportunity_evidence(
         raw, authorization=auth, intent=intent,
         artifact_reader=lambda task_id, artifact_id: artifact,
@@ -234,17 +250,39 @@ def test_verifier_binds_task_receipt_artifact_and_measured_usage():
 
 
 def test_verifier_rejects_artifact_bytes_that_do_not_match_receipt():
-    auth, intent, raw, artifact = _fixture()
+    auth, intent, raw, artifact, snapshot = _fixture()
     artifact = dict(artifact, content_bytes=b"tampered")
     with pytest.raises(ConflictError, match="artifact bytes do not match|content_digest"):
         verify_cayu_opportunity_evidence(
             raw, authorization=auth, intent=intent,
+            snapshot=snapshot,
             artifact_reader=lambda task_id, artifact_id: artifact,
         )
 
 
+def test_verifier_rejects_receipt_snapshot_substitution():
+    auth, intent, raw, artifact, snapshot = _fixture()
+    raw = json.loads(json.dumps(raw))
+    raw["result"]["receipt"]["snapshot_digest"] = "sha256:" + "0" * 64
+    with pytest.raises(ConflictError, match="snapshot_digest"):
+        verify_cayu_opportunity_evidence(
+            raw, authorization=auth, intent=intent, snapshot=snapshot,
+            artifact_reader=lambda _task_id, _artifact_id: artifact,
+        )
+
+
+def test_verifier_rejects_snapshot_digest_tampering():
+    auth, intent, raw, artifact, snapshot = _fixture()
+    snapshot = dict(snapshot, snapshot_digest="sha256:" + "0" * 64)
+    with pytest.raises(ValidationError, match="Snapshot is invalid"):
+        verify_cayu_opportunity_evidence(
+            raw, authorization=auth, intent=intent, snapshot=snapshot,
+            artifact_reader=lambda _task_id, _artifact_id: artifact,
+        )
+
+
 def test_reconciliation_settles_only_after_verified_evidence():
-    auth, intent, raw, artifact = _fixture()
+    auth, intent, raw, artifact, snapshot = _fixture()
 
     class Governance:
         def get_intent(self, _intent_id):
@@ -284,6 +322,7 @@ def test_reconciliation_settles_only_after_verified_evidence():
     adapter = SCCOpportunityReconciliationAdapter(
         runtime=Runtime(), governance=Governance(), budget=budget,
         worker_id="reconciler-1",
+        snapshot_resolver=lambda _intent: snapshot,
     )
     result = adapter.reconcile("intent-1")
     assert result.outcome == "RECONCILED"
@@ -294,7 +333,7 @@ def test_reconciliation_settles_only_after_verified_evidence():
 
 
 def test_reconciliation_does_not_settle_when_artifact_is_tampered():
-    auth, intent, raw, artifact = _fixture()
+    auth, intent, raw, artifact, snapshot = _fixture()
     artifact = dict(artifact, content_bytes=b"tampered")
 
     class Governance:
@@ -333,6 +372,7 @@ def test_reconciliation_does_not_settle_when_artifact_is_tampered():
     adapter = SCCOpportunityReconciliationAdapter(
         runtime=Runtime(), governance=Governance(), budget=budget,
         worker_id="reconciler-1",
+        snapshot_resolver=lambda _intent: snapshot,
     )
     with pytest.raises(ConflictError):
         adapter.reconcile("intent-1")
@@ -340,7 +380,7 @@ def test_reconciliation_does_not_settle_when_artifact_is_tampered():
 
     
 def test_reconciliation_renews_live_fenced_claim_before_artifact_read():
-    auth, intent, raw, artifact = _fixture()
+    auth, intent, raw, artifact, snapshot = _fixture()
     calls = []
 
     class Governance:
@@ -377,6 +417,7 @@ def test_reconciliation_renews_live_fenced_claim_before_artifact_read():
     adapter = SCCOpportunityReconciliationAdapter(
         runtime=Runtime(), governance=Governance(), budget=Budget(),
         worker_id="reconciler-renew", lease_seconds=90,
+        snapshot_resolver=lambda _intent: snapshot,
     )
     result = adapter.reconcile("intent-1")
     assert result.outcome == "RECONCILED"

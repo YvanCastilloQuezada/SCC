@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -10,6 +12,9 @@ from .errors import AuthorizationError, ConflictError, ValidationError
 from .execution_governance import DispatchIntent, ExecutionAuthorization, ExecutionGovernanceStore
 from .budget_ledger import BudgetLedger
 from .reconciliation import ReconciliationResult, VerifiedExecutionEvidence
+from .project_context_snapshot import canonical_json, verify_snapshot_digest
+from .project_context_snapshot_store import ProjectContextSnapshotStore
+from .store import SQLiteStore
 
 
 _TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
@@ -184,11 +189,19 @@ def verify_cayu_opportunity_evidence(
     *,
     authorization: ExecutionAuthorization,
     intent: DispatchIntent,
+    snapshot: dict[str, Any],
     artifact_reader,
 ) -> VerifiedExecutionEvidence:
     """Verify the exact task, receipt, five-phase dossier, artifact bytes and usage."""
     if not isinstance(raw, dict):
         raise ValidationError("CAYU task inspection must be an object")
+    if not isinstance(snapshot, dict) or not verify_snapshot_digest(snapshot):
+        raise ValidationError("Persisted Project Context Snapshot is invalid")
+    snapshot_id = _required_text(snapshot.get("snapshot_id"), "snapshot_id")
+    snapshot_digest = _required_text(snapshot.get("snapshot_digest"), "snapshot_digest")
+    snapshot_project = snapshot.get("project")
+    if not isinstance(snapshot_project, dict) or snapshot_project.get("project_id") != intent.project_id:
+        raise ConflictError("Persisted Snapshot project does not match dispatch intent")
     runtime_id = _required_text(intent.runtime_execution_id, "runtime_execution_id")
     if intent.runtime_name != "cayu" or raw.get("id") != runtime_id:
         raise ConflictError("CAYU task identity does not match SCC dispatch intent")
@@ -217,6 +230,8 @@ def verify_cayu_opportunity_evidence(
     for field, value in expected.items():
         if task_input.get(field) != value:
             raise ConflictError(f"CAYU task input does not match SCC intent: {field}")
+    if context.get("snapshot_id") != snapshot_id or context.get("snapshot_digest") != snapshot_digest:
+        raise ConflictError("CAYU task context does not match the persisted Snapshot")
     if (
         task_metadata.get("scc_dispatch_intent_id") != intent.intent_id
         or task_metadata.get("scc_authorization_id") != authorization.authorization_id
@@ -238,6 +253,8 @@ def verify_cayu_opportunity_evidence(
         "policy_version": authorization.policy_version,
         "task_id": runtime_id,
         "human_decision_required": True,
+        "snapshot_id": snapshot_id,
+        "snapshot_digest": snapshot_digest,
     }
     for field, value in result_expected.items():
         if result.get(field) != value:
@@ -253,10 +270,14 @@ def verify_cayu_opportunity_evidence(
         "scc_task_id": intent.task_id,
         "request_id": request_id,
         "authorization_ref": authorization.authorization_id,
+        "snapshot_id": snapshot_id,
+        "snapshot_digest": snapshot_digest,
         "task_id": runtime_id,
         "artifact_id": result.get("artifact_id"),
         "artifact_store_id": result.get("artifact_store_id"),
         "dossier_digest_sha256": result.get("dossier_digest"),
+        "snapshot_id": snapshot_id,
+        "snapshot_digest": snapshot_digest,
         "readback_verified": True,
         "verification_status": "VERIFIED",
         "delivery_status": "PUBLISHED",
@@ -290,6 +311,8 @@ def verify_cayu_opportunity_evidence(
         "size_bytes": len(content),
         "content_digest_sha256": content_digest,
         "dossier_digest_sha256": receipt["dossier_digest_sha256"],
+        "snapshot_id": snapshot_id,
+        "snapshot_digest": snapshot_digest,
         "receipt": receipt,
     }.items():
         if artifact.get(field) != value:
@@ -312,6 +335,8 @@ def verify_cayu_opportunity_evidence(
         "scc_task_id": intent.task_id,
         "request_id": task_input.get("request_id"),
         "authorization_ref": authorization.authorization_id,
+        "snapshot_id": snapshot_id,
+        "snapshot_digest": snapshot_digest,
         "idea": idea,
         "verification_status": "VERIFIED",
         "human_decision_required": True,
@@ -333,6 +358,8 @@ def verify_cayu_opportunity_evidence(
         "scc_task_id": intent.task_id,
         "runtime_execution_id": runtime_id,
         "request_digest": intent.request_digest,
+        "snapshot_id": snapshot_id,
+        "snapshot_digest": snapshot_digest,
         "artifact_id": artifact_id,
         "content_digest_sha256": content_digest,
         "dossier_digest_sha256": dossier_digest,
@@ -344,6 +371,58 @@ def verify_cayu_opportunity_evidence(
         usage_digest="sha256:" + usage_digest_hex,
         evidence_digest="sha256:" + _sha256(_canonical_bytes(evidence_payload)),
     )
+
+
+
+class PersistedSnapshotResolver:
+    """Resolve the immutable Snapshot from the exact persisted operation linked to an intent."""
+
+    def __init__(self, database: str) -> None:
+        self.database = str(database)
+        self.operation_store = SQLiteStore(self.database)
+        self.snapshot_store = ProjectContextSnapshotStore(self.database)
+
+    def __call__(self, intent: DispatchIntent) -> dict[str, Any]:
+        with closing(sqlite3.connect(self.database, timeout=10.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT operation_id,project_id FROM dispatch_operation_links WHERE intent_id=?",
+                (intent.intent_id,),
+            ).fetchone()
+        if row is None or row["project_id"] != intent.project_id:
+            raise ConflictError("Dispatch intent has no matching durable OperationRequest link")
+        request = self.operation_store.get_operation_request(row["operation_id"])
+        if (
+            request.project_id != intent.project_id
+            or request.task_id != intent.task_id
+            or request.action != "opportunity.evaluate"
+            or request.payload.get("authorization_id") != intent.authorization_id
+            or request.payload.get("dispatch_intent_ref") != intent.intent_id
+        ):
+            raise ConflictError("Persisted OperationRequest identity does not match dispatch intent")
+        embedded = request.payload.get("project_context_snapshot")
+        if not isinstance(embedded, dict) or not verify_snapshot_digest(embedded):
+            raise ValidationError("Persisted OperationRequest omitted a valid Project Context Snapshot")
+        snapshot_id = _required_text(embedded.get("snapshot_id"), "snapshot_id")
+        snapshot = self.snapshot_store.get(
+            snapshot_id=snapshot_id,
+            project_id=intent.project_id,
+            principal_id=request.actor_id,
+        )
+        if canonical_json(embedded) != canonical_json(snapshot):
+            raise ConflictError("OperationRequest Snapshot differs from the immutable stored Snapshot")
+        context = request.payload.get("context")
+        if (
+            not isinstance(context, dict)
+            or context.get("snapshot_id") != snapshot_id
+            or context.get("snapshot_digest") != snapshot["snapshot_digest"]
+            or snapshot["request"].get("principal_id") != request.actor_id
+            or snapshot["request"].get("task_id") != intent.task_id
+            or snapshot["project"].get("plan_id") != intent.plan_id
+            or snapshot["request"].get("idempotency_key") != request.idempotency_key
+        ):
+            raise ConflictError("Persisted OperationRequest context does not bind the exact Snapshot")
+        return snapshot
 
 
 class SCCOpportunityReconciliationAdapter:
@@ -363,6 +442,7 @@ class SCCOpportunityReconciliationAdapter:
         budget: BudgetLedger,
         worker_id: str,
         lease_seconds: int = 60,
+        snapshot_resolver,
     ) -> None:
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ValidationError("reconciliation worker_id is required")
@@ -372,6 +452,9 @@ class SCCOpportunityReconciliationAdapter:
         self.governance = governance
         self.budget = budget
         self.worker_id = worker_id
+        if not callable(snapshot_resolver):
+            raise ValidationError("snapshot_resolver is required for governed reconciliation")
+        self.snapshot_resolver = snapshot_resolver
         self.lease_seconds = lease_seconds
 
     def reconcile(self, intent_id: str) -> ReconciliationResult:
@@ -450,10 +533,12 @@ class SCCOpportunityReconciliationAdapter:
             )
             return self.runtime.read_artifact(task_id, artifact_id)
 
+        snapshot = self.snapshot_resolver(before)
         verified = verify_cayu_opportunity_evidence(
             raw,
             authorization=authorization,
             intent=before,
+            snapshot=snapshot,
             artifact_reader=read_artifact_with_renewal,
         )
         reservation = self.budget.reconcile_execution(
@@ -474,6 +559,7 @@ class SCCOpportunityReconciliationAdapter:
 
 
 __all__ = [
+    "PersistedSnapshotResolver",
     "SCCOpportunityReconciliationAdapter",
     "verify_cayu_opportunity_evidence",
 ]
