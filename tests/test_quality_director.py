@@ -125,6 +125,12 @@ class QualityDirectorStoreTests(unittest.TestCase):
             result="PASS",
             rationale="Mitigation evidence independently rechecked",
         )
+        with self.assertRaisesRegex(ValidationError, "exact mitigation evidence"):
+            self.qcid.record_finding_mitigation(
+                finding_id=finding.finding_id, verifier_id="independent-reviewer",
+                mitigation_evidence_ref="security-test:rerun-passed",
+                mitigation_evidence={"rerun": "passed", "tests": ["different-content"]},
+            )
         self.qcid.record_finding_mitigation(
             finding_id=finding.finding_id, verifier_id="independent-reviewer",
             mitigation_evidence_ref="security-test:rerun-passed",
