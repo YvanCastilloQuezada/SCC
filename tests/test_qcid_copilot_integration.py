@@ -45,6 +45,27 @@ class QCIDCopilotIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(result["error"], "project_scope_required")
 
+    def test_project_scoped_copilot_rejects_cross_project_qcid_request(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "scc.sqlite3"
+            core = SQLiteStore(database)
+            project_a = core.create_project("Project A")
+            project_b = core.create_project("Project B")
+            service = Mock()
+            service.store = core
+            copilot = SCCCopilot(
+                service=service, model=FakeModel(),
+                quality_director_store=QualityDirectorStore(database),
+            )
+            result = copilot._run_tool(
+                CopilotToolCall(
+                    "cross-project-qcid", "scc.qcid_assess_gate",
+                    {"project_id": project_b.project_id, "gate": "RELEASE"},
+                ),
+                project_id=project_a.project_id,
+            )
+            self.assertEqual(result["error"], "project_scope_mismatch")
+
     def test_project_scoped_copilot_can_read_qcid_gate_without_authority(self):
         with tempfile.TemporaryDirectory() as temp:
             database = Path(temp) / "scc.sqlite3"
