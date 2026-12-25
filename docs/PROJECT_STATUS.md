@@ -49,14 +49,14 @@ El catálogo OPC de SCC-CAYU contiene perfiles de CEO, Chief of Staff, COO, CFO,
 
 No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, tesorería, conciliación bancaria o ejecución contractual. La integración debe limitarse a gobierno de presupuestos, límites, aprobaciones, trazabilidad y registros hasta que existan módulos y pruebas específicos. Los actos financieros/contractuales externos requieren autorización humana y de SCC según política.
 
-## CI verificada en el HEAD de esta rama
+## CI verificada
 
-- HEAD: `b3bb868f5eb6592d0d115ce30a527260c2c36eb3`.
-- GitHub Actions run: [51726374044](https://github.com/YvanCastilloQuezada/SCC/actions/runs/51726374044).
+- HEAD validado: `472e54c6d5acb698e6d8f8a9fd43fff8b7f338e4`.
+- GitHub Actions run: [51726440191](https://github.com/YvanCastilloQuezada/SCC/actions/runs/51726440191).
 - Workflow: `Tests`; conclusión: **SUCCESS**.
 - Job `authority, native CAYU IPC, dual-GPU policy and evidence`: **SUCCESS**.
-- Pasos completados: instalación Python 3.14/uv, instalación del proyecto, análisis estático de módulos/tests modificados, compilación, pruebas Copilot/ACL y pruebas de autoridad/IPC/evidencia.
-- Este PASS valida el job ejecutado en ese SHA. No sustituye la aceptación E2E real de admisión y worker CAYU, que el informe de Fase 3 identifica como brecha.
+- Este run corresponde al HEAD indicado arriba y valida el job de autoridad, IPC nativo, política dual-GPU y evidencia.
+- No sustituye la aceptación E2E real de admisión y worker CAYU, que sigue identificada como brecha.
 
 ## Estado de aceptación
 
