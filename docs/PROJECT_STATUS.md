@@ -1,10 +1,11 @@
 # SCC — Project Status
 
-Fecha de actualización: 2026-12-24 (Perú).
+Fecha de actualización: 2026-12-25 (Perú).
 
 Repositorio: YvanCastilloQuezada/SCC  
-Rama de referencia de esta actualización: `integration/snapshot-governed-dispatch-reconciliation-20261223`  
-PR de integración Snapshot/dispatch: #22 (abierto, draft; no fusionado).  
+Rama de referencia de esta actualización: `integration/qcid-snapshot-governance-reconciliation-20261225`  
+PR de integración QCID/Snapshot: #23 (abierto, draft; no fusionado).  
+HEAD revisado: `55347a7513db21648bc682e0d4c9470ada0f7c50`.  
 La existencia de código en esta rama no implica que esté desplegado ni activo en producción.
 
 ## Modelo de autoridad
@@ -43,13 +44,23 @@ La existencia de código en esta rama no implica que esté desplegado ni activo 
 - El informe `docs/PHASE3-TECHNICAL-VALIDATION.md` registra una ejecución CI anterior: 201 pruebas y 5 subtests, además de compilación y F821. Esa evidencia corresponde al SHA indicado dentro del informe, no debe atribuirse automáticamente al HEAD actual.
 - El informe identifica como brecha de aceptación el límite de admisión nativo CAYU 0.28.0 y el E2E real SCC → CAYU → worker → recibo durable → readback SCC, incluidos replay ambiguo y conflicto.
 
+### QCID y correspondencia del ciclo de vida
+
+- `QualityDirectorStore` persiste evaluaciones por `project_id` y `lifecycle_stage`, hallazgos, verificaciones independientes, verificaciones de mitigación y propuestas de mejora.
+- `assess_gate(project_id, gate)` consulta por igualdad exacta entre `gate` y `lifecycle_stage`. No existe normalización ni resolución de alias en esta capa.
+- `ProjectDirectorStore.create_baseline_revision` exige `stage_id` no vacío, pero no valida ese valor contra un catálogo compartido de etapas.
+- En el código y pruebas inspeccionados aparecen valores QCID como `DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE` y `RELEASE`. Estos ejemplos demuestran uso de etiquetas técnicas, no una correspondencia completa con las nueve etapas operativas.
+- Por tanto, la integración formal entre las nueve etapas, `stage_id`, `lifecycle_stage` y `gate` todavía no está acreditada. Una diferencia de texto puede producir `REVIEW_REQUIRED` aunque existan evaluaciones bajo otra etiqueta.
+- No se debe introducir un catálogo paralelo ni inventar identificadores. La siguiente corrección debe localizar y reutilizar la fuente canónica de etapas; si no existe como contrato persistido, definir una sola fuente de verdad y migrar/validar compatibilidad antes de cambiar datos.
+- QCID mantiene carácter consultivo: sus resultados no autorizan ejecución, no modifican baselines ni aceptan entregables.
+
 ## Capacidades administrativas SCC y límites
 
 El catálogo OPC de SCC-CAYU contiene perfiles de CEO, Chief of Staff, COO, CFO, Contabilidad/Controller y Administración. Esto acredita perfiles declarados en el catálogo, no que estén conectados como workflows administrativos operativos dentro de SCC.
 
 No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, tesorería, conciliación bancaria o ejecución contractual. La integración debe limitarse a gobierno de presupuestos, límites, aprobaciones, trazabilidad y registros hasta que existan módulos y pruebas específicos. Los actos financieros/contractuales externos requieren autorización humana y de SCC según política.
 
-## CI verificada
+## CI verificada (evidencia histórica)
 
 - HEAD validado: `472e54c6d5acb698e6d8f8a9fd43fff8b7f338e4`.
 - GitHub Actions run: [51726440191](https://github.com/YvanCastilloQuezada/SCC/actions/runs/51726440191).
@@ -71,6 +82,7 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 | Admisión nativa CAYU 0.28.0 | Brecha identificada | Contrato host soportado pendiente |
 | Worker CAYU y recibo durable | No acreditado por el E2E actual | Ejecutar E2E real |
 | Project Director como monitor transversal de hitos/plazos | Parcial | Faltan contrato/eventos/alertas y pruebas explícitas |
+| Correspondencia de las nueve etapas con QCID | No acreditada | `stage_id`, `lifecycle_stage` y `gate` son textos sin catálogo/normalización compartidos |
 | Perfiles administrativos OPC conectados a SCC | Catálogo presente | Enlace runtime y workflows administrativos no acreditados |
 
 ## Próximas integraciones, sin duplicar componentes
@@ -79,7 +91,8 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 2. Añadir política explícita de escalamiento: el Project Director recomienda pausa/reasignación/replanificación; SCC conserva la aprobación de cambios de alcance, presupuesto y baseline.
 3. Conectar perfiles administrativos OPC a las capacidades SCC existentes de presupuesto, aprobación, auditoría y reportes, sin crear un ERP paralelo ni conceder permisos por nombre de rol.
 4. Cerrar la admisión nativa CAYU 0.28.0 y ejecutar E2E con worker, artefacto, recibo, readback, retry y replay conflictivo.
-5. Ejecutar CI contra el HEAD final de cada PR antes de elevar cualquier estado a PASS.
+5. Resolver la correspondencia canónica entre las nueve etapas y los campos `stage_id`/`lifecycle_stage`/`gate`, con pruebas de compatibilidad y rechazo de identificadores desconocidos.
+6. Ejecutar CI contra el HEAD final de cada PR antes de elevar cualquier estado a PASS.
 
 ## Regla de estado
 
