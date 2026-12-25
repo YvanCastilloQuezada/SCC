@@ -39,7 +39,7 @@ The storage layer supports objective creation/list/read, baseline revision creat
 
 ### Canonical lifecycle-stage binding
 
-Baseline content retains the required historical `stage_id` field. It may additionally carry `lifecycle_stage_id`, which is validated by `scc_core.lifecycle_stages.require_lifecycle_stage_id()` against the shared nine-stage contract. The optional field is not inferred from Route A/B numeric stage values, factory gates or legacy QCID labels. Existing baseline payloads remain valid; no persisted baseline is rewritten. This validation is implemented in the SCC integration branch and has not yet been exercised by the Python test suite.
+Baseline content retains the required historical `stage_id` field. It may additionally carry `lifecycle_stage_id`, which is validated by `scc_core.lifecycle_stages.require_lifecycle_stage_id()` against the shared nine-stage contract. The optional field is not inferred from Route A/B numeric stage values, factory gates or legacy QCID labels. Existing baseline payloads remain valid; no persisted baseline is rewritten. Tests cover acceptance of a canonical ID alongside a Route A stage code and rejection of an unknown canonical ID. These tests are authored but have not yet been executed.
 
 ## Safety semantics
 
