@@ -110,21 +110,25 @@ class QualityDirectorStoreTests(unittest.TestCase):
             project_id=self.project.project_id, gate="TESTING"
         )
         self.assertEqual(blocked.status, "BLOCKED_RECOMMENDATION")
-        with self.assertRaisesRegex(ValidationError, "recorded PASS"):
+        mitigation_evidence = {"rerun": "passed", "tests": ["authorization-denied"]}
+        with self.assertRaisesRegex(ValidationError, "exact mitigation evidence"):
             self.qcid.record_finding_mitigation(
                 finding_id=finding.finding_id, verifier_id="independent-reviewer",
                 mitigation_evidence_ref="security-test:rerun-passed",
+                mitigation_evidence=mitigation_evidence,
             )
-        self.qcid.record_independent_verification(
-            assessment_id=assessment.assessment_id,
+        self.qcid.record_mitigation_verification(
+            finding_id=finding.finding_id,
             verifier_id="independent-reviewer",
-            artifact_digest=assessment.artifact_digest,
+            evidence_ref="security-test:rerun-passed",
+            evidence=mitigation_evidence,
             result="PASS",
-            rationale="Mitigation artifact independently rechecked",
+            rationale="Mitigation evidence independently rechecked",
         )
         self.qcid.record_finding_mitigation(
             finding_id=finding.finding_id, verifier_id="independent-reviewer",
             mitigation_evidence_ref="security-test:rerun-passed",
+            mitigation_evidence=mitigation_evidence,
         )
         review_required = self.qcid.assess_gate(
             project_id=self.project.project_id, gate="TESTING"

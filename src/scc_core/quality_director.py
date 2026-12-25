@@ -143,6 +143,26 @@ class QualityDirectorStore:
                     created_at TEXT NOT NULL,
                     UNIQUE(assessment_id, verifier_id)
                 );
+                CREATE TABLE IF NOT EXISTS qcid_mitigation_verifications (
+                    verification_id TEXT PRIMARY KEY,
+                    finding_id TEXT NOT NULL REFERENCES qcid_findings(finding_id),
+                    verifier_id TEXT NOT NULL,
+                    evidence_ref TEXT NOT NULL,
+                    evidence_digest TEXT NOT NULL,
+                    result TEXT NOT NULL CHECK(result IN ('PASS','FAIL')),
+                    rationale TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_qcid_mitigation_verifications
+                    ON qcid_mitigation_verifications(finding_id, evidence_ref, evidence_digest);
+                CREATE TRIGGER IF NOT EXISTS qcid_mitigation_verifications_no_update
+                BEFORE UPDATE ON qcid_mitigation_verifications BEGIN
+                    SELECT RAISE(ABORT, 'QCID mitigation verification is append-only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS qcid_mitigation_verifications_no_delete
+                BEFORE DELETE ON qcid_mitigation_verifications BEGIN
+                    SELECT RAISE(ABORT, 'QCID mitigation verification is append-only');
+                END;
                 CREATE TABLE IF NOT EXISTS qcid_finding_dispositions (
                     disposition_id TEXT PRIMARY KEY,
                     finding_id TEXT NOT NULL REFERENCES qcid_findings(finding_id),
@@ -278,15 +298,47 @@ class QualityDirectorStore:
                 raise ConflictError("Verifier has already verified this assessment") from exc
         return verification_id
 
-    def record_finding_mitigation(self, *, finding_id: str, verifier_id: str,
-                                  mitigation_evidence_ref: str) -> str:
-        """Record independently verified mitigation; never erase the original finding."""
+    def record_mitigation_verification(
+        self, *, finding_id: str, verifier_id: str, evidence_ref: str,
+        evidence: Any, result: str, rationale: str,
+    ) -> str:
+        """Append an independent review of the exact mitigation evidence bytes/data."""
         verifier = _text(verifier_id, "verifier_id")
-        evidence_ref = _text(mitigation_evidence_ref, "mitigation_evidence_ref")
+        ref = _text(evidence_ref, "evidence_ref")
+        outcome = _text(result, "result").upper()
+        if outcome not in {"PASS", "FAIL"}:
+            raise ValidationError("result must be PASS or FAIL")
+        digest = _digest(evidence)
+        reason = _text(rationale, "rationale")
         with closing(self._connect()) as conn:
             row = conn.execute("""
-                SELECT a.assessor_id
-                FROM qcid_findings f
+                SELECT a.assessor_id FROM qcid_findings f
+                JOIN qcid_assessments a ON a.assessment_id=f.assessment_id
+                WHERE f.finding_id=?
+            """, (finding_id,)).fetchone()
+            if row is None:
+                raise NotFoundError("Finding not found")
+            if verifier == row["assessor_id"]:
+                raise ValidationError("Mitigation verification requires an independent verifier")
+            verification_id = new_id("qcmv")
+            conn.execute(
+                "INSERT INTO qcid_mitigation_verifications VALUES(?,?,?,?,?,?,?,?)",
+                (verification_id, finding_id, verifier, ref, digest, outcome,
+                 reason, utc_now()),
+            )
+        return verification_id
+
+    def record_finding_mitigation(
+        self, *, finding_id: str, verifier_id: str,
+        mitigation_evidence_ref: str, mitigation_evidence: Any,
+    ) -> str:
+        """Record mitigation only after PASS for this exact evidence by its reviewer."""
+        verifier = _text(verifier_id, "verifier_id")
+        evidence_ref = _text(mitigation_evidence_ref, "mitigation_evidence_ref")
+        digest = _digest(mitigation_evidence)
+        with closing(self._connect()) as conn:
+            row = conn.execute("""
+                SELECT a.assessor_id FROM qcid_findings f
                 JOIN qcid_assessments a ON a.assessment_id=f.assessment_id
                 WHERE f.finding_id=?
             """, (finding_id,)).fetchone()
@@ -295,14 +347,13 @@ class QualityDirectorStore:
             if verifier == row["assessor_id"]:
                 raise ValidationError("Finding mitigation requires an independent verifier")
             verification = conn.execute("""
-                SELECT 1 FROM qcid_verifications
-                WHERE assessment_id=(
-                    SELECT assessment_id FROM qcid_findings WHERE finding_id=?
-                ) AND verifier_id=? AND result='PASS'
-            """, (finding_id, verifier)).fetchone()
-            if verification is None:
+                SELECT result FROM qcid_mitigation_verifications
+                WHERE finding_id=? AND verifier_id=? AND evidence_ref=? AND evidence_digest=?
+                ORDER BY created_at DESC, rowid DESC LIMIT 1
+            """, (finding_id, verifier, evidence_ref, digest)).fetchone()
+            if verification is None or verification["result"] != "PASS":
                 raise ValidationError(
-                    "Finding mitigation requires a recorded PASS from the independent verifier"
+                    "Finding mitigation requires a recorded PASS for the exact mitigation evidence"
                 )
             disposition_id = new_id("qcd")
             conn.execute("INSERT INTO qcid_finding_dispositions VALUES(?,?,?,?,?,?)",
