@@ -228,20 +228,43 @@ class QualityDirectorStore:
                     SELECT RAISE(ABORT, 'QCID proposals are append-only');
                 END;
             """)
-            columns = {row['name'] for row in conn.execute('PRAGMA table_info(qcid_assessments)')}
-            if 'lifecycle_stage_id' not in columns:
-                conn.execute('ALTER TABLE qcid_assessments ADD COLUMN lifecycle_stage_id TEXT')
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_qcid_assessments_project_stage_id ON qcid_assessments(project_id, lifecycle_stage_id)")
-            conn.execute("INSERT OR IGNORE INTO qcid_meta(key,value) VALUES('schema_version',?)",
-                         (str(self.SCHEMA_VERSION),))
-            version = int(conn.execute(
-                "SELECT value FROM qcid_meta WHERE key='schema_version'"
-            ).fetchone()["value"])
-            if version == 1:
-                conn.execute("UPDATE qcid_meta SET value=? WHERE key='schema_version'", (str(self.SCHEMA_VERSION),))
-                version = self.SCHEMA_VERSION
-            if version != self.SCHEMA_VERSION:
-                raise RuntimeError(f"Unsupported QCID schema {version}")
+            # Serialize schema inspection and migration. Without this transaction,
+            # concurrent SCC processes can both observe the v1 shape and race on
+            # ALTER TABLE, or leave a partially upgraded schema on failure.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(qcid_assessments)")
+                }
+                if "lifecycle_stage_id" not in columns:
+                    conn.execute(
+                        "ALTER TABLE qcid_assessments ADD COLUMN lifecycle_stage_id TEXT"
+                    )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS "
+                    "idx_qcid_assessments_project_stage_id "
+                    "ON qcid_assessments(project_id, lifecycle_stage_id)"
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO qcid_meta(key,value) VALUES('schema_version',?)",
+                    (str(self.SCHEMA_VERSION),),
+                )
+                version = int(conn.execute(
+                    "SELECT value FROM qcid_meta WHERE key='schema_version'"
+                ).fetchone()["value"])
+                if version == 1:
+                    conn.execute(
+                        "UPDATE qcid_meta SET value=? WHERE key='schema_version'",
+                        (str(self.SCHEMA_VERSION),),
+                    )
+                    version = self.SCHEMA_VERSION
+                if version != self.SCHEMA_VERSION:
+                    raise RuntimeError(f"Unsupported QCID schema {version}")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def record_assessment(self, *, project_id: str, lifecycle_stage: str,
                           artifact_ref: str, evidence: Any, assessor_id: str,

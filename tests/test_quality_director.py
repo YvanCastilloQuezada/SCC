@@ -305,5 +305,32 @@ class QualityDirectorStoreTests(unittest.TestCase):
         self.assertEqual(new_assessment.lifecycle_stage_id, "DEFINICION")
 
 
+    def test_unsupported_schema_version_does_not_leave_partial_migration(self):
+        legacy_database = Path(self.temp.name) / "unsupported-scc.sqlite3"
+        legacy_core = SQLiteStore(legacy_database)
+        legacy_core.create_project("Unsupported QCID schema project")
+        with sqlite3.connect(legacy_database) as conn:
+            conn.execute("CREATE TABLE qcid_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute("INSERT INTO qcid_meta(key,value) VALUES('schema_version','99')")
+            conn.execute("""CREATE TABLE qcid_assessments (
+                assessment_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(project_id),
+                lifecycle_stage TEXT NOT NULL,
+                artifact_ref TEXT NOT NULL,
+                artifact_digest TEXT NOT NULL,
+                assessor_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )""")
+        with self.assertRaisesRegex(RuntimeError, "Unsupported QCID schema 99"):
+            QualityDirectorStore(legacy_database)
+        with sqlite3.connect(legacy_database) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(qcid_assessments)")}
+            version = conn.execute(
+                "SELECT value FROM qcid_meta WHERE key='schema_version'"
+            ).fetchone()[0]
+        self.assertNotIn("lifecycle_stage_id", columns)
+        self.assertEqual(version, "99")
+
+
 if __name__ == "__main__":
     unittest.main()
