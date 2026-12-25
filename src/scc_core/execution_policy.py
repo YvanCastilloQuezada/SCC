@@ -4,6 +4,7 @@ Fail-closed by default. Actions must be explicitly allowlisted.
 """
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Mapping
 
@@ -28,6 +29,7 @@ class AllowPolicyFromConfig:
         policy_version: str = "v1",
         max_tokens: int = 1000,
         expires_at: str,
+        allowed_motor_bindings: frozenset[tuple[str, str]] | None = None,
     ) -> None:
         if not allowed_actions:
             raise ValidationError("allowed_actions cannot be empty")
@@ -37,7 +39,15 @@ class AllowPolicyFromConfig:
             raise ValidationError("max_tokens must be a positive integer")
         if not isinstance(expires_at, str) or not expires_at.strip():
             raise ValidationError("expires_at is required (ISO-8601)")
+        if allowed_motor_bindings is not None:
+            if not isinstance(allowed_motor_bindings, frozenset) or any(
+                not isinstance(pair, tuple) or len(pair) != 2
+                or any(not isinstance(value, str) or not value.strip() for value in pair)
+                for pair in allowed_motor_bindings
+            ):
+                raise ValidationError("allowed_motor_bindings must be a frozenset of (principal_id, motor_id) pairs")
         self.allowed_actions = allowed_actions
+        self.allowed_motor_bindings = allowed_motor_bindings
         self.policy_version = policy_version.strip()
         self.max_tokens = max_tokens
         self.expires_at = expires_at.strip()
@@ -54,11 +64,26 @@ class AllowPolicyFromConfig:
         except (TypeError, ValueError):
             raise ValidationError("SCC_MAX_TOKENS must be an integer") from None
         expires_at = values.get("SCC_POLICY_EXPIRES_AT", "")
+        raw_bindings = values.get("SCC_ALLOWED_MOTOR_BINDINGS")
+        bindings = None
+        if raw_bindings is not None:
+            try:
+                decoded = json.loads(raw_bindings)
+            except (TypeError, ValueError):
+                raise ValidationError("SCC_ALLOWED_MOTOR_BINDINGS must be a JSON array of [principal_id,motor_id] pairs") from None
+            if not isinstance(decoded, list) or any(
+                not isinstance(pair, list) or len(pair) != 2
+                or any(not isinstance(value, str) or not value.strip() for value in pair)
+                for pair in decoded
+            ):
+                raise ValidationError("SCC_ALLOWED_MOTOR_BINDINGS contains an invalid principal/motor pair")
+            bindings = frozenset((pair[0].strip(), pair[1].strip()) for pair in decoded)
         return cls(
             allowed_actions=actions,
             policy_version=values.get("SCC_POLICY_VERSION", "v1"),
             max_tokens=max_tokens,
             expires_at=expires_at,
+            allowed_motor_bindings=bindings,
         )
 
     def evaluate(
@@ -66,6 +91,7 @@ class AllowPolicyFromConfig:
         *,
         principal_id: str,
         project_id: str,
+        motor_id: str | None = None,
         plan_id: str,
         task_id: str,
         action: str,
@@ -78,6 +104,13 @@ class AllowPolicyFromConfig:
                 policy_version=self.policy_version,
                 limits={},
                 expires_at=self.expires_at,
+            )
+        if self.allowed_motor_bindings is not None and (
+            not isinstance(motor_id, str) or (principal_id, motor_id) not in self.allowed_motor_bindings
+        ):
+            return DispatchPolicyDecision(
+                decision="DENY", policy_version=self.policy_version,
+                limits={}, expires_at=self.expires_at,
             )
         return DispatchPolicyDecision(
             decision="ALLOW",

@@ -2,9 +2,9 @@ name: Tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/copilot-http-integration-hardening]
   push:
-    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening]
+    branches: [main, feat/scc-authority-gate, feat/copilot-http-integration-hardening, integration/snapshot-governed-dispatch-reconciliation-20261223]
 
 jobs:
   authority-gate:
@@ -19,7 +19,25 @@ jobs:
       - run: uv venv .venv --python 3.14
       - run: uv pip install --python .venv/bin/python pytest
       - run: uv pip install --python .venv/bin/python -e .
-      - name: Compile SCC integration and dual-GPU demo
+      - name: Static analysis of changed SCC modules and tests
+        run: |
+          uv pip install --python .venv/bin/python ruff
+          .venv/bin/ruff check --select F821 \
+            src/scc_core/api.py \
+            src/scc_core/execution_policy.py \
+            src/scc_core/governed_dispatch.py \
+            src/scc_core/motor_registry.py \
+            src/scc_core/opportunity_reconciliation.py \
+            src/scc_core/reconciliation_runner.py \
+            src/scc_core/runtime.py \
+            src/scc_core/service.py \
+            tests/test_cayu_opportunity_http_transport.py \
+            tests/test_execution_policy_motor_scope.py \
+            tests/test_motor_registry.py \
+            tests/test_scc_operation_authority.py \
+            tests/test_scc_opportunity_reconciliation.py \
+            tests/test_scc_reconciliation_runner.py
+      - name: Compile active SCC modules and dual-GPU demo
         run: .venv/bin/python -m compileall -q src/scc_core examples/run_dual_gpu_opportunity.py
       - name: Run Copilot and project ACL tests
         run: |
@@ -34,7 +52,12 @@ jobs:
             tests/test_scc_copilot.py \
             tests/test_scc_copilot_memory.py \
             tests/test_scc_copilot_http.py \
-            tests/test_scc_api.py
+            tests/test_scc_api.py \
+            tests/test_motor_registry.py \
+            tests/test_execution_policy_motor_scope.py \
+            tests/test_scc_opportunity_reconciliation.py \
+            tests/test_scc_reconciliation_runner.py \
+            tests/test_cayu_opportunity_http_transport.py
       - name: Run authority and native CAYU integration tests
         env:
           CAYU_DB_PATH: ${{ github.workspace }}/.ci/cayu.sqlite3

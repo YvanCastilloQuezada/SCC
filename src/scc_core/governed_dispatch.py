@@ -46,6 +46,7 @@ class ExecutionPolicy(Protocol):
         action: str,
         payload: dict[str, Any],
         request_digest: str,
+        motor_id: str | None = None,
     ) -> DispatchPolicyDecision:
         ...
 
@@ -324,10 +325,12 @@ class GovernedDispatchCoordinator:
     def _evaluate_policy(
         self, *, principal_id: str, project_id: str, plan_id: str,
         task_id: str, action: str, payload: dict[str, Any], digest: str,
+        motor_id: str | None = None,
     ) -> DispatchPolicyDecision:
         decision = self.policy.evaluate(
             principal_id=principal_id,
             project_id=project_id,
+            motor_id=motor_id,
             plan_id=plan_id,
             task_id=task_id,
             action=action,
@@ -404,6 +407,7 @@ class GovernedDispatchCoordinator:
         idempotency_key: str,
         authorization_id: str | None = None,
         authorization_request_digest: str | None = None,
+        motor_id: str | None = None,
     ):
         if not self.execution_enabled:
             raise AuthorizationError(
@@ -459,6 +463,10 @@ class GovernedDispatchCoordinator:
             authorization = self.governance.get_authorization(intent.authorization_id)
             if authorization_id is not None and authorization.authorization_id != authorization_id:
                 raise ConflictError("Retry attempted to substitute the approved authorization")
+            if authorization_id is not None:
+                allowed_motor_ids = authorization.limits.get("allowed_motor_ids", [])
+                if not isinstance(motor_id, str) or motor_id not in allowed_motor_ids:
+                    raise AuthorizationError("Persisted authorization does not allow this execution motor")
             if intent.runtime_execution_id is None and intent.state in {
                 "SUBMISSION_STARTED", "UNKNOWN"
             }:
@@ -474,6 +482,7 @@ class GovernedDispatchCoordinator:
                         action=action,
                         payload=payload,
                         digest=digest,
+                        motor_id=motor_id,
                     )
                 return self._recover_ambiguous_submission(
                     intent=intent,
@@ -497,6 +506,11 @@ class GovernedDispatchCoordinator:
                 raise AuthorizationError("Persisted authorization does not match this Snapshot dispatch")
             if action not in authorization.limits.get("allowed_actions", []):
                 raise AuthorizationError("Persisted authorization does not allow this action")
+            allowed_motor_ids = authorization.limits.get("allowed_motor_ids", [])
+            if not isinstance(motor_id, str) or not motor_id.strip():
+                raise AuthorizationError("Snapshot dispatch requires an authenticated execution motor")
+            if motor_id not in allowed_motor_ids:
+                raise AuthorizationError("Persisted authorization does not allow this execution motor")
             policy_decision = DispatchPolicyDecision(
                 decision=authorization.decision,
                 policy_version=authorization.policy_version,
@@ -517,6 +531,7 @@ class GovernedDispatchCoordinator:
                 action=action,
                 payload=payload,
                 digest=digest,
+                motor_id=motor_id,
             )
             authorization = self.governance.authorize(
                 project_id=project_id,

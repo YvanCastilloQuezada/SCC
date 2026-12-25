@@ -10,11 +10,13 @@ from __future__ import annotations
 import hmac
 import json
 from dataclasses import asdict, is_dataclass
+from pathlib import Path
 from enum import Enum
 from typing import Any, Callable
 from urllib.parse import parse_qs
 
 from .identity import AuthenticatedPrincipal
+from .motor_registry import MotorRegistry
 from .errors import (
     AuthorizationError, ConflictError, InvalidTransitionError, NotFoundError,
     RuntimeUnavailableError, ValidationError,
@@ -46,12 +48,18 @@ def create_app(
     copilot_sessions=None,
     principal_resolver: Callable[[dict[str, Any]], AuthenticatedPrincipal | None] | None = None,
     execution_authorization_ref_resolver: Callable[[dict[str, Any]], str | None] | None = None,
+    motor_registry: MotorRegistry | None = None,
 ) -> Callable:
     """Create an authenticated SCC WSGI API with project-scoped authorization."""
     if not bearer_token or not bearer_token.strip():
         raise ValidationError("SCC API bearer token cannot be empty")
     director = ProjectDirectorStore(service.store.database)
     access = ProjectAccessStore(service.store.database)
+    if motor_registry is not None:
+        if not isinstance(motor_registry, MotorRegistry):
+            raise ValidationError("motor_registry must be an SCC MotorRegistry")
+        if Path(motor_registry.database).resolve() != Path(service.store.database).resolve():
+            raise ValidationError("MotorRegistry must share SCC's canonical governance database")
     if principal_resolver is not None and not callable(principal_resolver):
         raise ValidationError("principal_resolver must be callable")
     if (execution_authorization_ref_resolver is not None
@@ -139,7 +147,7 @@ def create_app(
                     snapshot_id = parts[3]
                     project_id = _require_project_id(body.get("project_id"))
                     access.require_access(project_id=project_id, principal_id=principal.principal_id, minimum_role="OWNER")
-                    if set(body) - {"project_id", "decision", "policy_version"}:
+                    if set(body) - {"project_id", "decision", "policy_version", "motor_id"}:
                         raise ValidationError("unsupported authorization fields")
                     if body.get("decision") != "ALLOW":
                         raise ValidationError("explicit ALLOW decision is required for this endpoint")
@@ -169,6 +177,10 @@ def create_app(
                     policy_version = body.get("policy_version")
                     if not isinstance(policy_version, str) or not policy_version.strip():
                         raise ValidationError("policy_version is required")
+                    approved_motor_id = body.get("motor_id")
+                    if not isinstance(motor_registry, MotorRegistry):
+                        raise RuntimeUnavailableError("SCC workload-to-motor registry is not configured")
+                    motor_registry.require_active_motor(approved_motor_id)
                     authorization = governance.authorize(
                         project_id=project_id, plan_id=snapshot["project"]["plan_id"],
                         task_id=snapshot["request"]["task_id"], principal_id=execution_principal_id,
@@ -179,6 +191,7 @@ def create_app(
                             "max_cost_microunits": snapshot["budget"]["max_cost_microunits"],
                             "deadline_at": snapshot["budget"]["deadline"],
                             "allowed_actions": [snapshot["request"]["action"]],
+                            "allowed_motor_ids": [approved_motor_id],
                         }, expires_at=snapshot["expires_at"], request_digest=digest,
                     )
                     result, status = authorization, "201 Created"
@@ -240,7 +253,9 @@ def create_app(
                                       principal_id=principal.principal_id,
                                       minimum_role="EDITOR")
                 result, status = _route(
-                    service, director, method, path, query, body, principal=principal
+                    service, director, method, path, query, body, principal=principal,
+                    motor_registry=motor_registry,
+                    execution_authorization_ref_resolver=execution_authorization_ref_resolver,
                 )
             elif _is_project_scoped_route(method, path, query, body):
                 if principal_resolver is None:
@@ -496,7 +511,9 @@ def _int_query(query: dict[str, list[str]], name: str, default: int) -> int:
 
 def _route(service: SCCService, director: ProjectDirectorStore, method: str, path: str,
            query: dict[str, list[str]], body: dict[str, Any],
-           *, principal: AuthenticatedPrincipal | None = None):
+           *, principal: AuthenticatedPrincipal | None = None,
+           motor_registry: MotorRegistry | None = None,
+           execution_authorization_ref_resolver: Callable[[dict[str, Any]], str | None] | None = None):
 
     if method == "GET" and path == "/health":
         return {"status": "ok", "service": "scc"}, "200 OK"
@@ -662,6 +679,10 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
     if method == "POST" and path == "/v1/operations/dispatch":
         if not isinstance(principal, AuthenticatedPrincipal):
             raise AuthorizationError("trusted execution principal is required")
+        if not isinstance(motor_registry, MotorRegistry):
+            raise RuntimeUnavailableError("SCC workload-to-motor registry is not configured")
+        motor_binding = motor_registry.assert_principal_binding(principal)
+        motor_registry.require_active_motor(motor_binding.motor_id)
         required = ("project_id", "plan_id", "task_id", "action", "idempotency_key", "snapshot_id")
         missing = [key for key in required if not body.get(key)]
         if missing:
@@ -761,6 +782,7 @@ def _route(service: SCCService, director: ProjectDirectorStore, method: str, pat
             idempotency_key=body["idempotency_key"],
             authorization_id=authorization.authorization_id,
             authorization_request_digest=request_digest,
+            motor_id=motor_binding.motor_id,
         )
         return operation, "202 Accepted"
 
