@@ -318,11 +318,40 @@ class SCCCopilotSessionService:
         self._copilot = copilot
         self._memory = memory
 
+    def create_session(
+        self, *, principal_id: str, title: str, project_id: str | None = None
+    ):
+        return self._memory.create_session(
+            principal_id=principal_id, title=title, project_id=project_id
+        )
+
+    def get_session(self, *, session_id: str, principal_id: str):
+        """Return a session only when it belongs to the verified principal."""
+        return self._memory.get_session(
+            session_id=session_id, principal_id=principal_id
+        )
+
+    def list_sessions(
+        self, *, principal_id: str, project_id: str | None = None,
+        limit: int = 50, offset: int = 0
+    ):
+        return self._memory.list_sessions(
+            principal_id=principal_id, project_id=project_id,
+            limit=limit, offset=offset
+        )
+
+    def archive_session(self, *, session_id: str, principal_id: str):
+        return self._memory.archive_session(
+            session_id=session_id, principal_id=principal_id
+        )
+
     def respond(
         self, *, session_id: str, principal_id: str, user_message: str
     ):
-        # Ownership is checked before any model invocation.
-        self._memory.get_session(session_id=session_id, principal_id=principal_id)
+        # Session ownership and its persisted project scope are authoritative.
+        session = self._memory.get_session(
+            session_id=session_id, principal_id=principal_id
+        )
         history = self._memory.get_history(
             session_id=session_id, principal_id=principal_id
         )
@@ -330,7 +359,12 @@ class SCCCopilotSessionService:
             session_id=session_id, principal_id=principal_id,
             role="user", content=user_message,
         )
-        response = self._copilot.respond(user_message, history=history)
+        if session.project_id is None:
+            response = self._copilot.respond(user_message, history=history)
+        else:
+            response = self._copilot.respond(
+                user_message, history=history, project_id=session.project_id
+            )
         if response.content:
             self._memory.append_message(
                 session_id=session_id, principal_id=principal_id,

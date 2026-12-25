@@ -15,6 +15,13 @@ from .errors import ValidationError
 
 _MAX_RESPONSE_BYTES = 1_048_576
 _MAX_REQUEST_BYTES = 2_097_152
+_MAX_PROVIDER_TOOL_CALLS = 4
+_MAX_PROVIDER_CONTENT_CHARS = 12_000
+_MAX_PROVIDER_ARGUMENT_CHARS = 16_384
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"non-standard JSON constant: {value}")
 
 
 class ModelGatewayError(RuntimeError):
@@ -54,11 +61,43 @@ class OpenAICompatibleModel:
             raise ValidationError("timeout_seconds must be between 0.1 and 300")
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 32768:
             raise ValidationError("max_tokens must be an integer between 1 and 32768")
-        self._endpoint = base_url.rstrip("/") + "/chat/completions"
+        api_root = base_url.rstrip("/")
+        self._endpoint = api_root + "/chat/completions"
+        self._models_endpoint = api_root + "/models"
         self._model = model.strip()
         self._api_key = api_key
         self._timeout = float(timeout_seconds)
         self._max_tokens = max_tokens
+
+    def check_model_available(self) -> None:
+        """Verify provider connectivity and exact model availability via GET /models."""
+        endpoint = self._models_endpoint
+        headers = {"Accept": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = "Bearer " + self._api_key
+        request = Request(endpoint, headers=headers, method="GET")
+        try:
+            with urlopen(request, timeout=self._timeout) as response:
+                raw = response.read(_MAX_RESPONSE_BYTES + 1)
+        except HTTPError as exc:
+            raise ModelGatewayError(f"model provider returned HTTP {exc.code} during model check") from None
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ModelGatewayError(
+                f"model provider connectivity check failed: {type(exc).__name__}"
+            ) from None
+        if len(raw) > _MAX_RESPONSE_BYTES:
+            raise ModelGatewayError("model provider model list exceeds the 1 MiB limit")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+            models = payload["data"]
+            identifiers = {
+                item["id"] for item in models
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
+        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
+            raise ModelGatewayError("model provider returned an invalid model list") from None
+        if self._model not in identifiers:
+            raise ModelGatewayError("configured model is not available from the provider")
 
     def complete(
         self,
@@ -95,27 +134,96 @@ class OpenAICompatibleModel:
         if len(raw) > _MAX_RESPONSE_BYTES:
             raise ModelGatewayError("model provider response exceeds the 1 MiB limit")
         try:
-            data = json.loads(raw.decode("utf-8"))
-            message = data["choices"][0]["message"]
-        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError):
-            raise ModelGatewayError("model provider returned an invalid chat completion") from None
+            data = json.loads(
+                raw.decode("utf-8"),
+                parse_constant=_reject_json_constant,
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            raise ModelGatewayError(
+                "model provider returned invalid JSON"
+            ) from None
+
+        if not isinstance(data, dict):
+            raise ModelGatewayError("model provider returned an invalid response object")
+
+        choices = data.get("choices")
+        if (
+            not isinstance(choices, list)
+            or not choices
+            or not isinstance(choices[0], dict)
+        ):
+            raise ModelGatewayError("model provider returned invalid chat choices")
+
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            raise ModelGatewayError("model provider returned an invalid assistant message")
+
         content = message.get("content")
         if content is not None and not isinstance(content, str):
             raise ModelGatewayError("model provider returned non-text content")
+        if content is not None and len(content) > _MAX_PROVIDER_CONTENT_CHARS:
+            raise ModelGatewayError("model provider content exceeds the 12000 character limit")
+
+        raw_calls = message.get("tool_calls", [])
+        if raw_calls is None:
+            raw_calls = []
+        if not isinstance(raw_calls, list):
+            raise ModelGatewayError("model provider returned invalid tool_calls")
+
+        if len(raw_calls) > _MAX_PROVIDER_TOOL_CALLS:
+            raise ModelGatewayError("model provider exceeded the tool-call limit")
+
         calls = []
-        for item in message.get("tool_calls") or []:
-            try:
-                call_id = item["id"]
-                function = item["function"]
-                name = function["name"]
-                arguments = json.loads(function.get("arguments", "{}"))
-            except (KeyError, TypeError, json.JSONDecodeError):
-                raise ModelGatewayError("model provider returned an invalid tool call") from None
+        seen_call_ids = set()
+
+        for item in raw_calls:
+            if not isinstance(item, dict):
+                raise ModelGatewayError("model provider returned an invalid tool call")
+
+            if item.get("type") != "function":
+                raise ModelGatewayError("model provider returned an unsupported tool-call type")
+
+            call_id = item.get("id")
+            function = item.get("function")
+
             if not isinstance(call_id, str) or not call_id or len(call_id) > 128:
                 raise ModelGatewayError("model provider returned an invalid tool call ID")
-            if not isinstance(name, str) or not name or not isinstance(arguments, dict):
-                raise ModelGatewayError("model provider returned invalid tool arguments")
+
+            if call_id in seen_call_ids:
+                raise ModelGatewayError("model provider reused a tool call ID")
+            seen_call_ids.add(call_id)
+
+            if not isinstance(function, dict):
+                raise ModelGatewayError("model provider returned an invalid function object")
+
+            name = function.get("name")
+            arguments_raw = function.get("arguments", "{}")
+
+            if not isinstance(name, str) or not name or len(name) > 128:
+                raise ModelGatewayError("model provider returned an invalid function name")
+
+            if not isinstance(arguments_raw, str):
+                raise ModelGatewayError("model provider returned non-text tool arguments")
+            if len(arguments_raw) > _MAX_PROVIDER_ARGUMENT_CHARS:
+                raise ModelGatewayError("model provider tool arguments exceed the 16384 character limit")
+
+            try:
+                arguments = json.loads(
+                    arguments_raw,
+                    parse_constant=_reject_json_constant,
+                )
+            except (json.JSONDecodeError, ValueError):
+                raise ModelGatewayError(
+                    "model provider returned invalid tool arguments JSON"
+                ) from None
+
+            if not isinstance(arguments, dict):
+                raise ModelGatewayError(
+                    "model provider tool arguments must be a JSON object"
+                )
+
             calls.append(CopilotToolCall(call_id, name, arguments))
+
         return ModelTurn(content=content, tool_calls=tuple(calls))
 
     @staticmethod

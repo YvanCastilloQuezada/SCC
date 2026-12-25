@@ -12,6 +12,7 @@ from scc_core.execution_governance import ExecutionGovernanceStore
 from scc_core.planning import PlannedTask
 from scc_core.project_director import ProjectDirectorStore
 from scc_core.reconciliation import CayuReconciliationAdapter, VerifiedExecutionEvidence
+from scc_core.operation_authority import AuthorityError, TrustedOperationContext
 from scc_core.runtime import CayuRuntimeAdapter
 from scc_core.store import SQLiteStore
 
@@ -50,7 +51,7 @@ class CayuReconciliationTests(unittest.TestCase):
             principal_id="reconciler-test", decision="ALLOW", policy_version="v1",
             limits={"max_tokens": 1000, "max_cost_microunits": 5000},
             expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
-            request_digest="auth-reconcile",
+            request_digest="existing-run-digest",
         )
         self.intent, _ = self.governance.create_intent(
             auth.authorization_id, idempotency_key="existing-run",
@@ -74,19 +75,35 @@ class CayuReconciliationTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def verifier(self, raw):
+    def verifier(self, raw, context):
         self.assertEqual(raw["id"], "cayu-task-existing")
+        self.assertIsInstance(context, TrustedOperationContext)
+        self.assertEqual(context.runtime_execution_id, "cayu-task-existing")
         return VerifiedExecutionEvidence(
             actual_tokens=321, actual_cost_microunits=1234,
             usage_digest=digest("usage"), evidence_digest=digest("terminal-record"),
         )
 
-    def adapter(self, response, verifier=None):
+    def _default_authority(self, runtime_id, runtime_name):
+        return TrustedOperationContext(
+            operation_id="op-test",
+            project_id="proj-test",
+            task_id="task-test",
+            actor_id="reconciler-test",
+            action="scc.execute",
+            payload_digest="existing-run-digest",
+            runtime_execution_id=runtime_id,
+        )
+
+    def adapter(self, response, verifier=None, authority=None):
         transport = FakeCayuTransport(response)
         runtime = CayuRuntimeAdapter(transport)
         adapter = CayuReconciliationAdapter(
-            self.governance, self.budget, runtime,
+            governance=self.governance,
+            budget=self.budget,
+            runtime=runtime,
             evidence_verifier=verifier or self.verifier,
+            authority_resolver=authority or self._default_authority,
         )
         return adapter, transport
 
@@ -116,7 +133,7 @@ class CayuReconciliationTests(unittest.TestCase):
         self.assertEqual(self.budget.get(self.intent.intent_id).state, "UNKNOWN")
 
     def test_missing_usage_evidence_does_not_settle(self):
-        def no_usage(_raw):
+        def no_usage(_raw, _context):
             return VerifiedExecutionEvidence(
                 actual_tokens=None, actual_cost_microunits=123,
                 usage_digest=digest("usage"), evidence_digest=digest("terminal"),
@@ -127,7 +144,7 @@ class CayuReconciliationTests(unittest.TestCase):
         self.assertEqual(self.budget.get(self.intent.intent_id).state, "UNKNOWN")
 
     def test_verifier_must_return_sha256_digests(self):
-        def bad_digest(_raw):
+        def bad_digest(_raw, _context):
             return VerifiedExecutionEvidence(
                 actual_tokens=1, actual_cost_microunits=1,
                 usage_digest="not-a-digest", evidence_digest=digest("terminal"),
@@ -145,3 +162,51 @@ class CayuReconciliationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- authority gate tests (anchored on the real setUp) ----------------------
+
+class AuthorityGateTests(CayuReconciliationTests):
+    """Acceptance criterion: no settlement without a trusted SCC chain."""
+
+    def test_reconciliation_does_not_settle_when_authority_fails(self):
+        from scc_core.operation_authority import AuthorityError
+
+        def _boom(_runtime_id, _runtime_name):
+            raise AuthorityError("simulated authority failure")
+
+        adapter, _ = self.adapter(
+            {"id": "cayu-task-existing", "status": "completed",
+             "result": {"opaque": "runtime-result"}},
+            authority=_boom,
+        )
+
+        with self.assertRaises(AuthorityError):
+            adapter.reconcile(self.intent.intent_id, worker_id="reconciler")
+
+        reservation = self.budget.get(self.intent.intent_id)
+        self.assertEqual(reservation.state, "UNKNOWN")
+
+    def test_reconciliation_passes_trusted_context_to_verifier(self):
+        captured = {}
+
+        def _capturing_verifier(raw, context):
+            captured["raw_id"] = raw["id"]
+            captured["context"] = context
+            return VerifiedExecutionEvidence(
+                actual_tokens=100, actual_cost_microunits=10,
+                usage_digest=digest("u"), evidence_digest=digest("e"),
+            )
+
+        adapter, _ = self.adapter(
+            {"id": "cayu-task-existing", "status": "completed",
+             "result": {"opaque": "runtime-result"}},
+            verifier=_capturing_verifier,
+        )
+        result = adapter.reconcile(self.intent.intent_id, worker_id="reconciler")
+
+        self.assertEqual(result.outcome, "RECONCILED")
+        self.assertIsInstance(captured["context"], TrustedOperationContext)
+        self.assertEqual(
+            captured["context"].runtime_execution_id, "cayu-task-existing"
+        )

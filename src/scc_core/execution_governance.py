@@ -5,7 +5,9 @@ not call Cayu or start workers. All mutations are transactional in SQLite.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -17,6 +19,47 @@ from uuid import uuid4
 from .errors import AuthorizationError, ConflictError, NotFoundError, ValidationError
 from .store import SQLiteStore
 from .models import new_id, utc_now
+
+
+def opportunity_request_digest(
+    *,
+    project_id: str,
+    plan_id: str,
+    scc_task_id: str,
+    request_id: str,
+    idea: str,
+    context: dict[str, Any] | None = None,
+) -> str:
+    """Canonical digest for human pre-approval, excluding its generated reference.
+
+    authorization_ref is deliberately omitted because the reference is generated
+    only after the approval record is persisted. The full operation digest still
+    binds authorization_ref when GovernedDispatchCoordinator creates the task.
+    """
+    values = {
+        "project_id": project_id,
+        "plan_id": plan_id,
+        "scc_task_id": scc_task_id,
+        "request_id": request_id,
+        "idea": idea,
+        "context": {} if context is None else context,
+    }
+    for key in ("project_id", "plan_id", "scc_task_id", "request_id", "idea"):
+        if not isinstance(values[key], str) or not values[key].strip():
+            raise ValidationError(f"{key} must be a non-empty string")
+    if not isinstance(values["context"], dict):
+        raise ValidationError("context must be an object")
+    try:
+        encoded = json.dumps(
+            values,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Opportunity request context must be canonical JSON") from exc
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _now() -> datetime:
@@ -42,6 +85,7 @@ class ExecutionAuthorization:
     principal_id: str
     decision: str
     policy_version: str
+    approved_by: str
     limits: dict[str, Any]
     request_digest: str
     decided_at: str
@@ -73,11 +117,11 @@ class DispatchIntent:
 class ExecutionGovernanceStore:
     """SQLite persistence for authorization decisions and safe worker claims."""
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
     ALLOWED_LIMITS = {
         "max_concurrency", "max_task_count", "deadline_at",
         "max_wall_seconds", "max_tokens", "max_cost_microunits",
-        "allowed_actions",
+        "allowed_actions", "allowed_motor_ids",
     }
 
     def __init__(self, database: str | Path) -> None:
@@ -112,6 +156,7 @@ class ExecutionGovernanceStore:
                     principal_id TEXT NOT NULL,
                     decision TEXT NOT NULL CHECK(decision IN ('ALLOW','DENY','REQUIRES_APPROVAL')),
                     policy_version TEXT NOT NULL,
+                    approved_by TEXT NOT NULL,
                     limits_json TEXT NOT NULL,
                     request_digest TEXT NOT NULL,
                     decided_at TEXT NOT NULL,
@@ -182,7 +227,7 @@ class ExecutionGovernanceStore:
             version = int(conn.execute(
                 "SELECT value FROM governance_meta WHERE key='schema_version'"
             ).fetchone()["value"])
-            if version not in {1, 2, self.SCHEMA_VERSION}:
+            if version not in {1, 2, 3, self.SCHEMA_VERSION}:
                 raise RuntimeError(
                     f"Unsupported governance schema {version}; expected 1 or {self.SCHEMA_VERSION}"
                 )
@@ -201,6 +246,20 @@ class ExecutionGovernanceStore:
                         conn.execute(
                             f"ALTER TABLE dispatch_intents ADD COLUMN {name} {declaration}"
                         )
+                version = 3
+            if version < 4:
+                columns = {
+                    row["name"] for row in conn.execute(
+                        "PRAGMA table_info(execution_authorizations)"
+                    ).fetchall()
+                }
+                if "approved_by" not in columns:
+                    conn.execute(
+                        "ALTER TABLE execution_authorizations ADD COLUMN approved_by TEXT"
+                    )
+                    conn.execute(
+                        "UPDATE execution_authorizations SET approved_by=principal_id"
+                    )
                 conn.execute(
                     "UPDATE governance_meta SET value=? WHERE key='schema_version'",
                     (str(self.SCHEMA_VERSION),),
@@ -220,7 +279,8 @@ class ExecutionGovernanceStore:
         return ExecutionAuthorization(
             row["authorization_id"], row["project_id"], row["plan_id"],
             row["task_id"], row["principal_id"], row["decision"],
-            row["policy_version"], json.loads(row["limits_json"]),
+            row["policy_version"], row["approved_by"] or row["principal_id"],
+            json.loads(row["limits_json"]),
             row["request_digest"], row["decided_at"], row["expires_at"],
             row["revoked_at"], row["revocation_reason"],
         )
@@ -260,17 +320,27 @@ class ExecutionGovernanceStore:
             ):
                 raise ValidationError("allowed_actions must be a non-empty string array")
             normalized["allowed_actions"] = sorted(set(actions))
+        if "allowed_motor_ids" in normalized:
+            motors = normalized["allowed_motor_ids"]
+            if not isinstance(motors, list) or not motors or any(
+                not isinstance(item, str) or not item.strip() for item in motors
+            ):
+                raise ValidationError("allowed_motor_ids must be a non-empty string array")
+            normalized["allowed_motor_ids"] = sorted(set(item.strip() for item in motors))
         return normalized
 
     def authorize(
         self, *, project_id: str, plan_id: str, task_id: str,
         principal_id: str, decision: str, policy_version: str,
         limits: dict[str, Any], expires_at: str, request_digest: str,
+        approved_by: str | None = None,
     ) -> ExecutionAuthorization:
         if decision not in {"ALLOW", "DENY", "REQUIRES_APPROVAL"}:
             raise ValidationError("Invalid authorization decision")
         if not principal_id.strip() or not policy_version.strip() or not request_digest.strip():
             raise ValidationError("principal_id, policy_version and request_digest are required")
+        if approved_by is not None and (not isinstance(approved_by, str) or not approved_by.strip()):
+            raise ValidationError("approved_by must be a non-empty string when provided")
         normalized_limits = self._validate_limits(limits)
         expiry = _timestamp(expires_at)
         now = _now()
@@ -278,8 +348,9 @@ class ExecutionGovernanceStore:
             raise ValidationError("Authorization expiry must be in the future")
         authorization = ExecutionAuthorization(
             new_id("auth"), project_id, plan_id, task_id, principal_id, decision,
-            policy_version, normalized_limits, request_digest, utc_now(),
-            expiry.isoformat(timespec="microseconds"), None, None,
+            policy_version, approved_by or principal_id, normalized_limits,
+            request_digest, utc_now(), expiry.isoformat(timespec="microseconds"),
+            None, None,
         )
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -304,11 +375,11 @@ class ExecutionGovernanceStore:
             conn.execute(
                 """INSERT INTO execution_authorizations(
                     authorization_id,project_id,plan_id,task_id,principal_id,
-                    decision,policy_version,limits_json,request_digest,decided_at,
+                    decision,policy_version,approved_by,limits_json,request_digest,decided_at,
                     expires_at,revoked_at,revocation_reason
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (authorization.authorization_id, project_id, plan_id, task_id,
-                 principal_id, decision, policy_version,
+                 principal_id, decision, policy_version, authorization.approved_by,
                  json.dumps(normalized_limits, sort_keys=True, separators=(",", ":")),
                  request_digest, authorization.decided_at, authorization.expires_at,
                  None, None),
@@ -317,6 +388,7 @@ class ExecutionGovernanceStore:
                         "execution.authorization_decided", {
                             "project_id": project_id, "plan_id": plan_id,
                             "task_id": task_id, "principal_id": principal_id,
+                            "approved_by": approved_by or principal_id,
                             "decision": decision, "policy_version": policy_version,
                             "request_digest": request_digest,
                         })
@@ -360,11 +432,49 @@ class ExecutionGovernanceStore:
             raise NotFoundError(f"Authorization not found: {authorization_id}")
         return self._authorization(row)
 
+    def find_authorization(
+        self, *, project_id: str, plan_id: str, task_id: str,
+        principal_id: str, request_digest: str,
+    ) -> ExecutionAuthorization:
+        """Find the unique active ALLOW authorization for one exact request digest.
+
+        This is a read-only lookup: it never creates, upgrades or renews an
+        authorization. Ambiguous matches fail closed.
+        """
+        for name, value in (
+            ("project_id", project_id), ("plan_id", plan_id),
+            ("task_id", task_id), ("principal_id", principal_id),
+            ("request_digest", request_digest),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValidationError(f"{name} must be a non-empty string")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """SELECT * FROM execution_authorizations
+                   WHERE project_id=? AND plan_id=? AND task_id=?
+                     AND principal_id=? AND request_digest=?
+                     AND decision='ALLOW' AND revoked_at IS NULL
+                     AND expires_at>?
+                   ORDER BY decided_at, authorization_id""",
+                (project_id, plan_id, task_id, principal_id, request_digest, utc_now()),
+            ).fetchall()
+        if not rows:
+            raise AuthorizationError("No active SCC preauthorization matches this exact request")
+        if len(rows) != 1:
+            raise ConflictError("Multiple active SCC authorizations match this exact request")
+        return self._authorization(rows[0])
+
     def create_intent(
         self, authorization_id: str, *, idempotency_key: str, request_digest: str,
+        authorization_request_digest: str | None = None,
     ) -> tuple[DispatchIntent, bool]:
-        if not idempotency_key.strip() or not request_digest.strip():
-            raise ValidationError("idempotency_key and request_digest are required")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise ValidationError("idempotency_key is required")
+        if not isinstance(request_digest, str) or not request_digest.strip():
+            raise ValidationError("request_digest is required")
+        approved_digest = authorization_request_digest or request_digest
+        if not isinstance(approved_digest, str) or not approved_digest.strip():
+            raise ValidationError("authorization_request_digest is required")
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             auth = conn.execute(
@@ -388,6 +498,10 @@ class ExecutionGovernanceStore:
                     raise ConflictError("Idempotency key reused with a different request")
                 conn.commit()
                 return self._intent(existing), False
+            if auth["request_digest"] != approved_digest:
+                raise AuthorizationError(
+                    "Approved request digest does not match the authorization"
+                )
             intent_id, now = new_id("int"), utc_now()
             conn.execute(
                 """INSERT INTO dispatch_intents(
@@ -401,7 +515,9 @@ class ExecutionGovernanceStore:
             self._event(conn, "dispatch_intent", intent_id,
                         "execution.dispatch_intent_prepared", {
                             "authorization_id": authorization_id,
-                            "task_id": auth["task_id"], "request_digest": request_digest,
+                            "task_id": auth["task_id"],
+                            "request_digest": request_digest,
+                            "authorization_request_digest": approved_digest,
                         })
             row = conn.execute(
                 "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
@@ -620,6 +736,166 @@ class ExecutionGovernanceStore:
                         })
             updated = conn.execute(
                 "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def claim_submission_recovery(
+        self, intent_id: str, *, worker_id: str, lease_seconds: int = 60,
+    ) -> DispatchIntent:
+        """Claim an ambiguous submission for an exact operation-idempotent retry.
+
+        This path is only valid before a Cayu task identity has been persisted.
+        Cayu's durable operation receipt makes repeating the same operation_id
+        and byte-equivalent request safe; it is not a general task retry.
+        """
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 1 <= lease_seconds <= 3600:
+            raise ValidationError("lease_seconds must be between 1 and 3600")
+        now = _now()
+        now_text = now.isoformat(timespec="microseconds")
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT i.*,a.decision,a.expires_at,a.revoked_at,a.limits_json
+                   FROM dispatch_intents i JOIN execution_authorizations a
+                   ON a.authorization_id=i.authorization_id WHERE i.intent_id=?""",
+                (intent_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["runtime_execution_id"] is not None or row["runtime_name"] is not None:
+                raise ConflictError("An external runtime identity already exists; reconcile, do not resubmit")
+            if row["state"] not in {"UNKNOWN", "SUBMISSION_STARTED"}:
+                raise ConflictError("Intent is not an ambiguous submission")
+            if row["state"] == "SUBMISSION_STARTED" and row["claim_expires_at"] and _timestamp(row["claim_expires_at"]) > now:
+                raise ConflictError("The original submission lease is still active")
+            if row["decision"] != "ALLOW" or row["revoked_at"] is not None:
+                raise AuthorizationError("Original execution authorization is not active")
+            if _timestamp(row["expires_at"]) <= now:
+                raise AuthorizationError("Original execution authorization has expired")
+            limits = json.loads(row["limits_json"])
+            if "deadline_at" in limits and _timestamp(limits["deadline_at"]) <= now:
+                raise AuthorizationError("Original execution deadline has expired")
+            token = row["fencing_token"] + 1
+            conn.execute(
+                """UPDATE dispatch_intents SET state='CLAIMED',claim_owner=?,
+                   claim_expires_at=?,fencing_token=?,updated_at=? WHERE intent_id=?""",
+                (worker_id.strip(), lease_until, token, now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.ambiguous_submission_recovery_claimed", {
+                            "worker_id": worker_id.strip(),
+                            "fencing_token": token,
+                            "claim_expires_at": lease_until,
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def mark_submission_unknown(self, intent_id: str, *, worker_id: str, fencing_token: int) -> DispatchIntent:
+        """Release a failed submission claim while retaining the exact retry identity."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "SUBMISSION_STARTED":
+                raise ConflictError("Only a started submission can become UNKNOWN")
+            if row["claim_owner"] != worker_id.strip() or row["fencing_token"] != fencing_token:
+                raise ConflictError("Submission recovery claim is stale or owned by another worker")
+            if row["runtime_execution_id"] is not None:
+                raise ConflictError("Runtime identity exists; submission cannot be marked identity-unknown")
+            now_text = utc_now()
+            conn.execute(
+                """UPDATE dispatch_intents SET state='UNKNOWN',claim_owner=NULL,
+                   claim_expires_at=NULL,updated_at=? WHERE intent_id=?""",
+                (now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.submission_outcome_unknown", {
+                            "worker_id": worker_id.strip(),
+                            "fencing_token": fencing_token,
+                            "retry_identity_retained": True,
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
+    def mark_submitted_succeeded(
+        self, intent_id: str, *, worker_id: str, terminal_status: str,
+        evidence_digest: str,
+    ) -> DispatchIntent:
+        """Close a SUBMITTED execution whose runtime outcome is terminal.
+
+        The runtime_execution_id must already be persisted (record_runtime_submission
+        must have been called). terminal_status must be SUCCEEDED, FAILED or CANCELLED.
+        evidence_digest must be a lowercase sha256 digest. The caller must be the
+        current claim_owner (the dispatcher that submitted the task).
+        """
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if terminal_status not in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            raise ValidationError(
+                "terminal_status must be SUCCEEDED, FAILED or CANCELLED"
+            )
+        if not isinstance(evidence_digest, str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", evidence_digest
+        ):
+            raise ValidationError(
+                "evidence_digest must be a lowercase sha256 digest"
+            )
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "SUBMITTED":
+                raise ConflictError(
+                    "Only SUBMITTED executions can be closed via mark_submitted_succeeded"
+                )
+            if row["claim_owner"] != worker_id.strip():
+                raise ConflictError(
+                    "worker_id does not match the current claim owner"
+                )
+            if not row["runtime_execution_id"]:
+                raise ConflictError(
+                    "Cannot close execution without a persisted runtime_execution_id"
+                )
+            now_text = utc_now()
+            conn.execute(
+                """UPDATE dispatch_intents SET state=?,updated_at=?
+                   WHERE intent_id=?""",
+                (terminal_status, now_text, intent_id),
+            )
+            self._event(
+                conn, "dispatch_intent", intent_id,
+                "execution.submitted_closed",
+                {
+                    "worker_id": worker_id.strip(),
+                    "terminal_status": terminal_status,
+                    "evidence_digest": evidence_digest,
+                    "runtime_execution_id": row["runtime_execution_id"],
+                },
+            )
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?",
+                (intent_id,),
             ).fetchone()
             conn.commit()
         return self._intent(updated)

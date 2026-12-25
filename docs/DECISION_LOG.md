@@ -12,7 +12,7 @@ Proveedores externos se conectan mediante contratos y adaptadores sustituibles. 
 
 ## ADR-003 — Cayu como runtime inicial
 Estado: SELECCIONADO PARA INTEGRACIÓN CONTROLADA.
-Cayu 0.27.0 es el runtime elegido para la primera integración SCC detrás de SCC Runtime Adapter. La calificación local focalizada permite avanzar al adaptador, pero no equivale a certificación de producción, validación completa de sandbox ni integración SCC terminada. LangGraph queda como referencia comparativa, no como runtime paralelo ni selección pendiente. La sustitución futura sigue siendo posible mediante el contrato.
+CAYU 0.28.0 es el único motor operativo, subordinado a SCC y conectado mediante IPC Unix nativo. La cualificación E2E local sigue siendo obligatoria antes de producción. LangGraph queda como referencia comparativa, no como runtime paralelo ni selección pendiente. La sustitución futura sigue siendo posible mediante el contrato.
 
 ## ADR-004 — Persistencia inicial
 Estado: APROBADO COMO DIRECCIÓN.

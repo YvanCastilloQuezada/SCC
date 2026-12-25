@@ -2,60 +2,66 @@
 
 **Autonomous software engineering platform**
 
-SCC es una plataforma independiente para dirigir, planificar, ejecutar,
-verificar y documentar procesos de ingeniería de software mediante agentes,
-modelos y herramientas externas bajo contratos controlados.
+SCC dirige, planifica, gobierna, verifica y acepta procesos de ingeniería de software mediante agentes, modelos y herramientas externas bajo contratos controlados.
 
-## Autoridad
+## Autoridad y arquitectura
 
-SCC es la autoridad canónica sobre proyectos, objetivos, tareas, planes,
-permisos, memoria, decisiones y evidencias. Los runtimes externos ejecutan
-trabajo delegado; no son la fuente de verdad de SCC.
-
-## Arquitectura
+SCC conserva la autoridad canónica sobre proyectos, objetivos, tareas, planes, permisos, memoria, decisiones, presupuestos y evidencias. CAYU 0.28.0 es el único motor operativo; ejecuta trabajo delegado y no es fuente de autoridad de SCC.
 
 Consultar:
 - [Arquitectura maestra](docs/SCC_MASTER_ARCHITECTURE.md)
 - [Contrato Runtime Adapter](docs/SCC_RUNTIME_ADAPTER_CONTRACT.md)
 - [Modelo lógico](docs/SCC_DOMAIN_DATA_MODEL.md)
 - [Escenarios de aceptación](docs/SCC_ACCEPTANCE_SCENARIOS.md)
+- [Contrato SCC-CAYU](docs/SCC_CAYU_ADAPTER_CONTRACT.md)
+- [Runbook SCC-CAYU 0.28.0](docs/SCC_CAYU_INTEGRATION_RUNBOOK.md)
 
-## Código inicial
+## Código principal
 
-La primera base ejecutable vive en `src/scc_core`:
-- `SQLiteStore`: persistencia canónica local y auditoría.
+La base ejecutable vive en `src/scc_core`:
+- `SQLiteStore`: persistencia canónica y auditoría.
 - `SCCService`: coordinación de dominio y dispatch autorizado.
-- `RuntimeAdapter`: puerto neutral para proveedores de ejecución.
-- `CayuRuntimeAdapter`: traducción de estados Cayu → SCC.
-- `CayuHTTPTransport`: integración con `GET /api/task-types`, `POST /api/tasks` y `GET /api/tasks/{id}` del contrato Cayu 0.27.0.
-- `api.py`: API WSGI autenticada para proyectos, tareas y operaciones; los clientes hablan con SCC, nunca directamente con Cayu.
-- `copilot.py`: capa conversacional conectada al Core y Project Director mediante herramientas SCC de solo lectura; consulta proyectos, tareas, objetivos, revisiones y dependencias; no ejecuta ni modifica estado.
-- `model_gateway.py`: adaptador HTTP OpenAI-compatible para modelos locales/hosted; SCC conserva la ejecución de herramientas.
-- `copilot_memory.py`: sesiones persistentes aisladas por principal, memoria conversacional acotada y mensajes append-only.
-- [Fundación SCC Copilot](docs/SCC_COPILOT.md): contrato de modelo, gateway compatible, Project Intelligence, memoria persistente y límites de seguridad.
-- Consultas paginadas y acotadas: proyectos, tareas, operaciones, objetivos y revisiones de planes; recuperación de tareas ordenadas por dependencias.
-- [Binding HTTP Cayu 0.27.0](docs/CAYU_0.27_HTTP_ADAPTER.md): tipos declarados, autenticación y límites.
-- [API HTTP SCC](docs/SCC_HTTP_API.md): rutas, identidad de servicio y límites de seguridad.
-- `DenyByDefaultAuthorizer`: impide dispatch hasta conectar gobernanza real.
+- `RuntimeAdapter`: puerto neutral conectado al cliente IPC nativo.
+- `CayuIPCTransport`: único transporte admitido hacia CAYU 0.28.0.
+- `NativeCayuSCCIntegration`: integración gobernada y verificación de evidencia.
+- `OpportunityEvaluationPolicy`: política acotada y verificación obligatoria de autorización.
+- `api.py`: API autenticada SCC; los clientes no operan directamente sobre CAYU.
+- `copilot.py`, `copilot_memory.py`: Copilot y memoria persistente aislada por principal.
+- `project_director.py`, `project_memory.py`: dirección y memoria institucional del proyecto.
+- `model_gateway.py`, `model_registry.py`: selección y acceso gobernado a modelos.
+- [Contrato de memoria y Copilot](docs/SCC_PROJECT_MEMORY_AND_COPILOT_CONTRACT.md).
+- [API HTTP SCC](docs/SCC_HTTP_API.md).
+
+## Binding único CAYU 0.28.0
+
+La integración soportada es:
+
+```text
+SCC governance
+  -> governed dispatch
+  -> Unix IPC
+  -> CAYU 0.28.0 task store / workers
+  -> agents / tools / model providers
+  -> CAYU ArtifactStore
+  -> SCC evidence verification
+  -> reconciliation
+  -> human acceptance
+```
+
+SCC no contiene una copia vendorizada de CAYU, una fábrica embebida, un transporte HTTP alternativo ni una capa de compatibilidad con versiones anteriores. El código ejecutor, gateway y workers viven en el repositorio SCC-CAYU.
 
 ## Estado
 
-F1 — fundación de dominio y persistencia en implementación inicial.
-El transporte concreto de Cayu 0.27.0, la reconciliación de eventos,
-la aprobación real, la sandbox y el flujo end-to-end siguen pendientes.
-No declarar producción ni PASS sin pruebas reproducibles.
+Las pruebas unitarias y CI validan contratos de software; no demuestran por sí solas inferencia real, ejecución de workers ni operación GPU E2E. La habilitación productiva permanece bloqueada hasta completar la cualificación local descrita en el runbook.
 
 ## Desarrollo local
 
-Requiere Python 3.11 o superior. El núcleo usa biblioteca estándar.
+Requiere Python 3.11 o superior para el núcleo SCC:
 
 ```bash
 python -m venv .venv
 . .venv/bin/activate
-bash scripts/verify_f1.sh
-
-# Or run only the unit suite:
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+PYTHONPATH=src python -m pytest -q
 ```
 
 La licencia de distribución continúa pendiente de decisión formal.

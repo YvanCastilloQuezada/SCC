@@ -1,0 +1,41 @@
+"""Provider-neutral authenticated identity contract shared by SCC boundaries.
+
+This module does not authenticate credentials. Instances may only be created
+from a trusted verifier or authentication middleware after credential checks.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .errors import ValidationError
+
+
+@dataclass(frozen=True, slots=True)
+class AuthenticatedPrincipal:
+    """Verified subject and granted permissions emitted by a trusted issuer."""
+
+    principal_id: str
+    permissions: frozenset[str]
+    issuer: str
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.principal_id, str)
+                or not self.principal_id.strip()
+                or len(self.principal_id) > 256
+                or any(ord(char) < 32 or ord(char) == 127 for char in self.principal_id)):
+            raise ValidationError("principal_id must contain 1..256 printable characters")
+        if (not isinstance(self.issuer, str) or not self.issuer.strip()
+                or len(self.issuer) > 256
+                or any(ord(char) < 32 or ord(char) == 127 for char in self.issuer)):
+            raise ValidationError("principal issuer must contain 1..256 printable characters")
+        if not isinstance(self.permissions, frozenset) or any(
+            not isinstance(item, str) or not item.strip() or len(item) > 128
+            or any(ord(char) < 32 or ord(char) == 127 for char in item)
+            for item in self.permissions
+        ):
+            raise ValidationError("permissions must be a frozenset of valid permission strings")
+        object.__setattr__(self, "principal_id", self.principal_id.strip())
+        object.__setattr__(self, "issuer", self.issuer.strip())
+        object.__setattr__(
+            self, "permissions", frozenset(item.strip() for item in self.permissions)
+        )
