@@ -70,6 +70,9 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 - Este run corresponde al HEAD indicado arriba y valida el job de autoridad, IPC nativo, política dual-GPU y evidencia.
 - No sustituye la aceptación E2E real de admisión y worker CAYU, que sigue identificada como brecha.
 
+
+- **Corrección de reconciliación (2026-12-25):** la consulta del worker incluía intenciones `SUBMITTED` con identidad CAYU persistida, pero `claim_reconciliation` solo aceptaba `UNKNOWN` y `RECONCILING`. Eso impedía reclamar una ejecución normal cuyo submit devolvió `QUEUED`/`RUNNING` (persistida como `SUBMITTED`). Se amplió la admisión de claims a `SUBMITTED`, manteniendo la exigencia de identidad externa y el lease/fencing transaccional. Se añadió una prueba que crea una intención real en estado `SUBMITTED`, reclama su readback y comprueba que un segundo worker no puede reclamarla mientras el lease está activo. Prueba escrita, no ejecutada.
+
 ## Estado de aceptación
 
 | Área | Estado respaldado | Límite |
