@@ -53,7 +53,7 @@ supervisor should restart it after an unexpected process failure.
 - The candidate query is bounded and deterministic.
 - Submission recovery states without a persisted CAYU task identity are skipped;
   this process never resubmits an ambiguous task.
-- The adapter obtains the authoritative reconciliation lease and fencing token.
+- The adapter obtains the authoritative reconciliation lease and fencing token for both `SUBMITTED` and `UNKNOWN` intents that already have a persisted CAYU task identity.
 - A nonterminal CAYU task is deferred; its claim expires before another attempt.
 - A terminal success is settled only after SCC verifies the authorization,
   five-session measured usage, dossier structure, artifact metadata and bytes.
