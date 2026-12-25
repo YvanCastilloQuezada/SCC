@@ -54,6 +54,25 @@ class BudgetLedgerTests(unittest.TestCase):
         with self.assertRaises(ConflictError):
             self.ledger.reserve(self.intent.intent_id, reserved_tokens=500)
 
+    def test_usage_attribution_groups_by_project_principal_and_motor(self):
+        self.ledger.reserve(
+            self.intent.intent_id, reserved_tokens=600, reserved_cost_microunits=3000
+        )
+        self.ledger.settle(
+            self.intent.intent_id, actual_tokens=420,
+            actual_cost_microunits=2100, usage_digest="trusted-receipt",
+        )
+        groups = self.ledger.usage_attribution()
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["project_id"], self.auth.project_id)
+        self.assertEqual(groups[0]["principal_id"], "budget-test")
+        self.assertEqual(groups[0]["state"], "SETTLED")
+        self.assertEqual(groups[0]["actual_tokens"], 420)
+        self.assertEqual(groups[0]["actual_cost_microunits"], 2100)
+        self.assertEqual(
+            self.ledger.usage_attribution(project_id="unknown-project"), []
+        )
+
     def test_submission_is_blocked_until_all_budget_dimensions_are_reserved(self):
         governance = ExecutionGovernanceStore(self.database)
         claim = governance.claim_intent(self.intent.intent_id, worker_id="budget-guard")

@@ -98,6 +98,6 @@ class WorkloadTokenVerifier:
                 except sqlite3.IntegrityError:
                     conn.rollback(); raise ValueError("replay") from None
                 conn.commit()
-            return AuthenticatedPrincipal(key["principal_id"],key["permissions"],key["issuer"],key["motor_id"])
+            return AuthenticatedPrincipal(key["principal_id"],key["permissions"],key["issuer"],key["motor_id"],kid,hashlib.sha256(key["secret"].encode()).hexdigest())
         except (ValueError,TypeError,KeyError,UnicodeDecodeError,json.JSONDecodeError,sqlite3.Error):
             raise AuthorizationError("workload credential is invalid, expired, or already used") from None

@@ -85,6 +85,102 @@ class SCCAPITests(unittest.TestCase):
         response = b"".join(self.app(environ, start_response))
         return captured, json.loads(response)
 
+
+    def test_federated_peer_api_requires_admin_and_binds_verified_credential(self):
+        from scc_core.identity import AuthenticatedPrincipal
+
+        project = self.service.create_project("Federated API project")
+        current = {
+            "principal": AuthenticatedPrincipal(
+                "scc-admin", frozenset({"federation:admin"}), "scc-local"
+            )
+        }
+        self.app = create_app(
+            self.service, "unit-test-token",
+            principal_resolver=lambda _env: current["principal"],
+        )
+        registration = {
+            "issuer": "https://partner.example/issuer",
+            "subject": "agent:planner",
+            "endpoint": "https://partner.example/scc",
+            "credential_key_id": "partner-kid",
+            "credential_fingerprint": "a" * 64,
+            "project_ids": [project.project_id],
+            "capabilities": ["project:read"],
+        }
+        result, peer = self.request("POST", "/v1/federated-peers", registration)
+        self.assertEqual(result["status"], "201 Created")
+        self.assertTrue(peer["created"])
+
+        current["principal"] = AuthenticatedPrincipal(
+            "agent:planner", frozenset({"federation:access"}),
+            "https://partner.example/issuer", None,
+            "partner-kid", "a" * 64,
+        )
+        result, allowed = self.request(
+            "GET", "/v1/federation/authorize",
+            query=f"project_id={project.project_id}&capability=project%3Aread",
+        )
+        self.assertEqual(result["status"], "200 OK")
+        self.assertTrue(allowed["authorized"])
+
+        result, denied = self.request(
+            "GET", "/v1/federation/authorize",
+            query=f"project_id={project.project_id}&capability=project%3Aadmin",
+        )
+        self.assertEqual(result["status"], "409 Conflict")
+        self.assertNotIn("authorized", denied)
+
+        current["principal"] = AuthenticatedPrincipal(
+            "untrusted", frozenset({"federation:access"}), "https://partner.example/issuer",
+            None, "partner-kid", "b" * 64,
+        )
+        result, denied = self.request(
+            "GET", "/v1/federation/authorize",
+            query=f"project_id={project.project_id}&capability=project%3Aread",
+        )
+        self.assertEqual(result["status"], "404 Not Found")
+
+    def test_federated_peer_registration_rejects_non_admin(self):
+        from scc_core.identity import AuthenticatedPrincipal
+
+        self.app = create_app(
+            self.service, "unit-test-token",
+            principal_resolver=lambda _env: AuthenticatedPrincipal(
+                "worker", frozenset({"execution:worker"}), "test-issuer"
+            ),
+        )
+        result, body = self.request("POST", "/v1/federated-peers", {})
+        self.assertEqual(result["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
+    def test_budget_attribution_api_requires_explicit_read_permission(self):
+        from scc_core.identity import AuthenticatedPrincipal
+
+        current = {
+            "principal": AuthenticatedPrincipal(
+                "worker", frozenset({"execution:worker"}), "test-issuer"
+            )
+        }
+        self.app = create_app(
+            self.service, "unit-test-token",
+            principal_resolver=lambda _env: current["principal"],
+        )
+        denied, body = self.request("GET", "/v1/budget/attribution")
+        self.assertEqual(denied["status"], "403 Forbidden")
+        self.assertEqual(body["error"], "forbidden")
+
+        current["principal"] = AuthenticatedPrincipal(
+            "auditor", frozenset({"execution:budget:read"}), "test-issuer"
+        )
+        allowed, report = self.request("GET", "/v1/budget/attribution")
+        self.assertEqual(allowed["status"], "200 OK")
+        self.assertEqual(report["groups"], [])
+        self.assertEqual(
+            report["provider_model_attribution"],
+            "unavailable_without_verified_provider_receipt",
+        )
+
     def test_authentication_required(self):
         result, body = self.request(token="")
         self.assertEqual(result["status"], "401 Unauthorized")

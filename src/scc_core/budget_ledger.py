@@ -118,6 +118,37 @@ class BudgetLedger:
             (new_id("bev"), reservation_id, event_type, utc_now(), payload),
         )
 
+
+    def usage_attribution(self, *, project_id: str | None = None) -> list[dict]:
+        """Read-only settled/reserved usage grouped by SCC execution identity.
+
+        Provider/model attribution is intentionally omitted until a trusted
+        provider receipt contract supplies those identifiers.
+        """
+        if project_id is not None and (
+            not isinstance(project_id, str) or not project_id.strip()
+        ):
+            raise ValidationError("project_id must be a non-empty string")
+        where = " WHERE i.project_id=?" if project_id else ""
+        params = (project_id,) if project_id else ()
+        sql = """
+            SELECT i.project_id, a.principal_id, COALESCE(i.motor_id, a.motor_id) AS motor_id,
+                   r.state, COUNT(*) AS executions,
+                   SUM(COALESCE(r.reserved_tokens, 0)) AS reserved_tokens,
+                   SUM(COALESCE(r.reserved_cost_microunits, 0)) AS reserved_cost_microunits,
+                   SUM(COALESCE(r.actual_tokens, 0)) AS actual_tokens,
+                   SUM(COALESCE(r.actual_cost_microunits, 0)) AS actual_cost_microunits
+            FROM budget_reservations r
+            JOIN execution_authorizations a ON a.authorization_id=r.authorization_id
+            JOIN dispatch_intents i ON i.intent_id=r.intent_id
+        """ + where + """
+            GROUP BY i.project_id, a.principal_id, COALESCE(i.motor_id, a.motor_id), r.state
+            ORDER BY i.project_id, a.principal_id, motor_id, r.state
+        """
+        with closing(self._connect()) as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
     def reserve(
         self, intent_id: str, *, reserved_tokens: int | None = None,
         reserved_cost_microunits: int | None = None,

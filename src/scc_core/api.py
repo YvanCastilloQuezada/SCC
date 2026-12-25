@@ -84,7 +84,91 @@ def create_app(
         try:
             body = _read_json_body(environ) if method in {"POST", "PUT", "PATCH"} else {}
             query = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=False)
-            if path.startswith("/v1/copilot/"):
+            if path == "/v1/budget/attribution" and method == "GET":
+                if effective_principal_resolver is None:
+                    raise AuthorizationError("trusted budget reader resolver is required")
+                principal = effective_principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified budget reader is missing")
+                if "execution:budget:read" not in principal.permissions:
+                    raise AuthorizationError("principal lacks budget read permission")
+                from .budget_ledger import BudgetLedger
+                project_id = query.get("project_id", [None])[0]
+                result = {
+                    "project_id": project_id,
+                    "groups": BudgetLedger(service.store.database).usage_attribution(
+                        project_id=project_id
+                    ),
+                    "attribution_dimensions": [
+                        "project_id", "principal_id", "motor_id", "reservation_state"
+                    ],
+                    "provider_model_attribution": "unavailable_without_verified_provider_receipt",
+                }
+                status = "200 OK"
+            elif path == "/v1/federated-peers" or path.startswith("/v1/federated-peers/") or path == "/v1/federation/authorize":
+                if effective_principal_resolver is None:
+                    raise AuthorizationError("trusted federation principal resolver is required")
+                principal = effective_principal_resolver(environ)
+                if not isinstance(principal, AuthenticatedPrincipal):
+                    raise AuthorizationError("verified federation principal is missing")
+                from .federation_registry import FederatedPeerRegistry
+                federation = FederatedPeerRegistry(service.store.database)
+                if path == "/v1/federated-peers" and method == "POST":
+                    if "federation:admin" not in principal.permissions:
+                        raise AuthorizationError("principal lacks federation administration permission")
+                    required = {"issuer", "subject", "endpoint", "credential_key_id",
+                                "credential_fingerprint", "project_ids", "capabilities"}
+                    if set(body) != required:
+                        raise ValidationError("federated peer registration fields are incomplete or unsupported")
+                    peer, created = federation.register_peer(**body)
+                    result = {
+                        "peer_id": peer.peer_id, "issuer": peer.issuer,
+                        "subject": peer.subject, "endpoint": peer.endpoint,
+                        "project_ids": peer.project_ids, "capabilities": peer.capabilities,
+                        "status": peer.status, "created": created,
+                    }
+                    status = "201 Created" if created else "200 OK"
+                elif path == "/v1/federated-peers" and method == "GET":
+                    if "federation:admin" not in principal.permissions:
+                        raise AuthorizationError("principal lacks federation administration permission")
+                    status_filter = query.get("status", [None])[0]
+                    result = [{
+                        "peer_id": peer.peer_id, "issuer": peer.issuer,
+                        "subject": peer.subject, "endpoint": peer.endpoint,
+                        "project_ids": peer.project_ids, "capabilities": peer.capabilities,
+                        "status": peer.status, "registered_at": peer.registered_at,
+                        "updated_at": peer.updated_at,
+                    } for peer in federation.list_peers(status=status_filter)]
+                    status = "200 OK"
+                elif path.startswith("/v1/federated-peers/") and path.endswith("/status") and method == "POST":
+                    if "federation:admin" not in principal.permissions:
+                        raise AuthorizationError("principal lacks federation administration permission")
+                    parts = path.strip("/").split("/")
+                    if len(parts) != 4 or set(body) != {"status", "reason"}:
+                        raise ValidationError("peer status update requires status and reason")
+                    peer = federation.set_status(peer_id=parts[2], **body)
+                    result = {"peer_id": peer.peer_id, "status": peer.status,
+                              "updated_at": peer.updated_at}
+                    status = "200 OK"
+                elif path == "/v1/federation/authorize" and method == "GET":
+                    if "federation:access" not in principal.permissions:
+                        raise AuthorizationError("principal lacks federated access permission")
+                    if not principal.credential_key_id or not principal.credential_fingerprint:
+                        raise AuthorizationError("verified credential binding is unavailable")
+                    project_id = query.get("project_id", [None])[0]
+                    capability = query.get("capability", [None])[0]
+                    peer = federation.authorize(
+                        issuer=principal.issuer, subject=principal.principal_id,
+                        credential_key_id=principal.credential_key_id,
+                        credential_fingerprint=principal.credential_fingerprint,
+                        project_id=project_id, capability=capability,
+                    )
+                    result = {"authorized": True, "peer_id": peer.peer_id,
+                              "project_id": project_id, "capability": capability}
+                    status = "200 OK"
+                else:
+                    result, status = {"error": "not_found"}, "404 Not Found"
+            elif path.startswith("/v1/copilot/"):
                 if copilot_sessions is None:
                     raise RuntimeUnavailableError("Copilot session service is not configured")
                 if effective_principal_resolver is None:
