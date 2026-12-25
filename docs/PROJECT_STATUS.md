@@ -51,7 +51,7 @@ La existencia de código en esta rama no implica que esté desplegado ni activo 
 - `QualityDirectorStore.record_assessment` admite ahora `lifecycle_stage_id` opcional, validado contra los nueve IDs. Conserva `lifecycle_stage` original como etiqueta histórica y no transforma registros antiguos.
 - La migración QCID de esquema v1 a v2 agrega la columna nullable `lifecycle_stage_id` y un índice. No reescribe evaluaciones existentes. La lectura de `assess_gate` usa el identificador canónico cuando recibe uno de los nueve IDs y mantiene la consulta histórica exacta para etiquetas antiguas.
 - `ProjectDirectorStore.create_baseline_revision` valida `lifecycle_stage_id` cuando se proporciona. Se conserva el campo histórico/requerido `stage_id`; no se fuerza una reinterpretación de baselines ya persistidos.
-- Se añadieron pruebas para persistencia de ID canónico, evaluación QCID por etapa canónica y rechazo de IDs desconocidos. Los tests Python no se han ejecutado en este entorno; el cambio requiere ejecución contra el HEAD final y prueba de migración desde una base QCID v1.
+- Se añadieron pruebas para persistencia de ID canónico, evaluación QCID por etapa canónica, rechazo de IDs desconocidos y migración de una base QCID v1 preservando la etiqueta histórica. Los tests Python no se han ejecutado en este entorno; la prueba de migración está escrita, pero su resultado todavía no está acreditado.
 - Las etiquetas QCID históricas (`DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE`, `RELEASE`) permanecen intactas. No se ha definido un mapeo semántico automático entre ellas y las nueve etapas generales.
 - QCID sigue siendo consultivo: aporta evidencia y recomendaciones; no autoriza ejecución ni acepta entregables.
 ## Capacidades administrativas SCC y límites
