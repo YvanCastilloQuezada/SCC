@@ -12,7 +12,8 @@ SCC is the canonical owner of project identity, objectives, plans, decisions, pe
 - **CAYU:** agents, model providers, tasks, sessions, workers, workflows, tools, runtime budgets, memory/knowledge, recovery and operational execution.
 - **OpenCode and external tools:** bounded technical execution capabilities through explicit adapters; no independent governance authority.
 - **SCC-CAYU Cockpit:** unified operational interface. It does not merge the authority boundaries.
-- **SCC Copilot:** transversal conversational interface for understanding requests, retrieving context, explaining project state and invoking permitted coordination paths. It is not a second runtime or policy authority.
+- **SCC Copilot:** one of the two transversal functions across all nine lifecycle stages. It accompanies the complete project lifecycle: understands requests, retrieves and maintains context, explains state, coordinates permitted actions and preserves continuity. It is not a separate lifecycle stage, runtime or policy authority.
+- **Total Quality and Continuous Improvement (QCID):** the second transversal function across all nine lifecycle stages. It continuously evaluates process and deliverable quality, checks evidence and acceptance criteria, records findings, verifies mitigations independently and proposes measurable improvements. QCID provides assessments and recommendations; it does not grant execution authorization, approve budgets or replace SCC's formal acceptance authority.
 - **Project Director:** persistent project-level direction responsibility: project baseline, requirements, architecture, work breakdown, dependencies, milestones, risks, decisions, acceptance and replanning. It must reuse SCC governance and CAYU execution rather than introduce another scheduler or worker pool.
 
 ## Evidence and implementation status
@@ -50,3 +51,6 @@ Start with the [Documentation and Evidence Index](docs/DOCUMENTATION-AND-EVIDENC
 ## License
 
 Pending formal decision. Do not assume a distribution license until explicitly approved.
+
+
+Copilot and QCID are transversal functions, not lifecycle stages. Both operate throughout reception/continuity, investigation/classification, definition, planning, assignment preparation, execution, supervision/verification, acceptance/delivery and replanning/continuity. Their outputs and evidence are associated with the relevant project, stage, artifact and decision.
