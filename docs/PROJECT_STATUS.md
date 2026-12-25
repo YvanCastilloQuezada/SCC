@@ -101,3 +101,5 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 ## Regla de estado
 
 Código presente, test existente, CI PASS, E2E real y producción activa son estados distintos. No convertir NOT_RUN, UNKNOWN, BLOCKED o evidencia de un SHA anterior en PASS del HEAD actual. No fusionar ni activar workers por efecto de esta actualización documental.
+
+- **Reconciliación y leases (2026-12-25):** se añadió `renew_reconciliation_claim`, que amplía un lease `RECONCILING` únicamente si estado, propietario, fencing token y expiración siguen vigentes. El token no cambia. El adapter renueva justo antes de la lectura remota del artefacto y falla cerrado si perdió el claim. El launcher exige que el lease supere el timeout HTTP de CAYU por al menos 10 segundos. Se añadieron pruebas de renovación, rechazo de worker/token incorrectos, rechazo de lease vencido y renovación antes de leer artefacto. Pruebas escritas, no ejecutadas.

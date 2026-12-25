@@ -991,6 +991,50 @@ class ExecutionGovernanceStore:
             conn.commit()
         return self._intent(updated)
 
+    def renew_reconciliation_claim(
+        self, intent_id: str, *, worker_id: str, fencing_token: int,
+        lease_seconds: int = 60,
+    ) -> DispatchIntent:
+        """Extend a live reconciliation lease without changing its fencing token."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValidationError("worker_id is required")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValidationError("fencing_token must be a positive integer")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 1 <= lease_seconds <= 3600:
+            raise ValidationError("lease_seconds must be between 1 and 3600")
+        now = _now()
+        now_text = now.isoformat(timespec="microseconds")
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Dispatch intent not found: {intent_id}")
+            if row["state"] != "RECONCILING":
+                raise ConflictError("Intent is not claimed for reconciliation")
+            if row["claim_owner"] != worker_id.strip() or row["fencing_token"] != fencing_token:
+                raise ConflictError("Reconciliation claim is stale or owned by another worker")
+            if not row["claim_expires_at"] or _timestamp(row["claim_expires_at"]) <= now:
+                raise ConflictError("Expired reconciliation lease cannot be renewed")
+            conn.execute(
+                """UPDATE dispatch_intents SET claim_expires_at=?,updated_at=?
+                   WHERE intent_id=?""",
+                (lease_until, now_text, intent_id),
+            )
+            self._event(conn, "dispatch_intent", intent_id,
+                        "execution.reconciliation_lease_renewed", {
+                            "worker_id": worker_id.strip(),
+                            "fencing_token": fencing_token,
+                            "claim_expires_at": lease_until,
+                        })
+            updated = conn.execute(
+                "SELECT * FROM dispatch_intents WHERE intent_id=?", (intent_id,)
+            ).fetchone()
+            conn.commit()
+        return self._intent(updated)
+
     def complete_reconciliation(
         self, intent_id: str, *, worker_id: str, fencing_token: int,
         terminal_status: str, evidence_digest: str,

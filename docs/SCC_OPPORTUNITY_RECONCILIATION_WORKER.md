@@ -28,7 +28,7 @@ Optional settings:
 
 - `SCC_RECONCILIATION_INTERVAL_SECONDS`: polling interval; default 15.
 - `SCC_RECONCILIATION_BATCH_SIZE`: maximum candidate count per pass; default 20.
-- `SCC_RECONCILIATION_LEASE_SECONDS`: reconciliation claim lease; default 60.
+- `SCC_RECONCILIATION_LEASE_SECONDS`: reconciliation claim lease; default 60. It must exceed the CAYU readback HTTP timeout by at least 10 seconds. The lease is renewed under the same fencing token immediately before artifact readback; expired leases cannot be revived.
 - `CAYU_SCC_READBACK_TIMEOUT_SECONDS`: HTTP timeout; default 15.
 - `CAYU_SCC_READBACK_ALLOW_HTTP_INTERNAL`: set to `true` only for a trusted
   internal network; otherwise use HTTPS or loopback HTTP.
@@ -74,7 +74,7 @@ it as an unattended service, verify on the target host:
 3. A real submitted CAYU task is observed as nonterminal, then later reconciled.
 4. Duplicate worker instances cannot settle the same intent twice.
 5. Restarting the worker during readback does not bypass lease/fencing checks.
-6. The resulting budget reservation and dispatch intent are both terminal and
+6. A readback whose artifact fetch approaches the lease boundary renews the same live claim; an expired or superseded claim is rejected.\n7. The resulting budget reservation and dispatch intent are both terminal and
    the evidence digest is persisted.
 
 GPU inference qualification remains a separate acceptance activity.

@@ -442,11 +442,19 @@ class SCCOpportunityReconciliationAdapter:
                 "budget remains UNKNOWN for governed exception handling"
             )
 
+        def read_artifact_with_renewal(task_id: str, artifact_id: str) -> bytes:
+            self.governance.renew_reconciliation_claim(
+                intent_id, worker_id=self.worker_id,
+                fencing_token=claim.fencing_token,
+                lease_seconds=self.lease_seconds,
+            )
+            return self.runtime.read_artifact(task_id, artifact_id)
+
         verified = verify_cayu_opportunity_evidence(
             raw,
             authorization=authorization,
             intent=before,
-            artifact_reader=self.runtime.read_artifact,
+            artifact_reader=read_artifact_with_renewal,
         )
         reservation = self.budget.reconcile_execution(
             intent_id,

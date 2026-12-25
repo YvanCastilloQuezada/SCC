@@ -337,3 +337,48 @@ def test_reconciliation_does_not_settle_when_artifact_is_tampered():
     with pytest.raises(ConflictError):
         adapter.reconcile("intent-1")
     assert budget.settled is False
+
+    
+def test_reconciliation_renews_live_fenced_claim_before_artifact_read():
+    auth, intent, raw, artifact = _fixture()
+    calls = []
+
+    class Governance:
+        def get_intent(self, _intent_id):
+            return SimpleNamespace(**{**intent.__dict__, "state": "SUBMITTED"})
+
+        def claim_reconciliation(self, _intent_id, *, worker_id, lease_seconds):
+            return intent
+
+        def renew_reconciliation_claim(self, _intent_id, *, worker_id, fencing_token, lease_seconds):
+            calls.append((worker_id, fencing_token, lease_seconds))
+            return intent
+
+        def get_runtime_submission_recorded_at(self, _intent_id, *, runtime_name, runtime_execution_id):
+            return "2026-12-19T12:00:00+00:00"
+
+        def get_authorization(self, _authorization_id):
+            return auth
+
+    class Budget:
+        def mark_unknown(self, _intent_id, *, reason):
+            pass
+
+        def reconcile_execution(self, intent_id, **kwargs):
+            return SimpleNamespace(state="SETTLED")
+
+    class Runtime:
+        def inspect_task(self, _runtime_id):
+            return raw
+
+        def read_artifact(self, _runtime_id, _artifact_id):
+            return artifact
+
+    adapter = SCCOpportunityReconciliationAdapter(
+        runtime=Runtime(), governance=Governance(), budget=Budget(),
+        worker_id="reconciler-renew", lease_seconds=90,
+    )
+    result = adapter.reconcile("intent-1")
+    assert result.outcome == "RECONCILED"
+    assert calls == [("reconciler-renew", 7, 90)]
+

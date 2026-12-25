@@ -79,12 +79,15 @@ def main() -> None:
             == "true"
         ),
     )
+    lease_seconds = _positive_int("SCC_RECONCILIATION_LEASE_SECONDS", 60, 3600)
+    if lease_seconds <= timeout + 10:
+        raise ValueError("SCC_RECONCILIATION_LEASE_SECONDS must exceed CAYU_SCC_READBACK_TIMEOUT_SECONDS by at least 10 seconds")
     adapter = SCCOpportunityReconciliationAdapter(
         runtime=runtime,
         governance=governance,
         budget=budget,
         worker_id=worker_id,
-        lease_seconds=_positive_int("SCC_RECONCILIATION_LEASE_SECONDS", 60, 3600),
+        lease_seconds=lease_seconds,
     )
     runner = SCCOpportunityReconciliationRunner(
         governance=governance,
