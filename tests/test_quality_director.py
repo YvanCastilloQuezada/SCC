@@ -263,6 +263,47 @@ class QualityDirectorStoreTests(unittest.TestCase):
                 evidence={"checks": []}, assessor_id="builder",
             )
 
+    def test_schema_v1_migrates_without_rewriting_existing_assessment_labels(self):
+        legacy_database = Path(self.temp.name) / "legacy-scc.sqlite3"
+        legacy_core = SQLiteStore(legacy_database)
+        legacy_project = legacy_core.create_project("Legacy QCID project")
+        with sqlite3.connect(legacy_database) as conn:
+            conn.execute("CREATE TABLE qcid_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute("INSERT INTO qcid_meta(key,value) VALUES('schema_version','1')")
+            conn.execute("""
+                CREATE TABLE qcid_assessments (
+                    assessment_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    lifecycle_stage TEXT NOT NULL,
+                    artifact_ref TEXT NOT NULL,
+                    artifact_digest TEXT NOT NULL,
+                    assessor_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+            """)
+            conn.execute(
+                "INSERT INTO qcid_assessments VALUES(?,?,?,?,?,?,?)",
+                ("qca_legacy", legacy_project.project_id, "DISCOVERY",
+                 "requirement:legacy", "a" * 64, "legacy-assessor", "2026-01-01T00:00:00Z"),
+            )
+        migrated = QualityDirectorStore(legacy_database)
+        with sqlite3.connect(legacy_database) as conn:
+            version = conn.execute(
+                "SELECT value FROM qcid_meta WHERE key='schema_version'"
+            ).fetchone()[0]
+            row = conn.execute(
+                "SELECT lifecycle_stage,lifecycle_stage_id FROM qcid_assessments WHERE assessment_id=?",
+                ("qca_legacy",),
+            ).fetchone()
+        self.assertEqual(version, "2")
+        self.assertEqual(row, ("DISCOVERY", None))
+        new_assessment = migrated.record_assessment(
+            project_id=legacy_project.project_id, lifecycle_stage="legacy-label",
+            lifecycle_stage_id="DEFINICION", artifact_ref="requirement:new",
+            evidence={"requirements": ["R1"]}, assessor_id="new-assessor",
+        )
+        self.assertEqual(new_assessment.lifecycle_stage_id, "DEFINICION")
+
 
 if __name__ == "__main__":
     unittest.main()
