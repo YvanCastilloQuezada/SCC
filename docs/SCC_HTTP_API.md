@@ -132,3 +132,72 @@ atomic; exact retries return the already-consumed record, while mismatches,
 expired permits, invalidated permits and cross-motor attempts fail closed.
 The endpoint returns the permit ID, scope, generation, status and consumption
 timestamp. It does not create or execute a CAYU task.
+
+
+## Per-workload credential verification
+
+The WSGI app can now resolve worker identity itself when
+`principal_resolver` is omitted and `SCC_WORKLOAD_TOKEN_KEYS` is configured.
+The verifier is implemented in `scc_core.workload_auth.WorkloadTokenVerifier`.
+It uses HMAC-SHA256 signed, short-lived, one-request credentials and persists
+used token IDs in the canonical SCC SQLite database to reject replay.
+
+The existing `Authorization: Bearer <SCC_SERVICE_TOKEN>` remains a coarse
+service/network gate. Worker lifecycle and dispatch-permit consumption also
+require `X-SCC-Workload-Token: <signed-token>`. Possession of the shared
+service bearer alone is insufficient.
+
+Configure `SCC_WORKLOAD_TOKEN_KEYS` as a protected runtime environment
+variable containing a JSON object keyed by key ID. Each entry has:
+`secret` (at least 32 random bytes represented as a string),
+`issuer`, `principal_id`, `motor_id`, and an explicit server-side
+`permissions` array. Example structure (placeholders only; never use these
+values as production secrets):
+
+```json
+{
+  "cayu-worker-key-2026-01": {
+    "secret": "<unique-random-secret-at-least-32-bytes>",
+    "issuer": "scc-workloads",
+    "principal_id": "cayu-worker",
+    "motor_id": "motor-cayu-01",
+    "permissions": ["execution:worker"]
+  },
+  "opencode-worker-key-2026-01": {
+    "secret": "<different-unique-random-secret-at-least-32-bytes>",
+    "issuer": "scc-workloads",
+    "principal_id": "opencode-worker",
+    "motor_id": "motor-opencode-01",
+    "permissions": ["execution:worker"]
+  }
+}
+```
+
+Optional `SCC_WORKLOAD_TOKEN_AUDIENCE` defaults to `scc-workload-api`.
+Tokens carry `iss`, `sub`, `motor_id`, `aud`, `iat`, `exp`, and a
+random `jti`. The key configuration, not the token, supplies permissions and
+the authoritative subject/motor mapping. Tokens are limited to 300 seconds;
+the issuer helper defaults to 60 seconds. Each HTTP request must receive a
+fresh token because the verifier consumes `jti` atomically in SQLite.
+A retried HTTP operation must be re-signed with a new token; the underlying
+SCC lifecycle operation retains its own idempotency/fencing semantics.
+
+The workload must send both headers:
+- `Authorization: Bearer <SCC_SERVICE_TOKEN>`
+- `X-SCC-Workload-Token: <fresh-signed-workload-token>`
+
+The helper `scc_core.workload_auth.issue_workload_token` creates the compact
+token for a workload-side integration. Keep each workload secret outside
+GitHub and inject it into the workload process and SCC runtime through
+separate secret-management channels. Do not copy one motor's key to another.
+
+Provision the matching issuer/subject/motor tuple in SCC's Motor Registry
+before enabling the workload. Key rotation uses a new key ID and secret;
+remove the old key from the SCC runtime configuration only after all callers
+have rotated. Revoking the Motor Registry binding or suspending the motor
+continues to deny the principal even if its HMAC key remains configured.
+
+If `SCC_WORKLOAD_TOKEN_KEYS` is absent, no built-in workload verifier is
+activated. Protected routes fail closed unless an explicitly supplied trusted
+`principal_resolver` is provided. Never trust a plain request header as an
+identity assertion without validating this signature.
