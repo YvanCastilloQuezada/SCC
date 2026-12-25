@@ -152,6 +152,48 @@ class ProjectDirectorPersistenceTests(unittest.TestCase):
         with self.assertRaises(NotFoundError):
             self.director.create_plan_revision("obj_unknown", [PlannedTask(self.task_a.task_id)])
 
+    def _baseline_content(self, lifecycle_stage_id=None):
+        content = {
+            "route": "A",
+            "stage_id": "A5",
+            "goal": "Deliver a governed project baseline",
+            "requirements": ["R1"],
+            "constraints": ["C1"],
+            "assumptions": ["A1"],
+            "unknowns": ["U1"],
+            "risks": ["risk-1"],
+            "dependencies": ["dep-1"],
+            "scope": {"included": ["feature"]},
+            "agent_role_requirements": ["architect"],
+            "accepted_memory_candidate_ids": [],
+            "prompt_work_package_candidate_id": "prompt-candidate-1",
+            "prompt_work_package_source_id": "source-1",
+            "prompt_work_package_ref": "prompt:work-package-1",
+            "prompt_work_package_digest": "sha256:" + "a" * 64,
+            "acceptance_criteria": ["criterion-1"],
+            "budget": {"limit": 100},
+        }
+        if lifecycle_stage_id is not None:
+            content["lifecycle_stage_id"] = lifecycle_stage_id
+        return content
+
+    def test_baseline_accepts_canonical_lifecycle_stage_id_without_replacing_route_stage(self):
+        baseline = self.director.create_baseline_revision(
+            project_id=self.project.project_id,
+            content=self._baseline_content("PLANIFICACION"),
+            created_by="project-owner",
+        )
+        self.assertEqual(baseline.content["stage_id"], "A5")
+        self.assertEqual(baseline.content["lifecycle_stage_id"], "PLANIFICACION")
+
+    def test_baseline_rejects_unknown_canonical_lifecycle_stage_id(self):
+        with self.assertRaisesRegex(ValidationError, "nine canonical lifecycle stage IDs"):
+            self.director.create_baseline_revision(
+                project_id=self.project.project_id,
+                content=self._baseline_content("ROUTE_A_STAGE_5"),
+                created_by="project-owner",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
