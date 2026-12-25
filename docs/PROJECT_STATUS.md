@@ -46,29 +46,14 @@ La existencia de código en esta rama no implica que esté desplegado ni activo 
 
 ### QCID y correspondencia del ciclo de vida
 
-- `QualityDirectorStore` persiste evaluaciones por `project_id` y `lifecycle_stage`, hallazgos, verificaciones independientes, verificaciones de mitigación y propuestas de mejora.
-- `assess_gate(project_id, gate)` consulta por igualdad exacta entre `gate` y `lifecycle_stage`. No existe normalización ni resolución de alias en esta capa.
-- `ProjectDirectorStore.create_baseline_revision` exige `stage_id` no vacío, pero no valida ese valor contra un catálogo compartido de etapas.
-- En el código y pruebas inspeccionados aparecen valores QCID como `DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE` y `RELEASE`. Estos ejemplos demuestran uso de etiquetas técnicas, no una correspondencia completa con las nueve etapas operativas.
-- La fuente documental canónica localizada es `YvanCastilloQuezada/SCC-CAYU:00-SCC-CAYU-REFINAL.md`, sección 6.1 y sección 18.4 (rama de consolidación documental `docs/single-source-of-truth-20261225`, commit `ce4a93e38aeb11e1405022a1ff39880f10b9beb2`). Define las nueve etapas:
-  1. Recepción y continuidad.
-  2. Investigación y clasificación.
-  3. Definición.
-  4. Planificación.
-  5. Preparación del encargo.
-  6. Ejecución.
-  7. Supervisión y verificación.
-  8. Aceptación y entrega.
-  9. Replanificación y continuidad.
-- La misma fuente mapea las 14 etapas del estándar de fábrica sobre Ruta A, Ruta B y el ciclo general. No son ciclos alternativos ni nueve motores: son niveles de proceso relacionados.
-- La inspección de `packages/scc_governance/src/scc_core/lifecycle_context.py` en SCC-CAYU, rama `feat/scc-lifecycle-context-assembler` (commit `38b1c36af30085695f4c4c7e5ae572f43567e8f2`), localizó el conjunto técnico de nueve IDs `LIFECYCLE_STAGE_IDS`: `RECEPCION_CONTINUIDAD`, `INVESTIGACION_CLASIFICACION`, `DEFINICION`, `PLANIFICACION`, `PREPARACION_ENCARGO`, `EJECUCION`, `SUPERVISION_VERIFICACION`, `ACEPTACION_ENTREGA`, `REPLANIFICACION_CONTINUIDAD`.
-- `LifecycleContextAssembler.assemble` valida `stage_id` contra ese conjunto y rechaza valores no canónicos. La prueba `test_rejects_noncanonical_stage_id` cubre el rechazo de un identificador no reconocido.
-- `LifecycleGovernanceService` conserva contratos de Ruta A (etapas numéricas 1–10) y Ruta B (1–7). Esos números pertenecen a la ruta seleccionada; no reemplazan los nueve IDs generales.
-- Por tanto, ya existe un catálogo técnico de nueve etapas en la línea SCC-CAYU de lifecycle context. La brecha no es la ausencia absoluta de catálogo: es que la rama SCC que contiene QCID/Project Director no demuestra todavía consumo del mismo contrato ni mapeo validado de sus valores históricos a esos IDs.
-- Los valores QCID históricos de pruebas (`DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE`, `RELEASE`) no son miembros de `LIFECYCLE_STAGE_IDS`; no deben reinterpretarse ni migrarse automáticamente.
-- No crear un segundo catálogo. La integración debe absorber/reutilizar `LIFECYCLE_STAGE_IDS` como única fuente y adaptar QCID/Project Director mediante un mapper explícito, conservando compatibilidad histórica y pruebas.
-- QCID mantiene carácter consultivo: sus resultados no autorizan ejecución, no modifican baselines ni aceptan entregables.
-
+- La fuente normativa de las nueve etapas es `SCC-CAYU/00-SCC-CAYU-REFINAL.md`, secciones 6.1 y 18.4. Los identificadores técnicos están centralizados en `scc_core/lifecycle_stages.py` como `LIFECYCLE_STAGE_IDS`; la rama SCC-CAYU `feat/scc-lifecycle-context-assembler-20261223` los consume desde `lifecycle_context.py` (commit `b14462a5be423f911a33bd8b364700952eeaef5d`).
+- SCC incorpora el mismo contrato en `src/scc_core/lifecycle_stages.py`. No se creó un segundo ciclo ni se modificaron las etapas numéricas de Ruta A/B.
+- `QualityDirectorStore.record_assessment` admite ahora `lifecycle_stage_id` opcional, validado contra los nueve IDs. Conserva `lifecycle_stage` original como etiqueta histórica y no transforma registros antiguos.
+- La migración QCID de esquema v1 a v2 agrega la columna nullable `lifecycle_stage_id` y un índice. No reescribe evaluaciones existentes. La lectura de `assess_gate` usa el identificador canónico cuando recibe uno de los nueve IDs y mantiene la consulta histórica exacta para etiquetas antiguas.
+- `ProjectDirectorStore.create_baseline_revision` valida `lifecycle_stage_id` cuando se proporciona. Se conserva el campo histórico/requerido `stage_id`; no se fuerza una reinterpretación de baselines ya persistidos.
+- Se añadieron pruebas para persistencia de ID canónico, evaluación QCID por etapa canónica y rechazo de IDs desconocidos. Los tests Python no se han ejecutado en este entorno; el cambio requiere ejecución contra el HEAD final y prueba de migración desde una base QCID v1.
+- Las etiquetas QCID históricas (`DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE`, `RELEASE`) permanecen intactas. No se ha definido un mapeo semántico automático entre ellas y las nueve etapas generales.
+- QCID sigue siendo consultivo: aporta evidencia y recomendaciones; no autoriza ejecución ni acepta entregables.
 ## Capacidades administrativas SCC y límites
 
 El catálogo OPC de SCC-CAYU contiene perfiles de CEO, Chief of Staff, COO, CFO, Contabilidad/Controller y Administración. Esto acredita perfiles declarados en el catálogo, no que estén conectados como workflows administrativos operativos dentro de SCC.
@@ -106,7 +91,7 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 2. Añadir política explícita de escalamiento: el Project Director recomienda pausa/reasignación/replanificación; SCC conserva la aprobación de cambios de alcance, presupuesto y baseline.
 3. Conectar perfiles administrativos OPC a las capacidades SCC existentes de presupuesto, aprobación, auditoría y reportes, sin crear un ERP paralelo ni conceder permisos por nombre de rol.
 4. Cerrar la admisión nativa CAYU 0.28.0 y ejecutar E2E con worker, artefacto, recibo, readback, retry y replay conflictivo.
-5. Absorber/reutilizar `LIFECYCLE_STAGE_IDS` como contrato único en la integración SCC-CAYU; conectar QCID y Project Director mediante un mapper explícito, preservar etiquetas históricas y probar compatibilidad y rechazo de IDs desconocidos.
+5. Ejecutar pruebas QCID/Project Director y migración de base v1→v2 contra el HEAD final; verificar que las evaluaciones históricas sigan consultándose y que los nuevos registros canónicos se consulten por ID.
 6. Ejecutar CI contra el HEAD final de cada PR antes de elevar cualquier estado a PASS.
 
 ## Regla de estado
