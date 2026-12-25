@@ -933,7 +933,6 @@ class SCCAPITests(unittest.TestCase):
             limits={"max_tokens": 10000},
             expires_at="2099-01-01T00:00:00+00:00",
             request_digest=digest,
-            motor_id="motor-cayu-1",
         )
         intent, _ = governance.create_intent(
             authorization.authorization_id,
