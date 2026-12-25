@@ -61,9 +61,12 @@ La existencia de código en esta rama no implica que esté desplegado ni activo 
   8. Aceptación y entrega.
   9. Replanificación y continuidad.
 - La misma fuente mapea las 14 etapas del estándar de fábrica sobre Ruta A, Ruta B y el ciclo general. No son ciclos alternativos ni nueve motores: son niveles de proceso relacionados.
-- Se confirmó un identificador técnico existente en la frontera de preparación: `PREPARACION_ENCARGO`. No se ha demostrado todavía que exista un identificador técnico estable para cada una de las nueve etapas ni un mapper central compartido con QCID.
-- Por tanto, la fuente normativa conceptual ya está localizada, pero la integración técnica completa entre `stage_id`, `lifecycle_stage` y `gate` sigue sin acreditarse. Los valores QCID históricos de pruebas (`DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE`, `RELEASE`) no deben reinterpretarse ni migrarse sin una política explícita.
-- No se debe introducir un catálogo paralelo ni inventar identificadores. La siguiente corrección debe reutilizar el contrato canónico de ciclo/ruta y formalizar una única resolución técnica, con compatibilidad y pruebas antes de cambiar datos.
+- La inspección de `packages/scc_governance/src/scc_core/lifecycle_context.py` en SCC-CAYU, rama `feat/scc-lifecycle-context-assembler` (commit `38b1c36af30085695f4c4c7e5ae572f43567e8f2`), localizó el conjunto técnico de nueve IDs `LIFECYCLE_STAGE_IDS`: `RECEPCION_CONTINUIDAD`, `INVESTIGACION_CLASIFICACION`, `DEFINICION`, `PLANIFICACION`, `PREPARACION_ENCARGO`, `EJECUCION`, `SUPERVISION_VERIFICACION`, `ACEPTACION_ENTREGA`, `REPLANIFICACION_CONTINUIDAD`.
+- `LifecycleContextAssembler.assemble` valida `stage_id` contra ese conjunto y rechaza valores no canónicos. La prueba `test_rejects_noncanonical_stage_id` cubre el rechazo de un identificador no reconocido.
+- `LifecycleGovernanceService` conserva contratos de Ruta A (etapas numéricas 1–10) y Ruta B (1–7). Esos números pertenecen a la ruta seleccionada; no reemplazan los nueve IDs generales.
+- Por tanto, ya existe un catálogo técnico de nueve etapas en la línea SCC-CAYU de lifecycle context. La brecha no es la ausencia absoluta de catálogo: es que la rama SCC que contiene QCID/Project Director no demuestra todavía consumo del mismo contrato ni mapeo validado de sus valores históricos a esos IDs.
+- Los valores QCID históricos de pruebas (`DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE`, `RELEASE`) no son miembros de `LIFECYCLE_STAGE_IDS`; no deben reinterpretarse ni migrarse automáticamente.
+- No crear un segundo catálogo. La integración debe absorber/reutilizar `LIFECYCLE_STAGE_IDS` como única fuente y adaptar QCID/Project Director mediante un mapper explícito, conservando compatibilidad histórica y pruebas.
 - QCID mantiene carácter consultivo: sus resultados no autorizan ejecución, no modifican baselines ni aceptan entregables.
 
 ## Capacidades administrativas SCC y límites
@@ -94,7 +97,7 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 | Admisión nativa CAYU 0.28.0 | Brecha identificada | Contrato host soportado pendiente |
 | Worker CAYU y recibo durable | No acreditado por el E2E actual | Ejecutar E2E real |
 | Project Director como monitor transversal de hitos/plazos | Parcial | Faltan contrato/eventos/alertas y pruebas explícitas |
-| Fuente normativa de las nueve etapas | Localizada | `00-SCC-CAYU-REFINAL.md`, secciones 6.1 y 18.4; commit de referencia documentado |\n| Correspondencia técnica de las nueve etapas con QCID | No acreditada | Falta resolución compartida y mapping validado entre `stage_id`, `lifecycle_stage` y `gate` |
+| Fuente normativa y catálogo técnico de nueve etapas | Localizados | `00-SCC-CAYU-REFINAL.md` y `LIFECYCLE_STAGE_IDS` en lifecycle context SCC-CAYU |\n| Consumo del catálogo canónico por QCID/Project Director SCC | No acreditado | La rama QCID no importa ni valida `LIFECYCLE_STAGE_IDS`; falta mapper y compatibilidad histórica |
 | Perfiles administrativos OPC conectados a SCC | Catálogo presente | Enlace runtime y workflows administrativos no acreditados |
 
 ## Próximas integraciones, sin duplicar componentes
@@ -103,7 +106,7 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 2. Añadir política explícita de escalamiento: el Project Director recomienda pausa/reasignación/replanificación; SCC conserva la aprobación de cambios de alcance, presupuesto y baseline.
 3. Conectar perfiles administrativos OPC a las capacidades SCC existentes de presupuesto, aprobación, auditoría y reportes, sin crear un ERP paralelo ni conceder permisos por nombre de rol.
 4. Cerrar la admisión nativa CAYU 0.28.0 y ejecutar E2E con worker, artefacto, recibo, readback, retry y replay conflictivo.
-5. Formalizar una única resolución técnica que conecte las nueve etapas del documento rector con `stage_id`/`lifecycle_stage`/`gate`, preservando etiquetas históricas y probando compatibilidad y rechazo de identificadores desconocidos.
+5. Absorber/reutilizar `LIFECYCLE_STAGE_IDS` como contrato único en la integración SCC-CAYU; conectar QCID y Project Director mediante un mapper explícito, preservar etiquetas históricas y probar compatibilidad y rechazo de IDs desconocidos.
 6. Ejecutar CI contra el HEAD final de cada PR antes de elevar cualquier estado a PASS.
 
 ## Regla de estado
