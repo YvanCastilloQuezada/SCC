@@ -16,6 +16,7 @@ from typing import Any
 
 from .errors import ConflictError, NotFoundError, ValidationError
 from .models import new_id, utc_now
+from .lifecycle_stages import LIFECYCLE_STAGE_IDS, require_lifecycle_stage_id
 
 _SEVERITIES = {"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
 _STATUSES = {"OPEN", "MITIGATED", "ACCEPTED_RISK"}
@@ -46,6 +47,7 @@ class QualityAssessment:
     artifact_digest: str
     assessor_id: str
     created_at: str
+    lifecycle_stage_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +88,7 @@ class GateAssessment:
 class QualityDirectorStore:
     """Append-only QCID evidence store in SCC's canonical SQLite database."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, database: str | Path) -> None:
         self.database = str(database)
@@ -114,6 +116,7 @@ class QualityDirectorStore:
                     assessment_id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL REFERENCES projects(project_id),
                     lifecycle_stage TEXT NOT NULL,
+                    lifecycle_stage_id TEXT,
                     artifact_ref TEXT NOT NULL,
                     artifact_digest TEXT NOT NULL,
                     assessor_id TEXT NOT NULL,
@@ -225,29 +228,41 @@ class QualityDirectorStore:
                     SELECT RAISE(ABORT, 'QCID proposals are append-only');
                 END;
             """)
+            columns = {row['name'] for row in conn.execute('PRAGMA table_info(qcid_assessments)')}
+            if 'lifecycle_stage_id' not in columns:
+                conn.execute('ALTER TABLE qcid_assessments ADD COLUMN lifecycle_stage_id TEXT')
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_qcid_assessments_project_stage_id ON qcid_assessments(project_id, lifecycle_stage_id)")
             conn.execute("INSERT OR IGNORE INTO qcid_meta(key,value) VALUES('schema_version',?)",
                          (str(self.SCHEMA_VERSION),))
             version = int(conn.execute(
                 "SELECT value FROM qcid_meta WHERE key='schema_version'"
             ).fetchone()["value"])
+            if version == 1:
+                conn.execute("UPDATE qcid_meta SET value=? WHERE key='schema_version'", (str(self.SCHEMA_VERSION),))
+                version = self.SCHEMA_VERSION
             if version != self.SCHEMA_VERSION:
                 raise RuntimeError(f"Unsupported QCID schema {version}")
 
     def record_assessment(self, *, project_id: str, lifecycle_stage: str,
-                          artifact_ref: str, evidence: Any, assessor_id: str) -> QualityAssessment:
+                          artifact_ref: str, evidence: Any, assessor_id: str,
+                          lifecycle_stage_id: str | None = None) -> QualityAssessment:
         stage = _text(lifecycle_stage, "lifecycle_stage")
+        canonical_stage_id = (require_lifecycle_stage_id(lifecycle_stage_id)
+                              if lifecycle_stage_id is not None else None)
         ref = _text(artifact_ref, "artifact_ref")
         assessor = _text(assessor_id, "assessor_id")
         digest = _digest(evidence)
         item = QualityAssessment(new_id("qca"), project_id, stage, ref, digest,
-                                 assessor, utc_now())
+                                 assessor, utc_now(), canonical_stage_id)
         with closing(self._connect()) as conn:
             if not conn.execute("SELECT 1 FROM projects WHERE project_id=?", (project_id,)).fetchone():
                 raise NotFoundError("Project not found")
-            conn.execute("""INSERT INTO qcid_assessments VALUES(?,?,?,?,?,?,?)""",
+            conn.execute("""INSERT INTO qcid_assessments
+                (assessment_id,project_id,lifecycle_stage,lifecycle_stage_id,artifact_ref,
+                 artifact_digest,assessor_id,created_at) VALUES(?,?,?,?,?,?,?,?)""",
                          (item.assessment_id, item.project_id, item.lifecycle_stage,
-                          item.artifact_ref, item.artifact_digest, item.assessor_id,
-                          item.created_at))
+                          item.lifecycle_stage_id, item.artifact_ref, item.artifact_digest,
+                          item.assessor_id, item.created_at))
         return item
 
     def add_finding(self, *, assessment_id: str, severity: str, category: str,
@@ -380,14 +395,15 @@ class QualityDirectorStore:
 
     def assess_gate(self, *, project_id: str, gate: str) -> GateAssessment:
         gate_name = _text(gate, "gate")
+        stage_column = "lifecycle_stage_id" if gate_name in LIFECYCLE_STAGE_IDS else "lifecycle_stage"
         with closing(self._connect()) as conn:
             if not conn.execute("SELECT 1 FROM projects WHERE project_id=?", (project_id,)).fetchone():
                 raise NotFoundError("Project not found")
-            assessments = conn.execute("""
+            assessments = conn.execute(f"""
                 SELECT assessment_id FROM qcid_assessments
-                WHERE project_id=? AND lifecycle_stage=?
+                WHERE project_id=? AND {stage_column}=?
             """, (project_id, gate_name)).fetchall()
-            rows = conn.execute("""
+            rows = conn.execute(f"""
                 SELECT f.severity,
                        COALESCE((
                            SELECT d.status FROM qcid_finding_dispositions d
@@ -396,13 +412,13 @@ class QualityDirectorStore:
                        ), f.status) AS effective_status
                 FROM qcid_findings f
                 JOIN qcid_assessments a ON a.assessment_id=f.assessment_id
-                WHERE a.project_id=? AND a.lifecycle_stage=?
+                WHERE a.project_id=? AND a.{stage_column}=?
             """, (project_id, gate_name)).fetchall()
             open_count = sum(1 for row in rows if row["effective_status"] == "OPEN")
             blocking = sum(1 for row in rows
                            if row["effective_status"] == "OPEN"
                            and row["severity"] in {"HIGH", "CRITICAL"})
-            verification_rows = conn.execute("""
+            verification_rows = conn.execute(f"""
                 SELECT v.assessment_id, v.result
                 FROM qcid_verifications v
                 JOIN qcid_assessments a ON a.assessment_id=v.assessment_id

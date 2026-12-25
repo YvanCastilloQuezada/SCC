@@ -26,6 +26,7 @@ class QualityDirectorStoreTests(unittest.TestCase):
         assessment = self.qcid.record_assessment(
             project_id=self.project.project_id,
             lifecycle_stage="VALIDATION",
+            lifecycle_stage_id="SUPERVISION_VERIFICACION",
             artifact_ref="commit:abc123",
             evidence=evidence,
             assessor_id="builder-agent",
@@ -234,6 +235,33 @@ class QualityDirectorStoreTests(unittest.TestCase):
                     "DELETE FROM qcid_assessments WHERE assessment_id=?",
                     (assessment.assessment_id,),
                 )
+
+    def test_canonical_lifecycle_stage_is_persisted_and_assessed_without_rewriting_legacy_label(self):
+        assessment = self.qcid.record_assessment(
+            project_id=self.project.project_id, lifecycle_stage="legacy-quality-label",
+            lifecycle_stage_id="SUPERVISION_VERIFICACION",
+            artifact_ref="commit:canonical-stage", evidence={"checks": "complete"},
+            assessor_id="builder",
+        )
+        self.assertEqual(assessment.lifecycle_stage, "legacy-quality-label")
+        self.assertEqual(assessment.lifecycle_stage_id, "SUPERVISION_VERIFICACION")
+        self.qcid.record_independent_verification(
+            assessment_id=assessment.assessment_id, verifier_id="reviewer",
+            artifact_digest=assessment.artifact_digest, result="PASS",
+            rationale="Canonical stage evidence independently verified",
+        )
+        gate = self.qcid.assess_gate(
+            project_id=self.project.project_id, gate="SUPERVISION_VERIFICACION"
+        )
+        self.assertEqual(gate.status, "QUALITY_EVIDENCE_PASS")
+
+    def test_unknown_canonical_lifecycle_stage_is_rejected(self):
+        with self.assertRaisesRegex(ValidationError, "nine canonical lifecycle stage IDs"):
+            self.qcid.record_assessment(
+                project_id=self.project.project_id, lifecycle_stage="legacy-label",
+                lifecycle_stage_id="ROUTE_A_STAGE_5", artifact_ref="commit:invalid-stage",
+                evidence={"checks": []}, assessor_id="builder",
+            )
 
 
 if __name__ == "__main__":
