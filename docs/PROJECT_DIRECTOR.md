@@ -1,6 +1,6 @@
 # SCC Project Director — planning kernel
 
-Status: deterministic DAG planning and persistent objective/plan revision storage are implemented. API integration and execution scheduling remain pending.
+Status: deterministic DAG planning, persistent objective/baseline/plan storage, baseline approval and authenticated API routes for objective and plan lifecycle are implemented in this branch. Automatic cross-stage progress monitoring, execution-wave scheduling and end-to-end runtime acceptance remain separate capabilities.
 
 ## Responsibility boundary
 
@@ -35,7 +35,7 @@ Module: \`scc_core.project_director\`
 - Prior revisions remain available when a later revision is created.
 - Objective and plan lifecycle events are written to SCC's audit event table.
 
-The storage API currently supports objective creation/list/read, draft revision creation, publication, revision read and task/dependency reconstruction. It does not yet expose these operations through the WSGI API.
+The storage layer supports objective creation/list/read, baseline revision creation and approval, draft plan revision creation, publication, revision read and task/dependency reconstruction. The WSGI API exposes authenticated routes for baseline creation/approval, objective creation/listing, plan revision creation/listing, revision inspection and publication. Project access is resolved from the owning project before the route is handled.
 
 ## Safety semantics
 
@@ -47,9 +47,8 @@ The storage API currently supports objective creation/list/read, draft revision 
 - Runtime success is not project completion. SCC must verify acceptance criteria and evidence.
 - Published plans are immutable; changes require a new revision.
 
-## Not implemented yet
+## Remaining limitations
 
-- API endpoints for objective and plan lifecycle.
 - Draft editing workflow and explicit plan validation/approval policy.
 - Replanning and impact analysis when tasks change.
 - Multi-agent assignment and capacity/resource constraints.
@@ -59,7 +58,7 @@ The storage API currently supports objective creation/list/read, draft revision 
 
 ## Next implementation sequence
 
-1. Add authenticated API endpoints for objective and plan inspection/publication.
-2. Define draft revision editing as a controlled replacement/new-revision workflow.
-3. Add plan approval policy and acceptance criteria.
-4. Design durable execution-wave claims, leases and restart reconciliation before dispatch.
+1. Define draft revision editing as a controlled replacement/new-revision workflow.
+2. Add plan approval policy and acceptance criteria.
+3. Design durable execution-wave claims, leases and restart reconciliation before dispatch.
+4. Connect runtime progress and verified receipts to published plan tasks without transferring SCC governance authority to CAYU.
