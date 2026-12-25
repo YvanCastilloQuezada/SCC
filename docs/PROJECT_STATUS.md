@@ -51,7 +51,7 @@ La existencia de código en esta rama no implica que esté desplegado ni activo 
 - `QualityDirectorStore.record_assessment` admite ahora `lifecycle_stage_id` opcional, validado contra los nueve IDs. Conserva `lifecycle_stage` original como etiqueta histórica y no transforma registros antiguos.
 - La migración QCID de esquema v1 a v2 agrega la columna nullable `lifecycle_stage_id` y un índice. No reescribe evaluaciones existentes. La lectura de `assess_gate` usa el identificador canónico cuando recibe uno de los nueve IDs y mantiene la consulta histórica exacta para etiquetas antiguas.
 - `ProjectDirectorStore.create_baseline_revision` valida `lifecycle_stage_id` cuando se proporciona. Se conserva el campo histórico/requerido `stage_id`; no se fuerza una reinterpretación de baselines ya persistidos.
-- Se añadieron pruebas para persistencia de ID canónico, evaluación QCID por etapa canónica, rechazo de IDs desconocidos, migración de una base QCID v1 preservando la etiqueta histórica, validación de ID canónico en baselines Project Director y consulta de QCID por Copilot scoped. Los tests Python no se han ejecutado en este entorno; la prueba de migración está escrita, pero su resultado todavía no está acreditado.
+- Se añadieron pruebas para persistencia de ID canónico, evaluación QCID por etapa canónica, rechazo de IDs desconocidos, migración de una base QCID v1 preservando la etiqueta histórica, validación de ID canónico en baselines Project Director, consulta de QCID por Copilot scoped y contrato exacto de nueve IDs (aceptación/rechazo de códigos de ruta y gates). Los tests Python no se han ejecutado en este entorno; la prueba de migración está escrita, pero su resultado todavía no está acreditado.
 - Las etiquetas QCID históricas (`DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE`, `RELEASE`) permanecen intactas. No se ha definido un mapeo semántico automático entre ellas y las nueve etapas generales.
 - QCID sigue siendo consultivo: aporta evidencia y recomendaciones; no autoriza ejecución ni acepta entregables.
 
@@ -83,7 +83,7 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 | Admisión nativa CAYU 0.28.0 | Brecha identificada | Contrato host soportado pendiente |
 | Worker CAYU y recibo durable | No acreditado por el E2E actual | Ejecutar E2E real |
 | Project Director como monitor transversal de hitos/plazos | Parcial | Faltan contrato/eventos/alertas y pruebas explícitas |
-| Fuente normativa y catálogo técnico de nueve etapas | Integrados en código | `lifecycle_stages.py` en SCC y SCC-CAYU; IDs compartidos y validados |
+| Fuente normativa y catálogo técnico de nueve etapas | Implementados en ambos repositorios | Catálogo rector en SCC-CAYU y réplica SCC con test de igualdad exacta; sincronización entre repositorios requerida |
 | QCID/Project Director con ID canónico | Implementado en rama | Campo nullable y validación; migración v1→v2 y pruebas nuevas aún no ejecutadas |
 
 ## Próximas integraciones, sin duplicar componentes
