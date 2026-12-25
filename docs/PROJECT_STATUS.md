@@ -50,8 +50,20 @@ La existencia de código en esta rama no implica que esté desplegado ni activo 
 - `assess_gate(project_id, gate)` consulta por igualdad exacta entre `gate` y `lifecycle_stage`. No existe normalización ni resolución de alias en esta capa.
 - `ProjectDirectorStore.create_baseline_revision` exige `stage_id` no vacío, pero no valida ese valor contra un catálogo compartido de etapas.
 - En el código y pruebas inspeccionados aparecen valores QCID como `DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE` y `RELEASE`. Estos ejemplos demuestran uso de etiquetas técnicas, no una correspondencia completa con las nueve etapas operativas.
-- Por tanto, la integración formal entre las nueve etapas, `stage_id`, `lifecycle_stage` y `gate` todavía no está acreditada. Una diferencia de texto puede producir `REVIEW_REQUIRED` aunque existan evaluaciones bajo otra etiqueta.
-- No se debe introducir un catálogo paralelo ni inventar identificadores. La siguiente corrección debe localizar y reutilizar la fuente canónica de etapas; si no existe como contrato persistido, definir una sola fuente de verdad y migrar/validar compatibilidad antes de cambiar datos.
+- La fuente documental canónica localizada es `YvanCastilloQuezada/SCC-CAYU:00-SCC-CAYU-REFINAL.md`, sección 6.1 y sección 18.4 (rama de consolidación documental `docs/single-source-of-truth-20261225`, commit `ce4a93e38aeb11e1405022a1ff39880f10b9beb2`). Define las nueve etapas:
+  1. Recepción y continuidad.
+  2. Investigación y clasificación.
+  3. Definición.
+  4. Planificación.
+  5. Preparación del encargo.
+  6. Ejecución.
+  7. Supervisión y verificación.
+  8. Aceptación y entrega.
+  9. Replanificación y continuidad.
+- La misma fuente mapea las 14 etapas del estándar de fábrica sobre Ruta A, Ruta B y el ciclo general. No son ciclos alternativos ni nueve motores: son niveles de proceso relacionados.
+- Se confirmó un identificador técnico existente en la frontera de preparación: `PREPARACION_ENCARGO`. No se ha demostrado todavía que exista un identificador técnico estable para cada una de las nueve etapas ni un mapper central compartido con QCID.
+- Por tanto, la fuente normativa conceptual ya está localizada, pero la integración técnica completa entre `stage_id`, `lifecycle_stage` y `gate` sigue sin acreditarse. Los valores QCID históricos de pruebas (`DISCOVERY`, `VALIDATION`, `TESTING`, `ARCHITECTURE`, `RELEASE`) no deben reinterpretarse ni migrarse sin una política explícita.
+- No se debe introducir un catálogo paralelo ni inventar identificadores. La siguiente corrección debe reutilizar el contrato canónico de ciclo/ruta y formalizar una única resolución técnica, con compatibilidad y pruebas antes de cambiar datos.
 - QCID mantiene carácter consultivo: sus resultados no autorizan ejecución, no modifican baselines ni aceptan entregables.
 
 ## Capacidades administrativas SCC y límites
@@ -82,7 +94,7 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 | Admisión nativa CAYU 0.28.0 | Brecha identificada | Contrato host soportado pendiente |
 | Worker CAYU y recibo durable | No acreditado por el E2E actual | Ejecutar E2E real |
 | Project Director como monitor transversal de hitos/plazos | Parcial | Faltan contrato/eventos/alertas y pruebas explícitas |
-| Correspondencia de las nueve etapas con QCID | No acreditada | `stage_id`, `lifecycle_stage` y `gate` son textos sin catálogo/normalización compartidos |
+| Fuente normativa de las nueve etapas | Localizada | `00-SCC-CAYU-REFINAL.md`, secciones 6.1 y 18.4; commit de referencia documentado |\n| Correspondencia técnica de las nueve etapas con QCID | No acreditada | Falta resolución compartida y mapping validado entre `stage_id`, `lifecycle_stage` y `gate` |
 | Perfiles administrativos OPC conectados a SCC | Catálogo presente | Enlace runtime y workflows administrativos no acreditados |
 
 ## Próximas integraciones, sin duplicar componentes
@@ -91,7 +103,7 @@ No se debe afirmar que SCC ya dispone de contabilidad general, pagos, compras, t
 2. Añadir política explícita de escalamiento: el Project Director recomienda pausa/reasignación/replanificación; SCC conserva la aprobación de cambios de alcance, presupuesto y baseline.
 3. Conectar perfiles administrativos OPC a las capacidades SCC existentes de presupuesto, aprobación, auditoría y reportes, sin crear un ERP paralelo ni conceder permisos por nombre de rol.
 4. Cerrar la admisión nativa CAYU 0.28.0 y ejecutar E2E con worker, artefacto, recibo, readback, retry y replay conflictivo.
-5. Resolver la correspondencia canónica entre las nueve etapas y los campos `stage_id`/`lifecycle_stage`/`gate`, con pruebas de compatibilidad y rechazo de identificadores desconocidos.
+5. Formalizar una única resolución técnica que conecte las nueve etapas del documento rector con `stage_id`/`lifecycle_stage`/`gate`, preservando etiquetas históricas y probando compatibilidad y rechazo de identificadores desconocidos.
 6. Ejecutar CI contra el HEAD final de cada PR antes de elevar cualquier estado a PASS.
 
 ## Regla de estado
