@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from scc_core.copilot import CopilotToolCall, ModelTurn, SCCCopilot
+from scc_core.quality_director import QualityDirectorStore
+from scc_core.store import SQLiteStore
+
+
+class FakeModel:
+    def __init__(self):
+        self.turns = [
+            ModelTurn(tool_calls=(CopilotToolCall(
+                "qcid-1", "scc.qcid_assess_gate",
+                {"project_id": "p-placeholder", "gate": "RELEASE"},
+            ),)),
+            ModelTurn(content="La evidencia de calidad requiere revisión."),
+        ]
+
+    def complete(self, *, messages, tools):
+        return self.turns.pop(0)
+
+
+class QCIDCopilotIntegrationTests(unittest.TestCase):
+    def test_unbound_copilot_cannot_read_project_qcid_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "scc.sqlite3"
+            core = SQLiteStore(database)
+            service = Mock()
+            service.store = core
+            copilot = SCCCopilot(
+                service=service, model=FakeModel(),
+                quality_director_store=QualityDirectorStore(database),
+            )
+            names = {item["name"] for item in copilot._tool_specs()}
+            self.assertNotIn("scc.qcid_assess_gate", names)
+            result = copilot._run_tool(
+                CopilotToolCall(
+                    "unbound-qcid", "scc.qcid_assess_gate",
+                    {"project_id": "any-project", "gate": "RELEASE"},
+                )
+            )
+            self.assertEqual(result["error"], "project_scope_required")
+
+    def test_project_scoped_copilot_can_read_qcid_gate_without_authority(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "scc.sqlite3"
+            core = SQLiteStore(database)
+            project = core.create_project("QCID Copilot integration")
+            quality = QualityDirectorStore(database)
+            quality.record_assessment(
+                project_id=project.project_id,
+                lifecycle_stage="TESTING",
+                artifact_ref="commit:123",
+                evidence={"tests": {"passed": 3}},
+                assessor_id="builder",
+            )
+            service = Mock()
+            service.store = core
+            model = FakeModel()
+            model.turns[0] = ModelTurn(tool_calls=(CopilotToolCall(
+                "qcid-1", "scc.qcid_assess_gate",
+                {"project_id": project.project_id, "gate": "RELEASE"},
+            ),))
+            copilot = SCCCopilot(
+                service=service, model=model,
+                quality_director_store=quality,
+            )
+            specs = {item["name"] for item in copilot._tool_specs(project.project_id)}
+            self.assertIn("scc.qcid_assess_gate", specs)
+            response = copilot.respond(
+                "Consulta la recomendación QCID", project_id=project.project_id
+            )
+            self.assertEqual(response.tool_results[0]["result"]["status"], "REVIEW_REQUIRED")
+            self.assertIn("revisión", response.content)
+
+
+if __name__ == "__main__":
+    unittest.main()
