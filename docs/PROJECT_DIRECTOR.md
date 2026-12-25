@@ -37,6 +37,10 @@ Module: \`scc_core.project_director\`
 
 The storage layer supports objective creation/list/read, baseline revision creation and approval, draft plan revision creation, publication, revision read and task/dependency reconstruction. The WSGI API exposes authenticated routes for baseline creation/approval, objective creation/listing, plan revision creation/listing, revision inspection and publication. Project access is resolved from the owning project before the route is handled.
 
+### Canonical lifecycle-stage binding
+
+Baseline content retains the required historical `stage_id` field. It may additionally carry `lifecycle_stage_id`, which is validated by `scc_core.lifecycle_stages.require_lifecycle_stage_id()` against the shared nine-stage contract. The optional field is not inferred from Route A/B numeric stage values, factory gates or legacy QCID labels. Existing baseline payloads remain valid; no persisted baseline is rewritten. This validation is implemented in the SCC integration branch and has not yet been exercised by the Python test suite.
+
 ## Safety semantics
 
 - A dependency cycle is rejected; the planner does not guess a way around it.
